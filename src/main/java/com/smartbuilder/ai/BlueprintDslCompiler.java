@@ -2,6 +2,7 @@ package com.smartbuilder.ai;
 
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.smartbuilder.ai.VoxelScriptEngine.BlockShape;
 import com.smartbuilder.data.BlockStateUtil;
 import com.smartbuilder.data.BlueprintData;
 import com.smartbuilder.data.SelectionBox;
@@ -10,9 +11,7 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -29,7 +28,7 @@ public final class BlueprintDslCompiler {
 
     public record PaletteEntry(
             String hexColor,
-            ModpackBlockMatcher.MaterialCategory category,
+            ModpackBlockMatcher.TextureFeel feel,
             boolean variation
     ) {}
 
@@ -63,14 +62,14 @@ public final class BlueprintDslCompiler {
             if (val.isJsonObject()) {
                 JsonObject obj = val.getAsJsonObject();
                 String color = obj.has("color") ? obj.get("color").getAsString() : "#B0B0B0";
-                String mat = obj.has("material") ? obj.get("material").getAsString() : guessCategoryName(tag);
+                String mat = obj.has("material") ? obj.get("material").getAsString()
+                        : (obj.has("texture") ? obj.get("texture").getAsString() : guessFeelName(tag));
                 boolean variation = obj.has("variation") && obj.get("variation").getAsBoolean();
-                map.put(tag, new PaletteEntry(color, ModpackBlockMatcher.MaterialCategory.parse(mat), variation));
+                map.put(tag, new PaletteEntry(color, ModpackBlockMatcher.TextureFeel.parse(mat), variation));
             } else if (val.isJsonPrimitive()) {
-                // Simple "#RRGGBB" shorthand
                 map.put(tag, new PaletteEntry(
                         val.getAsString(),
-                        ModpackBlockMatcher.MaterialCategory.parse(guessCategoryName(tag)),
+                        ModpackBlockMatcher.TextureFeel.parse(guessFeelName(tag)),
                         false
                 ));
             }
@@ -78,64 +77,63 @@ public final class BlueprintDslCompiler {
         return map;
     }
 
-    private static String guessCategoryName(String tag) {
-        if (tag.contains("roof") || tag.contains("stair")) return "roof_stairs";
-        if (tag.contains("slab") || tag.contains("ridge")) return "slab";
-        if (tag.contains("frame") || tag.contains("pillar") || tag.contains("log") || tag.contains("stilt")) return "wood_log";
-        if (tag.contains("floor") || tag.contains("deck") || tag.contains("terrace") || tag.contains("wood")) return "wood_planks";
+    private static String guessFeelName(String tag) {
+        if (tag.contains("frame") || tag.contains("pillar") || tag.contains("wood") || tag.contains("floor")
+                || tag.contains("terrace") || tag.contains("deck") || tag.contains("fence")
+                || tag.contains("shutter") || tag.contains("door")) return "wood";
+        if (tag.contains("foundation") || tag.contains("chimney") || tag.contains("stone")
+                || tag.contains("base") || tag.contains("roof")) return "stone";
         if (tag.contains("window") || tag.contains("glass")) return "glass";
-        if (tag.contains("light") || tag.contains("lamp") || tag.contains("lantern")) return "light";
-        if (tag.contains("fence") || tag.contains("rail")) return "fence";
-        if (tag.contains("door")) return "door";
         if (tag.contains("leaf") || tag.contains("foliage") || tag.contains("bush")) return "leaves";
-        if (tag.contains("foundation") || tag.contains("chimney") || tag.contains("stone") || tag.contains("base")) return "stone";
-        return "plaster_or_wall";
+        if (tag.contains("carpet") || tag.contains("rug")) return "wool";
+        if (tag.contains("chain") || tag.contains("metal")) return "metal";
+        return "plaster";
     }
 
     /**
-     * Stage 1 Whitebox preview renderer: clean architectural clay/quartz maquette
-     * so the player can evaluate silhouette, slope grounding, and proportions before painting.
+     * Stage 1 Whitebox preview renderer: renders EVERY BlockShape in its exact 3D Minecraft geometry
+     * using clean neutral white/gray maquette blocks (upside-down stairs, slabs, walls, trapdoors,
+     * glass panes, hanging lanterns, flower pots, chains) before Stage 2 paints them!
      */
     public static Map<BlockPos, BlockState> renderWhitebox(Map<BlockPos, VoxelScriptEngine.TaggedVoxel> voxels) {
         Map<BlockPos, BlockState> out = new HashMap<>(voxels.size());
         for (Map.Entry<BlockPos, VoxelScriptEngine.TaggedVoxel> e : voxels.entrySet()) {
             BlockPos pos = e.getKey();
             VoxelScriptEngine.TaggedVoxel tv = e.getValue();
-            String tag = tv.partTag();
-            if ("air".equals(tag)) {
+            if (tv.shape() == BlockShape.AIR) {
                 out.put(pos, Blocks.AIR.defaultBlockState());
                 continue;
             }
-            BlockState state;
-            if (tag.contains("window") || tag.contains("glass")) {
-                state = Blocks.LIGHT_GRAY_STAINED_GLASS.defaultBlockState();
-            } else if (tag.contains("light") || tag.contains("lamp")) {
-                state = Blocks.SEA_LANTERN.defaultBlockState();
-            } else if (tag.contains("door")) {
-                state = Blocks.IRON_DOOR.defaultBlockState();
-                if (tv.facing() != null && tv.facing().getAxis().isHorizontal()) {
-                    state = state.setValue(DoorBlock.FACING, tv.facing());
-                }
-                state = state.setValue(DoorBlock.HALF, tv.isUpperDoor() ? DoubleBlockHalf.UPPER : DoubleBlockHalf.LOWER);
-            } else if (tag.contains("roof") || tv.facing() != null) {
-                state = ModpackBlockMatcher.resolveState(List.of(Blocks.QUARTZ_STAIRS), false, pos.getX(), pos.getY(), pos.getZ(), tv.facing());
-            } else if (tag.contains("fence") || tag.contains("rail")) {
-                state = Blocks.BIRCH_FENCE.defaultBlockState();
-            } else if (tag.contains("foundation") || tag.contains("base") || tag.contains("chimney")) {
-                state = Blocks.SMOOTH_STONE.defaultBlockState();
-            } else if (tag.contains("frame") || tag.contains("pillar") || tag.contains("stilt")) {
-                state = Blocks.LIGHT_GRAY_CONCRETE.defaultBlockState();
-            } else {
-                state = Blocks.WHITE_CONCRETE.defaultBlockState();
-            }
+            Block whiteBlock = switch (tv.shape()) {
+                case AIR -> Blocks.AIR;
+                case BLOCK -> (tv.partTag().contains("foundation") || tv.partTag().contains("chimney"))
+                        ? Blocks.SMOOTH_STONE : Blocks.WHITE_CONCRETE;
+                case PILLAR -> Blocks.QUARTZ_PILLAR;
+                case STAIRS -> Blocks.QUARTZ_STAIRS;
+                case SLAB -> Blocks.QUARTZ_SLAB;
+                case WALL -> Blocks.DIORITE_WALL;
+                case FENCE -> Blocks.BIRCH_FENCE;
+                case TRAPDOOR -> Blocks.IRON_TRAPDOOR;
+                case DOOR -> Blocks.IRON_DOOR;
+                case GLASS -> Blocks.LIGHT_GRAY_STAINED_GLASS;
+                case GLASS_PANE -> Blocks.LIGHT_GRAY_STAINED_GLASS_PANE;
+                case LANTERN -> Blocks.LANTERN;
+                case TORCH -> Blocks.TORCH;
+                case FLOWER_POT -> Blocks.FLOWER_POT;
+                case LEAVES -> Blocks.AZALEA_LEAVES;
+                case CHAIN -> Blocks.CHAIN;
+                case CARPET -> Blocks.WHITE_CARPET;
+            };
+            BlockState state = ModpackBlockMatcher.resolveVoxelState(
+                    List.of(whiteBlock), false, pos.getX(), pos.getY(), pos.getZ(), tv);
             out.put(pos, state);
         }
         return out;
     }
 
     /**
-     * Stage 2 Painted renderer: maps each partTag's RGB + material category to real blocks
-     * from the active Modpack scope (All Mods / Vanilla Only / Player Inventory Only).
+     * Stage 2 Painted renderer: maps each (partTag, BlockShape) pair to the closest real block
+     * matching the exact geometry + material texture feel + RGB hex color in the active Modpack scope.
      */
     public static Map<BlockPos, BlockState> renderPainted(
             Map<BlockPos, VoxelScriptEngine.TaggedVoxel> voxels,
@@ -143,55 +141,43 @@ public final class BlueprintDslCompiler {
             ModpackBlockMatcher.Scope scope,
             @Nullable Player player
     ) {
-        Map<String, List<Block>> resolvedCandidates = new HashMap<>();
-        Map<String, Boolean> resolvedVariation = new HashMap<>();
-
-        for (Map.Entry<String, PaletteEntry> entry : palette.entrySet()) {
-            PaletteEntry pe = entry.getValue();
-            List<Block> matched = ModpackBlockMatcher.matchBlocks(
-                    pe.hexColor(), pe.category(), scope, player, pe.variation() ? 3 : 1);
-            resolvedCandidates.put(entry.getKey(), matched);
-            resolvedVariation.put(entry.getKey(), pe.variation());
-        }
+        Map<String, List<Block>> candidateCache = new HashMap<>();
 
         Map<BlockPos, BlockState> out = new HashMap<>(voxels.size());
         for (Map.Entry<BlockPos, VoxelScriptEngine.TaggedVoxel> e : voxels.entrySet()) {
             BlockPos pos = e.getKey();
             VoxelScriptEngine.TaggedVoxel tv = e.getValue();
-            String tag = tv.partTag();
-            if ("air".equals(tag)) {
+            if (tv.shape() == BlockShape.AIR) {
                 out.put(pos, Blocks.AIR.defaultBlockState());
                 continue;
             }
 
-            List<Block> candidates = resolvedCandidates.get(tag);
-            boolean variation = resolvedVariation.getOrDefault(tag, false);
-            if (candidates == null) {
-                // Auto-fallback if AI introduced a tag not listed in palette
-                ModpackBlockMatcher.MaterialCategory fallbackCat =
-                        ModpackBlockMatcher.MaterialCategory.parse(guessCategoryName(tag));
-                candidates = ModpackBlockMatcher.matchBlocks("#A89880", fallbackCat, scope, player, 1);
-                resolvedCandidates.put(tag, candidates);
-            }
+            PaletteEntry pe = palette.get(tv.partTag());
+            String hex = pe != null ? pe.hexColor() : "#A89880";
+            ModpackBlockMatcher.TextureFeel feel = pe != null
+                    ? pe.feel()
+                    : ModpackBlockMatcher.TextureFeel.parse(guessFeelName(tv.partTag()));
+            boolean variation = pe != null && pe.variation();
 
-            BlockState state = ModpackBlockMatcher.resolveState(
-                    candidates, variation, pos.getX(), pos.getY(), pos.getZ(), tv.facing());
+            String cacheKey = tv.partTag() + "|" + tv.shape().name();
+            List<Block> candidates = candidateCache.computeIfAbsent(cacheKey, k ->
+                    ModpackBlockMatcher.matchBlocksByShape(tv.shape(), hex, feel, scope, player, variation ? 3 : 1));
 
-            if (state.getBlock() instanceof DoorBlock) {
-                state = state.setValue(DoorBlock.HALF, tv.isUpperDoor() ? DoubleBlockHalf.UPPER : DoubleBlockHalf.LOWER);
-            }
+            BlockState state = ModpackBlockMatcher.resolveVoxelState(
+                    candidates, variation, pos.getX(), pos.getY(), pos.getZ(), tv);
             out.put(pos, state);
         }
         return out;
     }
 
     /**
-     * Built-in procedural VoxelScript demo: organic hillside lodge with grounded stone foundation,
-     * overhanging curved gable roof, scenic deck terrace, chimney, and warm lanterns.
+     * Showcase procedural VoxelScript demo utilizing the full 16-shape catalog:
+     * grounded stone retaining wall, pillar logs, upside-down roof eaves, glass panes with
+     * trapdoor shutters & slab flower sills, potted flowers, hanging lantern on chain, and stone chimney.
      */
     public static DemoBundle buildDemoStructure(@Nullable Level level, SelectionBox innerBox, int groundYLocal) {
         String script = """
-                let baseY = clamp(%d, 0, max(0, SY - 7));
+                let baseY = clamp(%d, 0, max(0, SY - 8));
                 let x0 = SX >= 10 ? 1 : 0;
                 let x1 = SX - 1 - x0;
                 let z0 = SZ >= 10 ? 1 : 0;
@@ -201,10 +187,9 @@ public final class BlueprintDslCompiler {
                 let wallH = clamp(SY - baseY - 5, 3, 5);
                 let roofY = baseY + wallH + 1;
 
-                // Clear vegetation inside building envelope
-                clear(x0, baseY + 1, z0, x1, min(SY - 1, roofY + 4), z1);
+                clear(x0, baseY + 1, z0, x1, min(SY - 1, roofY + 5), z1);
 
-                // Grounded stone foundation & corner stilts down to real hillside
+                // Grounded stone foundation & timber corner pillars
                 for (let x = x0; x <= x1; x++) {
                   for (let z = z0; z <= hz1; z++) {
                     if (x == x0 || x == x1 || z == z0 || z == hz1) {
@@ -215,50 +200,65 @@ public final class BlueprintDslCompiler {
                   }
                 }
 
-                // Scenic hillside terrace with wooden stilts
+                // Scenic hillside terrace with fences, stilts & hanging lantern
                 if (hasDeck) {
                   for (let x = x0; x <= x1; x++) {
                     for (let z = hz1 + 1; z <= z1; z++) {
                       set(x, baseY, z, "terrace");
                       if (x == x0 || x == x1 || z == z1) {
-                        set(x, baseY + 1, z, "fence");
+                        fence(x, baseY + 1, z, "fence");
                       }
                       if ((x == x0 || x == x1) && z == z1) {
                         pillarDown(x, baseY - 1, z, "frame");
+                        pillar(x, baseY + 1, z, "frame", "y");
+                        lantern(x, baseY + 2, z, false, "light");
                       }
                     }
                   }
                 }
 
-                // Walls & recessed timber frame
+                // Walls with timber pillars
                 for (let y = baseY + 1; y <= baseY + wallH; y++) {
                   for (let x = x0; x <= x1; x++) {
                     for (let z = z0; z <= hz1; z++) {
                       let onEdge = (x == x0 || x == x1 || z == z0 || z == hz1);
                       if (onEdge) {
                         let isCorner = (x == x0 || x == x1) && (z == z0 || z == hz1);
-                        let isTopBeam = (y == baseY + wallH);
-                        set(x, y, z, (isCorner || isTopBeam) ? "frame" : "wall");
+                        if (isCorner) pillar(x, y, z, "frame", "y");
+                        else if (y == baseY + wallH) pillar(x, y, z, "frame", (z == z0 || z == hz1) ? "x" : "z");
+                        else set(x, y, z, "wall");
                       }
                     }
                   }
                 }
 
-                // Entrance door & lanterns
+                // Entrance door + hanging porch lantern
                 let midX = floor((x0 + x1) / 2);
                 let midZ = floor((z0 + hz1) / 2);
-                door(midX, baseY + 1, hz1, "north");
-                if (midX - 1 > x0) set(midX - 1, baseY + 2, min(SZ - 1, hz1 + 1), "light");
-                if (midX + 1 < x1) set(midX + 1, baseY + 2, min(SZ - 1, hz1 + 1), "light");
-
-                // Panoramic windows
-                for (let wy = baseY + 2; wy <= min(baseY + wallH - 1, baseY + 3); wy++) {
-                  set(x0, wy, midZ, "window");
-                  set(x1, wy, midZ, "window");
-                  set(midX, wy, z0, "window");
+                door(midX, baseY + 1, hz1, "door", "north");
+                if (hz1 + 1 < SZ && baseY + 3 < SY) {
+                  slab(midX, baseY + 3, hz1 + 1, "roof", "top");
+                  lantern(midX, baseY + 2, hz1 + 1, true, "light");
                 }
 
-                // Overhanging gable roof
+                // Recessed glass pane windows with trapdoor shutters & flower sill
+                if (wallH >= 3) {
+                  pane(x0, baseY + 2, midZ, "window");
+                  pane(x1, baseY + 2, midZ, "window");
+                  pane(midX, baseY + 2, z0, "window");
+                  if (x0 - 1 >= 0) {
+                    slab(x0 - 1, baseY + 1, midZ, "shutter", "top");
+                    pot(x0 - 1, baseY + 2, midZ);
+                    trapdoor(x0 - 1, baseY + 2, max(0, midZ - 1), "shutter", "west", true, "bottom");
+                  }
+                  if (x1 + 1 < SX) {
+                    slab(x1 + 1, baseY + 1, midZ, "shutter", "top");
+                    pot(x1 + 1, baseY + 2, midZ);
+                    trapdoor(x1 + 1, baseY + 2, max(0, midZ - 1), "shutter", "east", true, "bottom");
+                  }
+                }
+
+                // Overhanging gable roof with upside-down eave brackets
                 let rx0 = max(0, x0 - 1);
                 let rx1 = min(SX - 1, x1 + 1);
                 let rz0 = max(0, z0 - 1);
@@ -271,10 +271,14 @@ public final class BlueprintDslCompiler {
                   let zh = rz1 - step;
                   for (let x = rx0; x <= rx1; x++) {
                     if (zl == zh) {
-                      set(x, y, zl, "roof_ridge");
+                      slab(x, y, zl, "roof", "bottom");
                     } else {
-                      stairs(x, y, zl, "roof", "south");
-                      stairs(x, y, zh, "roof", "north");
+                      stairs(x, y, zl, "roof", "south", "bottom");
+                      stairs(x, y, zh, "roof", "north", "bottom");
+                      if (step == 0 && y - 1 >= 0 && (x == rx0 || x == rx1)) {
+                        stairs(x, y - 1, zl, "roof", "north", "top");
+                        stairs(x, y - 1, zh, "roof", "south", "top");
+                      }
                       if ((x == x0 || x == x1) && zl + 1 < zh) {
                         for (let gz = zl + 1; gz < zh; gz++) set(x, y, gz, "wall");
                       }
@@ -282,39 +286,38 @@ public final class BlueprintDslCompiler {
                   }
                 }
 
-                // Stone chimney on the uphill corner
-                for (let cy = baseY + 1; cy <= min(SY - 1, roofY + halfSpan + 1); cy++) {
+                // Stone chimney with slender stone wall cap
+                let chimTop = min(SY - 1, roofY + halfSpan + 1);
+                for (let cy = baseY + 1; cy < chimTop; cy++) {
                   set(x0, cy, z0, "chimney");
                 }
+                wall(x0, chimTop, z0, "chimney");
                 """.formatted(groundYLocal);
 
         VoxelScriptEngine.ScriptResult result = VoxelScriptEngine.execute(script, innerBox, level);
 
         Map<String, PaletteEntry> palette = new LinkedHashMap<>();
-        palette.put("foundation", new PaletteEntry("#6E7378", ModpackBlockMatcher.MaterialCategory.STONE, true));
-        palette.put("chimney", new PaletteEntry("#5A5E63", ModpackBlockMatcher.MaterialCategory.STONE, true));
-        palette.put("wall", new PaletteEntry("#D8C7A8", ModpackBlockMatcher.MaterialCategory.PLASTER_OR_WALL, true));
-        palette.put("frame", new PaletteEntry("#4E3524", ModpackBlockMatcher.MaterialCategory.WOOD_LOG, false));
-        palette.put("floor", new PaletteEntry("#9C7649", ModpackBlockMatcher.MaterialCategory.WOOD_PLANKS, false));
-        palette.put("terrace", new PaletteEntry("#7B5A38", ModpackBlockMatcher.MaterialCategory.WOOD_PLANKS, false));
-        palette.put("fence", new PaletteEntry("#8B6842", ModpackBlockMatcher.MaterialCategory.FENCE, false));
-        palette.put("roof", new PaletteEntry("#3A4958", ModpackBlockMatcher.MaterialCategory.ROOF_STAIRS, true));
-        palette.put("roof_ridge", new PaletteEntry("#323F4D", ModpackBlockMatcher.MaterialCategory.SLAB, false));
-        palette.put("window", new PaletteEntry("#A6D8E8", ModpackBlockMatcher.MaterialCategory.GLASS, false));
-        palette.put("door", new PaletteEntry("#6E4B2A", ModpackBlockMatcher.MaterialCategory.DOOR, false));
-        palette.put("light", new PaletteEntry("#FFD87A", ModpackBlockMatcher.MaterialCategory.LIGHT, false));
+        palette.put("foundation", new PaletteEntry("#6E7378", ModpackBlockMatcher.TextureFeel.STONE, true));
+        palette.put("chimney", new PaletteEntry("#5A5E63", ModpackBlockMatcher.TextureFeel.STONE, true));
+        palette.put("wall", new PaletteEntry("#D8C7A8", ModpackBlockMatcher.TextureFeel.PLASTER, true));
+        palette.put("frame", new PaletteEntry("#4E3524", ModpackBlockMatcher.TextureFeel.WOOD, false));
+        palette.put("shutter", new PaletteEntry("#5C3D24", ModpackBlockMatcher.TextureFeel.WOOD, false));
+        palette.put("floor", new PaletteEntry("#9C7649", ModpackBlockMatcher.TextureFeel.WOOD, false));
+        palette.put("terrace", new PaletteEntry("#7B5A38", ModpackBlockMatcher.TextureFeel.WOOD, false));
+        palette.put("fence", new PaletteEntry("#8B6842", ModpackBlockMatcher.TextureFeel.WOOD, false));
+        palette.put("roof", new PaletteEntry("#3A4958", ModpackBlockMatcher.TextureFeel.STONE, true));
+        palette.put("window", new PaletteEntry("#A6D8E8", ModpackBlockMatcher.TextureFeel.GLASS, false));
+        palette.put("door", new PaletteEntry("#6E4B2A", ModpackBlockMatcher.TextureFeel.WOOD, false));
+        palette.put("light", new PaletteEntry("#FFD87A", ModpackBlockMatcher.TextureFeel.METAL, false));
 
         return new DemoBundle(
                 "Hillside Timber Lodge",
-                "Procedural VoxelScript hillside lodge (whitebox + auto-matched modpack palette).",
+                "Procedural 16-shape VoxelScript lodge (upside-down eaves, shutters, flower sills, stone chimney & grounded foundation).",
                 result,
                 palette
         );
     }
 
-    /**
-     * Computes exact diff between the AI preview map inside innerBox and the actual Minecraft world.
-     */
     public static BlueprintData computeDiffBlueprint(
             Level level,
             SelectionBox innerBox,

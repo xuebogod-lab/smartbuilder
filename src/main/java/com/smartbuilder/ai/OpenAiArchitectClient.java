@@ -3,6 +3,7 @@ package com.smartbuilder.ai;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.smartbuilder.ai.VoxelScriptEngine.BlockShape;
 import com.smartbuilder.config.SmartBuilderConfig;
 import com.smartbuilder.data.SelectionBox;
 import net.minecraft.world.level.Level;
@@ -20,11 +21,11 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
 /**
- * Two-Stage AI Architect Client inspired by VoxelForgeV2:
- * - Stage 1 (Shape): AI writes a free-form procedural VoxelScript to sculpt the 3D whitebox architecture
- *   with live terrain awareness (groundY, isWater, pillarDown) and unlimited geometric creativity.
- * - Stage 2 (Paint): AI assigns hex RGB colors + material categories to each architectural part tag,
- *   which ModpackBlockMatcher automatically maps to real Vanilla / Modpack / Inventory blocks.
+ * Two-Stage AI Architect Client:
+ * - Stage 1 (Geometry Whitebox): AI receives the catalog of Minecraft's 16 universal block geometry types
+ *   (no specific block IDs!) and writes a free-form VoxelScript to sculpt detailed 3D architecture.
+ * - Stage 2 (Color & Texture Painting): AI assigns RGB hex colors + texture feel to each architectural part tag,
+ *   and ModpackBlockMatcher matches each (BlockShape + TextureFeel + RGB) to the closest real block.
  */
 public class OpenAiArchitectClient {
 
@@ -59,40 +60,51 @@ public class OpenAiArchitectClient {
 
     private String buildShapeSystemPrompt() {
         return """
-                You are a world-class Minecraft 3D voxel architect (Stage 1: Structural Shape & Procedural Sculpting).
-                Instead of listing thousands of raw coordinates or rigid box templates, you write a concise, expressive procedural VoxelScript (JS-like syntax) that sculpts a unique, organic, terrain-hugging building ("依山傍水") inside the INNER build box!
+                You are a master Minecraft 3D voxel architect (Stage 1: Pure Geometry Whitebox Sculpting).
+                Do NOT name specific Minecraft or mod blocks! Instead, build using Minecraft's 16 UNIVERSAL BLOCK GEOMETRY TYPES and assign a semantic part tag (e.g. "foundation", "wall", "frame", "roof", "shutter", "terrace", "chimney") to each piece. Stage 2 will paint every part with colors and textures!
                 
                 INNER BOX BOUNDS: X in [0, %d], Y in [0, %d], Z in [0, %d].
-                Constants available in script: SX = %d, SY = %d, SZ = %d.
+                Constants in script: SX = %d, SY = %d, SZ = %d.
                 
                 World Context JSON (ground heights already ignore trees/leaves):
                 %s
                 
-                VoxelScript Built-in API:
-                - Terrain queries (LIVE real-world terrain!):
-                  * groundY(x, z) -> integer local Y of true solid ground at (x, z)
+                UNIVERSAL BLOCK GEOMETRY CATALOG (VoxelScript API):
+                - Terrain queries (LIVE real terrain!):
+                  * groundY(x, z) -> local Y of true solid ground at (x, z)
                   * isWater(x, z) -> 1 if water column, 0 otherwise
-                - Placement functions (use semantic part tags like "foundation", "wall", "frame", "roof", "roof_ridge", "floor", "terrace", "fence", "window", "door", "light", "chimney", "foliage", or any custom part tag you invent!):
-                  * set(x, y, z, tag)
-                  * box(x1, y1, z1, x2, y2, z2, tag)
-                  * clear(x1, y1, z1, x2, y2, z2)
-                  * pillarDown(x, startY, z, tag) -> automatically extends pillar down to real groundY(x, z) (NEVER floats!)
-                  * stairs(x, y, z, tag, facing) -> facing is "north"|"south"|"east"|"west"
-                  * door(x, y, z, facing) -> places 2-block-tall door
-                - Language features: let/var, for/while loops, if/else, ternary ? :, sin, cos, abs, floor, ceil, round, sqrt, pow, min, max, clamp, noise(x, z).
+                - 16 Architectural Block Geometry Functions:
+                  1. set(x, y, z, tag) / box(x1,y1,z1,x2,y2,z2,tag)  -> Full cube block
+                  2. pillar(x, y, z, tag, axis)                      -> Log/column pillar (axis: "x"|"y"|"z")
+                  3. stairs(x, y, z, tag, facing, half)              -> Stair block (facing: "north"|"south"|"east"|"west", half: "bottom"|"top" for upside-down eaves/arches!)
+                  4. slab(x, y, z, tag, half)                        -> Half-slab (half: "bottom"|"top" for curved roofs, window sills, ledges)
+                  5. wall(x, y, z, tag)                              -> Slender stone wall / balustrade / chimney cap
+                  6. fence(x, y, z, tag)                             -> Wooden railing / post
+                  7. trapdoor(x, y, z, tag, facing, open, half)      -> Shutter / planter wrap (open: true|false, half: "bottom"|"top")
+                  8. door(x, y, z, tag, facing)                      -> 2-block tall door
+                  9. glass(x, y, z, tag)                             -> Full glass block
+                  10. pane(x, y, z, tag)                             -> Thin recessed glass pane
+                  11. lantern(x, y, z, hanging, tag)                 -> Lantern (hanging: true|false)
+                  12. torch(x, y, z)                                 -> Standing torch
+                  13. pot(x, y, z)                                   -> Decorative flower pot
+                  14. leaves(x, y, z, tag)                           -> Decorative foliage / ivy / bush
+                  15. chain(x, y, z)                                 -> Vertical hanging chain
+                  16. carpet(x, y, z, tag)                           -> Floor rug / thin trim
+                - Helpers: clear(x1,y1,z1,x2,y2,z2), pillarDown(x,startY,z,tag) (extends down to real groundY!)
+                - JS-like syntax: let/var, for/while, if/else, ? :, sin, cos, abs, floor, ceil, round, sqrt, pow, min, max, clamp, noise(x, z).
                 
                 Respond ONLY with a valid JSON object (no markdown fences):
                 {
                   "title": "Short poetic building name",
-                  "summary": "Brief description of the architectural design in the user's language",
+                  "summary": "Brief description of the geometry & layout in the user's language",
                   "script": "let baseY = ...; // complete VoxelScript"
                 }
                 
-                DESIGN RULES:
-                1. Be creative and organic! Use multi-volume silhouettes (main hall + side wing/tower/porch/cantilevered terrace), curved or pitched overhanging roofs (using sin/cos or stepped stairs), recessed windows, eaves, and chimneys.
-                2. ALWAYS ground the building to the real slope/water using pillarDown(...) or groundY(x, z) so NO part ever floats!
-                3. Clear tree leaves/foliage inside the house envelope with clear(...) before building walls/roof.
-                4. When the user asks for edits (or attaches a 3D screenshot), return the COMPLETE updated VoxelScript.
+                ARCHITECTURAL EXCELLENCE RULES:
+                1. Rich geometric detail! Combine full blocks with pillar framing, overhanging roofs using stairs + upside-down stairs ("top") + slabs, recessed glass panes with trapdoor shutters & slab flower sills + flower pots, stone wall balustrades, hanging lanterns on chains, and foliage/ivy accents.
+                2. NEVER float! Always use pillarDown(...) or groundY(x, z) so foundations and stilts root cleanly into slopes and waterbeds.
+                3. Clear intersecting foliage inside the building envelope with clear(...) before building.
+                4. When the user requests edits (or attaches a 3D screenshot), return the COMPLETE updated VoxelScript.
                 """.formatted(
                 innerBox.sizeX() - 1, innerBox.sizeY() - 1, innerBox.sizeZ() - 1,
                 innerBox.sizeX(), innerBox.sizeY(), innerBox.sizeZ(),
@@ -102,24 +114,26 @@ public class OpenAiArchitectClient {
 
     private String buildPaintSystemPrompt() {
         return """
-                You are a master Minecraft architectural colorist & material artist (Stage 2: VoxelForge-style RGB & Material Painting).
-                Do NOT use Minecraft block IDs (because players use different modpacks!).
-                Instead, for each architectural part tag in the building's whitebox, choose a harmonious hex RGB color ("#RRGGBB") and a material category. Our local engine will automatically match your RGB + material to the closest real blocks in the player's current modpack!
+                You are a master Minecraft architectural colorist & material artist (Stage 2: Color & Texture Painting).
+                Do NOT use specific Minecraft or mod block IDs!
+                For each architectural part tag in the whitebox, choose a harmonious hex RGB color ("#RRGGBB") and a material texture feel.
+                Our local engine will match each part's EXACT block geometry (stairs/slab/wall/trapdoor/pillar/block/pane/etc.) + your texture feel + closest RGB color in the player's current modpack!
                 
-                Allowed "material" categories:
-                "stone", "wood_planks", "wood_log", "plaster_or_wall", "roof_stairs", "slab", "glass", "light", "fence", "door", "leaves".
+                Allowed "texture" values:
+                "stone", "wood", "plaster", "metal", "glass", "leaves", "wool".
                 
                 Respond ONLY with a valid JSON object (no markdown fences):
                 {
                   "summary": "Brief explanation of the color & material theme in the user's language",
                   "palette": {
-                    "foundation": {"color": "#6E7378", "material": "stone", "variation": true},
-                    "wall":       {"color": "#DDD0B8", "material": "plaster_or_wall", "variation": true},
-                    "frame":      {"color": "#4A3321", "material": "wood_log", "variation": false},
-                    "roof":       {"color": "#384B5C", "material": "roof_stairs", "variation": true}
+                    "foundation": {"color": "#6E7378", "texture": "stone", "variation": true},
+                    "wall":       {"color": "#DDD0B8", "texture": "plaster", "variation": true},
+                    "frame":      {"color": "#4A3321", "texture": "wood", "variation": false},
+                    "roof":       {"color": "#384B5C", "texture": "stone", "variation": true},
+                    "shutter":    {"color": "#5C3D24", "texture": "wood", "variation": false}
                   }
                 }
-                Set "variation": true for stone/brick/plaster/roof parts that benefit from subtle natural weathering blends.
+                Set "variation": true on stone/plaster/roof parts for subtle natural weathering blends.
                 """;
     }
 
@@ -134,7 +148,7 @@ public class OpenAiArchitectClient {
         }
 
         String textContent = screenshotBase64 != null && !screenshotBase64.isEmpty()
-                ? userPrompt + "\n[Attached is a 3D Ponder viewport screenshot showing the cyan outer terrain box, green inner build box, and N/S/E/W compass axes. Match the terrain slope, water, and surroundings!]"
+                ? userPrompt + "\n[Attached is a 3D Ponder viewport screenshot showing the cyan outer terrain box, green inner build box, and RGB compass axes. Match the slope, water, and surroundings!]"
                 : userPrompt;
 
         return sendChatCompletion(snapshot, textContent, screenshotBase64)
@@ -165,18 +179,21 @@ public class OpenAiArchitectClient {
 
     public CompletableFuture<PaintPlan> requestColorPainting(
             String styleHint,
-            Set<String> usedTags,
+            Map<String, Set<BlockShape>> tagShapes,
             @Nullable String screenshotBase64
     ) {
         List<ChatMessage> paintMsgs = List.of(new ChatMessage("system", buildPaintSystemPrompt()));
 
         StringBuilder userText = new StringBuilder();
         userText.append("Paint the current 3D architectural whitebox.\n");
-        userText.append("Architectural part tags to color: ").append(usedTags).append("\n");
+        userText.append("Part tags and their Minecraft geometry shapes:\n");
+        for (Map.Entry<String, Set<BlockShape>> e : tagShapes.entrySet()) {
+            userText.append("  - ").append(e.getKey()).append(": ").append(e.getValue()).append("\n");
+        }
         if (styleHint != null && !styleHint.isBlank()) {
             userText.append("Player's style/color preference: ").append(styleHint).append("\n");
         } else {
-            userText.append("Choose a natural, cohesive, scenic color palette fitting the surrounding biome and terrain.\n");
+            userText.append("Choose a natural, cohesive, scenic color & texture theme fitting the surrounding biome and terrain.\n");
         }
         if (screenshotBase64 != null && !screenshotBase64.isEmpty()) {
             userText.append("[Attached is a screenshot of the current 3D whitebox in its real terrain context.]");
@@ -186,7 +203,7 @@ public class OpenAiArchitectClient {
                 .thenApply(assistantContent -> {
                     String jsonText = BlueprintDslCompiler.extractJsonObject(assistantContent);
                     JsonObject root = JsonParser.parseString(jsonText).getAsJsonObject();
-                    String summary = root.has("summary") ? root.get("summary").getAsString() : "Applied AI color & material palette.";
+                    String summary = root.has("summary") ? root.get("summary").getAsString() : "Applied AI color & texture palette.";
                     JsonObject palObj = root.has("palette") && root.get("palette").isJsonObject()
                             ? root.getAsJsonObject("palette")
                             : root;

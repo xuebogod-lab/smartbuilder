@@ -17,24 +17,48 @@ import java.util.Set;
 
 /**
  * Safe, zero-dependency sandboxed mini-script interpreter for procedural 3D voxel architecture.
- * Supports JS/C-style syntax: let/var assignments, arithmetic, math functions (sin/cos/noise/abs/floor/min/max),
- * if/else, for/while loops, and live terrain queries: groundY(x,z), isWater(x,z), pillarDown(x,y,z,tag),
- * set(x,y,z,tag), box(x1,y1,z1,x2,y2,z2,tag), stairs(x,y,z,tag,facing), door(x,y,z,facing), clear(...).
+ * Separates Minecraft universal block geometry types (BlockShape) from architectural part tags,
+ * allowing Stage 1 to sculpt true detailed geometry (upside-down stairs, slabs, walls, trapdoors,
+ * glass panes, hanging lanterns, flower pots, chains) before Stage 2 paints them by RGB + texture.
  */
 public final class VoxelScriptEngine {
 
+    public enum BlockShape {
+        AIR,
+        BLOCK,
+        PILLAR,
+        STAIRS,
+        SLAB,
+        WALL,
+        FENCE,
+        TRAPDOOR,
+        DOOR,
+        GLASS,
+        GLASS_PANE,
+        LANTERN,
+        TORCH,
+        FLOWER_POT,
+        LEAVES,
+        CHAIN,
+        CARPET
+    }
+
     public record TaggedVoxel(
+            BlockShape shape,
             String partTag,
             @Nullable Direction facing,
-            boolean isUpperDoor
+            @Nullable Direction.Axis axis,
+            boolean topHalf,
+            boolean openOrHanging
     ) {}
 
     public record ScriptResult(
             Map<BlockPos, TaggedVoxel> voxels,
-            Set<String> usedTags
+            Set<String> usedTags,
+            Map<String, Set<BlockShape>> tagShapes
     ) {}
 
-    private static final int MAX_STEPS = 400_000;
+    private static final int MAX_STEPS = 450_000;
 
     private VoxelScriptEngine() {}
 
@@ -52,7 +76,7 @@ public final class VoxelScriptEngine {
             stmt.exec(env);
         }
 
-        return new ScriptResult(env.voxels, env.usedTags);
+        return new ScriptResult(env.voxels, env.usedTags, env.tagShapes);
     }
 
     // ==================== Runtime Environment ====================
@@ -63,6 +87,7 @@ public final class VoxelScriptEngine {
         final Map<String, Object> vars = new HashMap<>();
         final Map<BlockPos, TaggedVoxel> voxels = new HashMap<>();
         final Set<String> usedTags = new LinkedHashSet<>();
+        final Map<String, Set<BlockShape>> tagShapes = new HashMap<>();
         final Map<Long, Integer> groundCache = new HashMap<>();
         final Map<Long, Boolean> waterCache = new HashMap<>();
         int steps = 0;
@@ -113,40 +138,142 @@ public final class VoxelScriptEngine {
             });
         }
 
-        void putVoxel(int x, int y, int z, String tag, @Nullable Direction facing, boolean upperDoor) {
+        void putVoxel(
+                int x, int y, int z,
+                BlockShape shape,
+                String tag,
+                @Nullable Direction facing,
+                @Nullable Direction.Axis axis,
+                boolean topHalf,
+                boolean openOrHanging
+        ) {
             if (x < 0 || x >= innerBox.sizeX() || y < 0 || y >= innerBox.sizeY() || z < 0 || z >= innerBox.sizeZ()) {
                 return;
             }
             String cleanTag = (tag == null || tag.isBlank()) ? "wall" : tag.trim().toLowerCase(Locale.ROOT);
-            voxels.put(new BlockPos(x, y, z), new TaggedVoxel(cleanTag, facing, upperDoor));
-            if (!"air".equals(cleanTag)) {
-                usedTags.add(cleanTag);
+            if ("air".equals(cleanTag) || shape == BlockShape.AIR) {
+                voxels.put(new BlockPos(x, y, z), new TaggedVoxel(BlockShape.AIR, "air", null, null, false, false));
+                return;
             }
+            voxels.put(new BlockPos(x, y, z), new TaggedVoxel(shape, cleanTag, facing, axis, topHalf, openOrHanging));
+            usedTags.add(cleanTag);
+            tagShapes.computeIfAbsent(cleanTag, k -> new LinkedHashSet<>()).add(shape);
         }
 
         Object callFunction(String name, List<Object> args) {
             tick();
             switch (name) {
-                case "set" -> {
+                case "set", "block" -> {
                     int x = toInt(args, 0), y = toInt(args, 1), z = toInt(args, 2);
                     String tag = toStr(args, 3, "wall");
                     Direction dir = args.size() > 4 ? parseDirection(toStr(args, 4, "")) : null;
-                    putVoxel(x, y, z, tag, dir, false);
+                    BlockShape shape = "air".equalsIgnoreCase(tag) ? BlockShape.AIR : BlockShape.BLOCK;
+                    putVoxel(x, y, z, shape, tag, dir, null, false, false);
+                    return 0.0;
+                }
+                case "pillar" -> {
+                    int x = toInt(args, 0), y = toInt(args, 1), z = toInt(args, 2);
+                    String tag = toStr(args, 3, "frame");
+                    Direction.Axis axis = parseAxis(toStr(args, 4, "y"));
+                    putVoxel(x, y, z, BlockShape.PILLAR, tag, null, axis, false, false);
                     return 0.0;
                 }
                 case "stairs" -> {
                     int x = toInt(args, 0), y = toInt(args, 1), z = toInt(args, 2);
                     String tag = toStr(args, 3, "roof");
                     Direction dir = parseDirection(toStr(args, 4, "north"));
-                    putVoxel(x, y, z, tag, dir != null ? dir : Direction.NORTH, false);
+                    boolean topHalf = "top".equalsIgnoreCase(toStr(args, 5, "bottom"));
+                    putVoxel(x, y, z, BlockShape.STAIRS, tag, dir != null ? dir : Direction.NORTH, null, topHalf, false);
+                    return 0.0;
+                }
+                case "slab" -> {
+                    int x = toInt(args, 0), y = toInt(args, 1), z = toInt(args, 2);
+                    String tag = toStr(args, 3, "roof_trim");
+                    boolean topHalf = "top".equalsIgnoreCase(toStr(args, 4, "bottom"));
+                    putVoxel(x, y, z, BlockShape.SLAB, tag, null, null, topHalf, false);
+                    return 0.0;
+                }
+                case "wall" -> {
+                    int x = toInt(args, 0), y = toInt(args, 1), z = toInt(args, 2);
+                    String tag = toStr(args, 3, "stone_wall");
+                    putVoxel(x, y, z, BlockShape.WALL, tag, null, null, false, false);
+                    return 0.0;
+                }
+                case "fence" -> {
+                    int x = toInt(args, 0), y = toInt(args, 1), z = toInt(args, 2);
+                    String tag = toStr(args, 3, "fence");
+                    putVoxel(x, y, z, BlockShape.FENCE, tag, null, null, false, false);
+                    return 0.0;
+                }
+                case "trapdoor" -> {
+                    int x = toInt(args, 0), y = toInt(args, 1), z = toInt(args, 2);
+                    String tag = toStr(args, 3, "shutter");
+                    Direction dir = parseDirection(toStr(args, 4, "north"));
+                    boolean open = args.size() > 5 ? isTruthy(args.get(5)) : true;
+                    boolean topHalf = "top".equalsIgnoreCase(toStr(args, 6, "bottom"));
+                    putVoxel(x, y, z, BlockShape.TRAPDOOR, tag, dir != null ? dir : Direction.NORTH, null, topHalf, open);
                     return 0.0;
                 }
                 case "door" -> {
                     int x = toInt(args, 0), y = toInt(args, 1), z = toInt(args, 2);
-                    Direction dir = parseDirection(toStr(args, 3, "south"));
+                    String tag;
+                    Direction dir;
+                    if (args.size() >= 5) {
+                        tag = toStr(args, 3, "door");
+                        dir = parseDirection(toStr(args, 4, "south"));
+                    } else {
+                        tag = "door";
+                        dir = parseDirection(toStr(args, 3, "south"));
+                    }
                     Direction d = dir != null ? dir : Direction.SOUTH;
-                    putVoxel(x, y, z, "door", d, false);
-                    putVoxel(x, y + 1, z, "door", d, true);
+                    putVoxel(x, y, z, BlockShape.DOOR, tag, d, null, false, false);
+                    putVoxel(x, y + 1, z, BlockShape.DOOR, tag, d, null, true, false);
+                    return 0.0;
+                }
+                case "glass" -> {
+                    int x = toInt(args, 0), y = toInt(args, 1), z = toInt(args, 2);
+                    String tag = toStr(args, 3, "window");
+                    putVoxel(x, y, z, BlockShape.GLASS, tag, null, null, false, false);
+                    return 0.0;
+                }
+                case "pane", "glass_pane" -> {
+                    int x = toInt(args, 0), y = toInt(args, 1), z = toInt(args, 2);
+                    String tag = toStr(args, 3, "window");
+                    putVoxel(x, y, z, BlockShape.GLASS_PANE, tag, null, null, false, false);
+                    return 0.0;
+                }
+                case "lantern" -> {
+                    int x = toInt(args, 0), y = toInt(args, 1), z = toInt(args, 2);
+                    boolean hanging = args.size() > 3 && isTruthy(args.get(3));
+                    String tag = args.size() > 4 ? toStr(args, 4, "light") : "light";
+                    putVoxel(x, y, z, BlockShape.LANTERN, tag, null, null, false, hanging);
+                    return 0.0;
+                }
+                case "torch" -> {
+                    int x = toInt(args, 0), y = toInt(args, 1), z = toInt(args, 2);
+                    putVoxel(x, y, z, BlockShape.TORCH, "torch", null, null, false, false);
+                    return 0.0;
+                }
+                case "pot", "flower_pot" -> {
+                    int x = toInt(args, 0), y = toInt(args, 1), z = toInt(args, 2);
+                    putVoxel(x, y, z, BlockShape.FLOWER_POT, "decor_pot", null, null, false, false);
+                    return 0.0;
+                }
+                case "leaves", "foliage" -> {
+                    int x = toInt(args, 0), y = toInt(args, 1), z = toInt(args, 2);
+                    String tag = toStr(args, 3, "foliage");
+                    putVoxel(x, y, z, BlockShape.LEAVES, tag, null, null, false, false);
+                    return 0.0;
+                }
+                case "chain" -> {
+                    int x = toInt(args, 0), y = toInt(args, 1), z = toInt(args, 2);
+                    putVoxel(x, y, z, BlockShape.CHAIN, "metal_chain", null, Direction.Axis.Y, false, false);
+                    return 0.0;
+                }
+                case "carpet" -> {
+                    int x = toInt(args, 0), y = toInt(args, 1), z = toInt(args, 2);
+                    String tag = toStr(args, 3, "carpet");
+                    putVoxel(x, y, z, BlockShape.CARPET, tag, null, null, false, false);
                     return 0.0;
                 }
                 case "box", "fill" -> {
@@ -160,7 +287,7 @@ public final class VoxelScriptEngine {
                         for (int y = minY; y <= maxY; y++) {
                             for (int z = minZ; z <= maxZ; z++) {
                                 tick();
-                                putVoxel(x, y, z, tag, null, false);
+                                putVoxel(x, y, z, BlockShape.BLOCK, tag, null, null, false, false);
                             }
                         }
                     }
@@ -176,7 +303,7 @@ public final class VoxelScriptEngine {
                         for (int y = minY; y <= maxY; y++) {
                             for (int z = minZ; z <= maxZ; z++) {
                                 tick();
-                                putVoxel(x, y, z, "air", null, false);
+                                putVoxel(x, y, z, BlockShape.AIR, "air", null, null, false, false);
                             }
                         }
                     }
@@ -185,10 +312,12 @@ public final class VoxelScriptEngine {
                 case "pillarDown" -> {
                     int x = toInt(args, 0), startY = toInt(args, 1), z = toInt(args, 2);
                     String tag = toStr(args, 3, "foundation");
+                    BlockShape shape = (tag.contains("frame") || tag.contains("pillar") || tag.contains("stilt") || tag.contains("log"))
+                            ? BlockShape.PILLAR : BlockShape.BLOCK;
                     int gY = groundY(x, z);
                     for (int y = startY; y >= Math.max(0, gY); y--) {
                         tick();
-                        putVoxel(x, y, z, tag, null, false);
+                        putVoxel(x, y, z, shape, tag, null, Direction.Axis.Y, false, false);
                     }
                     return 0.0;
                 }
@@ -234,6 +363,15 @@ public final class VoxelScriptEngine {
         };
     }
 
+    private static Direction.Axis parseAxis(String s) {
+        if (s == null) return Direction.Axis.Y;
+        return switch (s.trim().toLowerCase(Locale.ROOT)) {
+            case "x" -> Direction.Axis.X;
+            case "z" -> Direction.Axis.Z;
+            default -> Direction.Axis.Y;
+        };
+    }
+
     private static double toNum(Object obj) {
         if (obj instanceof Number n) return n.doubleValue();
         if (obj instanceof Boolean b) return b ? 1.0 : 0.0;
@@ -260,7 +398,7 @@ public final class VoxelScriptEngine {
         if (obj == null) return false;
         if (obj instanceof Boolean b) return b;
         if (obj instanceof Number n) return Math.abs(n.doubleValue()) > 1e-9;
-        if (obj instanceof String s) return !s.isEmpty();
+        if (obj instanceof String s) return !s.isEmpty() && !"false".equalsIgnoreCase(s) && !"0".equals(s);
         return true;
     }
 
@@ -299,9 +437,7 @@ public final class VoxelScriptEngine {
                 i++;
                 StringBuilder sb = new StringBuilder();
                 while (i < n && src.charAt(i) != q) {
-                    if (src.charAt(i) == '\\' && i + 1 < n) {
-                        i++;
-                    }
+                    if (src.charAt(i) == '\\' && i + 1 < n) i++;
                     sb.append(src.charAt(i++));
                 }
                 if (i < n) i++;
@@ -318,7 +454,6 @@ public final class VoxelScriptEngine {
                 int start = i;
                 while (i < n && (Character.isLetterOrDigit(src.charAt(i)) || src.charAt(i) == '_')) i++;
                 String word = src.substring(start, i);
-                // Ignore "Math." prefix gracefully if AI writes Math.sin / Math.floor
                 if ("Math".equals(word) && i < n && src.charAt(i) == '.') {
                     i++;
                     continue;
@@ -335,7 +470,6 @@ public final class VoxelScriptEngine {
                 continue;
             }
 
-            // Two-char operators
             String two = i + 1 < n ? src.substring(i, i + 2) : "";
             TokenType twoTok = switch (two) {
                 case "==" -> TokenType.EQ;
@@ -356,7 +490,6 @@ public final class VoxelScriptEngine {
                 continue;
             }
 
-            // Single-char tokens
             TokenType oneTok = switch (c) {
                 case '(' -> TokenType.LPAREN;
                 case ')' -> TokenType.RPAREN;
@@ -529,9 +662,7 @@ public final class VoxelScriptEngine {
             return expr::eval;
         }
 
-        private Expr parseExpr() {
-            return parseTernary();
-        }
+        private Expr parseExpr() { return parseTernary(); }
 
         private Expr parseTernary() {
             Expr cond = parseOr();

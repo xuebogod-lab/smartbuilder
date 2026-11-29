@@ -1,6 +1,6 @@
 package com.smartbuilder.ai;
 
-import net.minecraft.core.Direction;
+import com.smartbuilder.ai.VoxelScriptEngine.BlockShape;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.tags.BlockTags;
@@ -9,14 +9,24 @@ import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.CarpetBlock;
+import net.minecraft.world.level.block.ChainBlock;
 import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.FenceBlock;
+import net.minecraft.world.level.block.FlowerPotBlock;
+import net.minecraft.world.level.block.IronBarsBlock;
+import net.minecraft.world.level.block.LanternBlock;
 import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.RotatedPillarBlock;
 import net.minecraft.world.level.block.SlabBlock;
 import net.minecraft.world.level.block.StairBlock;
 import net.minecraft.world.level.block.TransparentBlock;
+import net.minecraft.world.level.block.TrapDoorBlock;
+import net.minecraft.world.level.block.WallBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
+import net.minecraft.world.level.block.state.properties.Half;
+import net.minecraft.world.level.block.state.properties.SlabType;
 import net.minecraft.world.level.material.MapColor;
 import org.jetbrains.annotations.Nullable;
 
@@ -30,8 +40,8 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Dynamically scans all registered blocks (Vanilla + any installed Modpack blocks)
- * and matches AI-specified RGB hex colors + material categories to real Minecraft blocks.
+ * Dynamically scans all registered blocks (Vanilla + any installed Modpack blocks),
+ * indexed strictly by universal Minecraft geometry (BlockShape) + material texture feel + RGB color.
  */
 public final class ModpackBlockMatcher {
 
@@ -49,34 +59,26 @@ public final class ModpackBlockMatcher {
         }
     }
 
-    public enum MaterialCategory {
+    public enum TextureFeel {
         STONE,
-        WOOD_PLANKS,
-        WOOD_LOG,
-        PLASTER_OR_WALL,
-        ROOF_STAIRS,
-        SLAB,
+        WOOD,
+        PLASTER,
+        METAL,
         GLASS,
-        LIGHT,
-        FENCE,
-        DOOR,
         LEAVES,
+        WOOL,
         ANY;
 
-        public static MaterialCategory parse(String raw) {
+        public static TextureFeel parse(String raw) {
             if (raw == null || raw.isBlank()) return ANY;
             String s = raw.trim().toLowerCase(Locale.ROOT);
-            if (s.contains("stair") || s.contains("roof")) return ROOF_STAIRS;
-            if (s.contains("slab")) return SLAB;
-            if (s.contains("log") || s.contains("pillar") || s.contains("frame") || s.contains("bark")) return WOOD_LOG;
-            if (s.contains("plank") || s.contains("wood") || s.contains("timber")) return WOOD_PLANKS;
+            if (s.contains("wood") || s.contains("plank") || s.contains("log") || s.contains("timber")) return WOOD;
+            if (s.contains("stone") || s.contains("brick") || s.contains("cobble") || s.contains("rock") || s.contains("slate")) return STONE;
+            if (s.contains("plaster") || s.contains("terracotta") || s.contains("concrete") || s.contains("stucco") || s.contains("clay")) return PLASTER;
+            if (s.contains("metal") || s.contains("iron") || s.contains("copper") || s.contains("brass") || s.contains("steel")) return METAL;
             if (s.contains("glass") || s.contains("window")) return GLASS;
-            if (s.contains("light") || s.contains("lamp") || s.contains("lantern") || s.contains("glow")) return LIGHT;
-            if (s.contains("fence") || s.contains("railing")) return FENCE;
-            if (s.contains("door")) return DOOR;
             if (s.contains("leaf") || s.contains("leaves") || s.contains("foliage")) return LEAVES;
-            if (s.contains("plaster") || s.contains("terracotta") || s.contains("concrete") || s.contains("wool") || s.contains("wall")) return PLASTER_OR_WALL;
-            if (s.contains("stone") || s.contains("brick") || s.contains("cobble") || s.contains("rock") || s.contains("metal")) return STONE;
+            if (s.contains("wool") || s.contains("carpet") || s.contains("cloth")) return WOOL;
             return ANY;
         }
     }
@@ -86,18 +88,19 @@ public final class ModpackBlockMatcher {
             ResourceLocation id,
             boolean isVanilla,
             int r, int g, int b,
-            MaterialCategory category
+            BlockShape shape,
+            TextureFeel feel
     ) {}
 
-    private static final Map<MaterialCategory, List<BlockEntry>> CATALOG = new EnumMap<>(MaterialCategory.class);
+    private static final Map<BlockShape, List<BlockEntry>> BY_SHAPE = new EnumMap<>(BlockShape.class);
     private static boolean initialized = false;
 
     private ModpackBlockMatcher() {}
 
     public static synchronized void ensureInitialized() {
         if (initialized) return;
-        for (MaterialCategory cat : MaterialCategory.values()) {
-            CATALOG.put(cat, new ArrayList<>());
+        for (BlockShape shape : BlockShape.values()) {
+            BY_SHAPE.put(shape, new ArrayList<>());
         }
 
         for (Block block : BuiltInRegistries.BLOCK) {
@@ -105,32 +108,24 @@ public final class ModpackBlockMatcher {
             if (id == null || isExcludedBlock(block, id)) continue;
 
             BlockState state = block.defaultBlockState();
+            BlockShape shape = detectShape(block, state, id);
+            if (shape == null) continue;
+
             MapColor mapColor = state.getMapColor(null, null);
             int rgb = mapColor != null ? mapColor.col : 0x808080;
             if (rgb == 0 && !state.is(Blocks.OBSIDIAN) && !id.getPath().contains("black") && !id.getPath().contains("deepslate")) {
-                continue;
+                rgb = 0x555555;
             }
 
             int r = (rgb >> 16) & 0xFF;
             int g = (rgb >> 8) & 0xFF;
             int b = rgb & 0xFF;
             boolean isVanilla = "minecraft".equals(id.getNamespace());
+            TextureFeel feel = detectTextureFeel(block, state, id);
 
-            MaterialCategory cat = classifyBlock(block, state, id);
-            if (cat == null) continue;
-
-            BlockEntry entry = new BlockEntry(block, id, isVanilla, r, g, b, cat);
-            CATALOG.get(cat).add(entry);
-            if (isFullSolidCandidate(cat)) {
-                CATALOG.get(MaterialCategory.ANY).add(entry);
-            }
+            BY_SHAPE.get(shape).add(new BlockEntry(block, id, isVanilla, r, g, b, shape, feel));
         }
         initialized = true;
-    }
-
-    private static boolean isFullSolidCandidate(MaterialCategory cat) {
-        return cat == MaterialCategory.STONE || cat == MaterialCategory.WOOD_PLANKS
-                || cat == MaterialCategory.WOOD_LOG || cat == MaterialCategory.PLASTER_OR_WALL;
     }
 
     private static boolean isExcludedBlock(Block block, ResourceLocation id) {
@@ -142,92 +137,118 @@ public final class ModpackBlockMatcher {
                 || p.contains("pressure_plate") || p.contains("sign") || p.contains("banner") || p.contains("coral")
                 || p.contains("ice") || p.contains("sand") || p.contains("gravel") || p.contains("powder")
                 || p.contains("anvil") || p.contains("sculk") || p.contains("portal") || p.contains("fire")
-                || p.contains("water") || p.contains("lava") || p.contains("cake") || p.contains("carpet")
-                || p.contains("rail") || p.contains("torch") || p.contains("candle") || p.contains("head")
-                || p.contains("skull") || p.contains("sapling") || p.contains("flower") || p.contains("tall_")
-                || p.contains("potted_") || p.contains("waxed_") || p.contains("glazed_terracotta")
-                || p.contains("farmland") || p.contains("dirt_path") || p.contains("sponge")
-                || p.contains("dropper") || p.contains("dispenser") || p.contains("observer")
-                || p.contains("repeater") || p.contains("comparator") || p.contains("redstone")
-                || p.contains("blueprint_cannon")) {
+                || p.contains("water") || p.contains("lava") || p.contains("cake") || p.contains("rail")
+                || p.contains("candle") || p.contains("head") || p.contains("skull") || p.contains("sapling")
+                || p.contains("waxed_") || p.contains("glazed_terracotta") || p.contains("farmland")
+                || p.contains("dirt_path") || p.contains("sponge") || p.contains("dropper")
+                || p.contains("dispenser") || p.contains("observer") || p.contains("repeater")
+                || p.contains("comparator") || p.contains("redstone") || p.contains("blueprint_cannon")) {
             return true;
         }
         return !block.defaultBlockState().getFluidState().isEmpty();
     }
 
     @Nullable
-    private static MaterialCategory classifyBlock(Block block, BlockState state, ResourceLocation id) {
+    private static BlockShape detectShape(Block block, BlockState state, ResourceLocation id) {
         String p = id.getPath();
-        if (block instanceof StairBlock) return MaterialCategory.ROOF_STAIRS;
-        if (block instanceof SlabBlock) return MaterialCategory.SLAB;
-        if (block instanceof FenceBlock) return MaterialCategory.FENCE;
-        if (block instanceof DoorBlock) return MaterialCategory.DOOR;
-        if (block instanceof LeavesBlock || state.is(BlockTags.LEAVES)) return MaterialCategory.LEAVES;
-        if (state.getLightEmission() >= 10 || p.contains("lantern") || p.contains("glowstone") || p.contains("sea_lantern") || p.contains("shroomlight")) {
-            return MaterialCategory.LIGHT;
-        }
-        if (block instanceof TransparentBlock || p.contains("glass")) {
-            if (p.contains("pane")) return null; // prefer full glass blocks for clean matching
-            return MaterialCategory.GLASS;
-        }
-        if (state.is(BlockTags.LOGS) || (block instanceof RotatedPillarBlock && (p.contains("log") || p.contains("wood") || p.contains("stem")))) {
-            return MaterialCategory.WOOD_LOG;
-        }
-        if (state.is(BlockTags.PLANKS) || p.contains("planks")) {
-            return MaterialCategory.WOOD_PLANKS;
+        if (block instanceof StairBlock) return BlockShape.STAIRS;
+        if (block instanceof SlabBlock) return BlockShape.SLAB;
+        if (block instanceof WallBlock) return BlockShape.WALL;
+        if (block instanceof FenceBlock) return BlockShape.FENCE;
+        if (block instanceof TrapDoorBlock) return BlockShape.TRAPDOOR;
+        if (block instanceof DoorBlock) return BlockShape.DOOR;
+        if (block instanceof LanternBlock) return BlockShape.LANTERN;
+        if (block instanceof ChainBlock) return BlockShape.CHAIN;
+        if (block instanceof FlowerPotBlock) return BlockShape.FLOWER_POT;
+        if (block instanceof CarpetBlock) return BlockShape.CARPET;
+        if (block instanceof LeavesBlock || state.is(BlockTags.LEAVES)) return BlockShape.LEAVES;
+        if (block instanceof IronBarsBlock && p.contains("glass_pane")) return BlockShape.GLASS_PANE;
+        if (block instanceof TransparentBlock || (p.contains("glass") && !p.contains("pane"))) return BlockShape.GLASS;
+        if (state.is(BlockTags.LOGS) || (block instanceof RotatedPillarBlock && (p.contains("log") || p.contains("pillar") || p.contains("wood") || p.contains("stem")))) {
+            return BlockShape.PILLAR;
         }
         if (state.canOcclude()) {
-            if (p.contains("terracotta") || p.contains("concrete") || p.contains("wool") || p.contains("calcite")
-                    || p.contains("quartz") || p.contains("plaster") || p.contains("stucco") || p.contains("sandstone")) {
-                return MaterialCategory.PLASTER_OR_WALL;
-            }
-            if (p.contains("stone") || p.contains("brick") || p.contains("cobble") || p.contains("deepslate")
-                    || p.contains("andesite") || p.contains("diorite") || p.contains("granite") || p.contains("tuff")
-                    || p.contains("basalt") || p.contains("prismarine") || p.contains("slate") || p.contains("copper")) {
-                return MaterialCategory.STONE;
-            }
+            return BlockShape.BLOCK;
         }
         return null;
     }
 
+    private static TextureFeel detectTextureFeel(Block block, BlockState state, ResourceLocation id) {
+        String p = id.getPath();
+        if (block instanceof LeavesBlock || state.is(BlockTags.LEAVES)) return TextureFeel.LEAVES;
+        if (p.contains("glass")) return TextureFeel.GLASS;
+        if (p.contains("wool") || p.contains("carpet")) return TextureFeel.WOOL;
+        if (p.contains("iron") || p.contains("copper") || p.contains("gold") || p.contains("brass") || p.contains("steel") || p.contains("metal")) return TextureFeel.METAL;
+        if (state.is(BlockTags.PLANKS) || state.is(BlockTags.LOGS) || state.is(BlockTags.WOODEN_STAIRS)
+                || state.is(BlockTags.WOODEN_SLABS) || state.is(BlockTags.WOODEN_FENCES)
+                || state.is(BlockTags.WOODEN_TRAPDOORS) || state.is(BlockTags.WOODEN_DOORS)
+                || p.contains("oak") || p.contains("spruce") || p.contains("birch") || p.contains("jungle")
+                || p.contains("acacia") || p.contains("mangrove") || p.contains("cherry") || p.contains("bamboo")
+                || p.contains("crimson") || p.contains("warped") || p.contains("wood") || p.contains("plank") || p.contains("timber")) {
+            return TextureFeel.WOOD;
+        }
+        if (p.contains("terracotta") || p.contains("concrete") || p.contains("calcite") || p.contains("quartz")
+                || p.contains("plaster") || p.contains("stucco") || p.contains("sandstone") || p.contains("mud_brick")) {
+            return TextureFeel.PLASTER;
+        }
+        if (p.contains("stone") || p.contains("brick") || p.contains("cobble") || p.contains("deepslate")
+                || p.contains("andesite") || p.contains("diorite") || p.contains("granite") || p.contains("tuff")
+                || p.contains("basalt") || p.contains("prismarine") || p.contains("slate") || p.contains("blackstone")) {
+            return TextureFeel.STONE;
+        }
+        return TextureFeel.ANY;
+    }
+
     /**
-     * Picks up to `topK` closest blocks matching the target hex color & material category.
+     * Matches the closest blocks strictly of the requested BlockShape, preferring matching TextureFeel and RGB.
      */
-    public static List<Block> matchBlocks(
+    public static List<Block> matchBlocksByShape(
+            BlockShape shape,
             String hexColor,
-            MaterialCategory category,
+            TextureFeel preferredFeel,
             Scope scope,
             @Nullable Player player,
             int topK
     ) {
         ensureInitialized();
-        int[] rgb = parseHexRgb(hexColor);
 
-        Set<Block> inventoryBlocks = null;
-        if (scope == Scope.INVENTORY_ONLY && player != null) {
-            inventoryBlocks = collectPlayerInventoryBlocks(player);
+        // Universal single-purpose shapes
+        if (shape == BlockShape.TORCH) return List.of(Blocks.TORCH);
+        if (shape == BlockShape.CHAIN) return List.of(Blocks.CHAIN);
+        if (shape == BlockShape.FLOWER_POT) {
+            return List.of(Blocks.POTTED_POPPY, Blocks.POTTED_FERN, Blocks.POTTED_BLUE_ORCHID, Blocks.POTTED_DANDELION);
         }
+        if (shape == BlockShape.LANTERN) {
+            int[] rgb = parseHexRgb(hexColor);
+            // If AI chose a cool cyan/blue glow, use Soul Lantern; otherwise warm Lantern
+            return List.of(rgb[2] > rgb[0] + 35 ? Blocks.SOUL_LANTERN : Blocks.LANTERN);
+        }
+
+        int[] rgb = parseHexRgb(hexColor);
+        Set<Block> invBlocks = (scope == Scope.INVENTORY_ONLY && player != null)
+                ? collectPlayerInventoryBlocks(player) : null;
 
         List<BlockEntry> pool = new ArrayList<>();
-        addFiltered(pool, CATALOG.get(category), scope, inventoryBlocks);
+        addFiltered(pool, BY_SHAPE.get(shape), scope, invBlocks);
 
-        // Fallback if category pool is empty (e.g. player inventory has no plaster, fall back to planks/stone/any)
-        if (pool.isEmpty() && category == MaterialCategory.PLASTER_OR_WALL) {
-            addFiltered(pool, CATALOG.get(MaterialCategory.WOOD_PLANKS), scope, inventoryBlocks);
-            addFiltered(pool, CATALOG.get(MaterialCategory.STONE), scope, inventoryBlocks);
-        }
-        if (pool.isEmpty() && isFullSolidCandidate(category)) {
-            addFiltered(pool, CATALOG.get(MaterialCategory.ANY), scope, inventoryBlocks);
+        if (pool.isEmpty() && shape == BlockShape.PILLAR) {
+            addFiltered(pool, BY_SHAPE.get(BlockShape.BLOCK), scope, invBlocks);
         }
         if (pool.isEmpty() && scope == Scope.INVENTORY_ONLY) {
-            // If inventory has none of that category, fall back gracefully to vanilla
-            addFiltered(pool, CATALOG.get(category), Scope.VANILLA_ONLY, null);
+            addFiltered(pool, BY_SHAPE.get(shape), Scope.VANILLA_ONLY, null);
         }
         if (pool.isEmpty()) {
-            return List.of(defaultFallback(category));
+            return List.of(defaultFallback(shape));
         }
 
-        pool.sort(Comparator.comparingDouble(e -> colorDistanceSq(rgb[0], rgb[1], rgb[2], e.r(), e.g(), e.b())));
+        // Sort by perceptual RGB distance + texture feel bonus (matching feel gets strong preference)
+        pool.sort(Comparator.comparingDouble(e -> {
+            double dist = colorDistanceSq(rgb[0], rgb[1], rgb[2], e.r(), e.g(), e.b());
+            if (preferredFeel != TextureFeel.ANY && e.feel() != preferredFeel) {
+                dist += 22000.0; // strong penalty for wrong material texture feel
+            }
+            return dist;
+        }));
 
         List<Block> results = new ArrayList<>();
         for (int i = 0; i < Math.min(topK, pool.size()); i++) {
@@ -236,30 +257,61 @@ public final class ModpackBlockMatcher {
         return results;
     }
 
-    public static BlockState resolveState(
+    /**
+     * Applies full BlockState properties (facing, half/top, slab type, pillar axis, trapdoor open, lantern hanging, door half).
+     */
+    public static BlockState resolveVoxelState(
             List<Block> candidates,
             boolean variation,
             int x, int y, int z,
-            @Nullable Direction facing
+            VoxelScriptEngine.TaggedVoxel tv
     ) {
         if (candidates.isEmpty()) {
             return Blocks.STONE.defaultBlockState();
         }
         int idx = 0;
-        if (variation && candidates.size() > 1) {
+        if ((variation || tv.shape() == BlockShape.FLOWER_POT) && candidates.size() > 1) {
             int hash = Math.abs((x * 73856093) ^ (y * 19349663) ^ (z * 83492791));
-            int roll = hash % 10;
-            // 65% primary block, 25% secondary, 10% tertiary for natural weathering
-            if (roll >= 9 && candidates.size() >= 3) idx = 2;
-            else if (roll >= 6) idx = 1;
-        }
-        BlockState state = candidates.get(idx).defaultBlockState();
-        if (facing != null && facing.getAxis().isHorizontal()) {
-            if (state.hasProperty(StairBlock.FACING)) {
-                state = state.setValue(StairBlock.FACING, facing);
-            } else if (state.hasProperty(DoorBlock.FACING)) {
-                state = state.setValue(DoorBlock.FACING, facing);
+            if (tv.shape() == BlockShape.FLOWER_POT) {
+                idx = hash % candidates.size();
+            } else {
+                int roll = hash % 10;
+                if (roll >= 9 && candidates.size() >= 3) idx = 2;
+                else if (roll >= 6) idx = 1;
             }
+        }
+
+        BlockState state = candidates.get(idx).defaultBlockState();
+
+        if (tv.axis() != null && state.hasProperty(RotatedPillarBlock.AXIS)) {
+            state = state.setValue(RotatedPillarBlock.AXIS, tv.axis());
+        }
+        if (tv.facing() != null && tv.facing().getAxis().isHorizontal()) {
+            if (state.hasProperty(StairBlock.FACING)) {
+                state = state.setValue(StairBlock.FACING, tv.facing());
+            } else if (state.hasProperty(TrapDoorBlock.FACING)) {
+                state = state.setValue(TrapDoorBlock.FACING, tv.facing());
+            } else if (state.hasProperty(DoorBlock.FACING)) {
+                state = state.setValue(DoorBlock.FACING, tv.facing());
+            }
+        }
+        if (state.hasProperty(StairBlock.HALF)) {
+            state = state.setValue(StairBlock.HALF, tv.topHalf() ? Half.TOP : Half.BOTTOM);
+        }
+        if (state.hasProperty(SlabBlock.TYPE)) {
+            state = state.setValue(SlabBlock.TYPE, tv.topHalf() ? SlabType.TOP : SlabType.BOTTOM);
+        }
+        if (state.hasProperty(TrapDoorBlock.HALF)) {
+            state = state.setValue(TrapDoorBlock.HALF, tv.topHalf() ? Half.TOP : Half.BOTTOM);
+        }
+        if (state.hasProperty(TrapDoorBlock.OPEN)) {
+            state = state.setValue(TrapDoorBlock.OPEN, tv.openOrHanging());
+        }
+        if (state.hasProperty(DoorBlock.HALF)) {
+            state = state.setValue(DoorBlock.HALF, tv.topHalf() ? DoubleBlockHalf.UPPER : DoubleBlockHalf.LOWER);
+        }
+        if (state.hasProperty(LanternBlock.HANGING)) {
+            state = state.setValue(LanternBlock.HANGING, tv.openOrHanging());
         }
         return state;
     }
@@ -289,20 +341,25 @@ public final class ModpackBlockMatcher {
         return set;
     }
 
-    private static Block defaultFallback(MaterialCategory cat) {
-        return switch (cat) {
-            case STONE -> Blocks.COBBLESTONE;
-            case WOOD_PLANKS -> Blocks.OAK_PLANKS;
-            case WOOD_LOG -> Blocks.SPRUCE_LOG;
-            case PLASTER_OR_WALL -> Blocks.WHITE_TERRACOTTA;
-            case ROOF_STAIRS -> Blocks.SPRUCE_STAIRS;
+    private static Block defaultFallback(BlockShape shape) {
+        return switch (shape) {
+            case AIR -> Blocks.AIR;
+            case BLOCK -> Blocks.STONE_BRICKS;
+            case PILLAR -> Blocks.SPRUCE_LOG;
+            case STAIRS -> Blocks.SPRUCE_STAIRS;
             case SLAB -> Blocks.SPRUCE_SLAB;
-            case GLASS -> Blocks.GLASS;
-            case LIGHT -> Blocks.LANTERN;
+            case WALL -> Blocks.COBBLESTONE_WALL;
             case FENCE -> Blocks.OAK_FENCE;
+            case TRAPDOOR -> Blocks.SPRUCE_TRAPDOOR;
             case DOOR -> Blocks.OAK_DOOR;
+            case GLASS -> Blocks.GLASS;
+            case GLASS_PANE -> Blocks.GLASS_PANE;
+            case LANTERN -> Blocks.LANTERN;
+            case TORCH -> Blocks.TORCH;
+            case FLOWER_POT -> Blocks.POTTED_POPPY;
             case LEAVES -> Blocks.OAK_LEAVES;
-            case ANY -> Blocks.STONE_BRICKS;
+            case CHAIN -> Blocks.CHAIN;
+            case CARPET -> Blocks.WHITE_CARPET;
         };
     }
 
@@ -319,7 +376,6 @@ public final class ModpackBlockMatcher {
         return new int[]{180, 180, 180};
     }
 
-    // Weighted perceptual RGB distance (human eye is more sensitive to green/red than blue)
     private static double colorDistanceSq(int r1, int g1, int b1, int r2, int g2, int b2) {
         double dr = r1 - r2;
         double dg = g1 - g2;

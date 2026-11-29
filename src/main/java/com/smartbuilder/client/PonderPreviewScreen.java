@@ -565,7 +565,7 @@ public class PonderPreviewScreen extends Screen {
         isThinking = true;
         updateActionButtonsActive();
 
-        session.aiClient.requestColorPainting(styleHint, session.currentShape.usedTags(), screenshotToSend)
+        session.aiClient.requestColorPainting(styleHint, session.currentShape.tagShapes(), screenshotToSend)
                 .whenComplete((paintPlan, error) -> {
                     Minecraft.getInstance().execute(() -> {
                         isThinking = false;
