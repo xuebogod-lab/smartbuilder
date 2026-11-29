@@ -1,0 +1,7 @@
+{
+  "variants": {
+    "": {
+      "model": "smartbuilder:block/blueprint_cannon"
+    }
+  }
+}

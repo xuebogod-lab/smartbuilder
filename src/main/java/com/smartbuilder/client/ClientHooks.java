@@ -1,0 +1,13 @@
+package com.smartbuilder.client;
+
+import com.smartbuilder.data.SelectionBox;
+import net.minecraft.client.Minecraft;
+
+public final class ClientHooks {
+
+    private ClientHooks() {}
+
+    public static void openPonderPreviewScreen(SelectionBox outerBox, SelectionBox innerBox) {
+        Minecraft.getInstance().setScreen(new PonderPreviewScreen(outerBox, innerBox));
+    }
+}
