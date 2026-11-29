@@ -312,21 +312,27 @@ public class PonderPreviewScreen extends Screen {
         promptInput.setMaxLength(512);
         promptInput.setHint(Component.translatable("screen.smartbuilder.ponder.prompt_hint"));
 
-        // API Settings inputs
+        // API Settings inputs with generous spacing and clear hints
         int sx = panelX + 8;
         int sw = panelW - 16;
         int sy = panelY + 46;
-        endpointInput = addRenderableWidget(new EditBox(this.font, sx, sy, sw, 18, Component.literal("Endpoint")));
+        endpointInput = addRenderableWidget(new EditBox(this.font, sx, sy, sw, 20,
+                Component.translatable("screen.smartbuilder.ponder.label_endpoint")));
         endpointInput.setMaxLength(256);
         endpointInput.setValue(SmartBuilderConfig.CLIENT.apiEndpoint.get());
+        endpointInput.setHint(Component.translatable("screen.smartbuilder.ponder.hint_endpoint"));
 
-        apiKeyInput = addRenderableWidget(new EditBox(this.font, sx, sy + 36, sw, 18, Component.literal("API Key")));
+        apiKeyInput = addRenderableWidget(new EditBox(this.font, sx, sy + 44, sw, 20,
+                Component.translatable("screen.smartbuilder.ponder.label_apikey")));
         apiKeyInput.setMaxLength(256);
         apiKeyInput.setValue(SmartBuilderConfig.CLIENT.apiKey.get());
+        apiKeyInput.setHint(Component.translatable("screen.smartbuilder.ponder.hint_apikey"));
 
-        modelInput = addRenderableWidget(new EditBox(this.font, sx, sy + 72, sw, 18, Component.literal("Model")));
+        modelInput = addRenderableWidget(new EditBox(this.font, sx, sy + 88, sw, 20,
+                Component.translatable("screen.smartbuilder.ponder.label_model")));
         modelInput.setMaxLength(128);
         modelInput.setValue(SmartBuilderConfig.CLIENT.modelName.get());
+        modelInput.setHint(Component.translatable("screen.smartbuilder.ponder.hint_model"));
 
         saveSettingsButton = addRenderableWidget(Button.builder(
                 Component.translatable("screen.smartbuilder.ponder.save_settings"),
@@ -340,7 +346,7 @@ public class PonderPreviewScreen extends Screen {
                     showingSettings = false;
                     updatePanelVisibility();
                 }
-        ).bounds(sx, sy + 102, sw, 20).build());
+        ).bounds(sx, sy + 120, sw, 20).build());
 
         updatePanelVisibility();
     }
@@ -497,31 +503,34 @@ public class PonderPreviewScreen extends Screen {
     }
 
     @Override
-    public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-        // Ponder-style translucent dark backdrop
-        graphics.fill(0, 0, this.width, this.height, 0xCC0D1117);
+    public void renderBackground(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+        // Only blur the live Minecraft world behind our screen, BEFORE drawing our crisp Ponder UI & 3D scene
+        this.renderBlurredBackground(partialTick);
+        graphics.fill(0, 0, this.width, this.height, 0xB80D1117);
 
         // Left 3D Ponder viewport frame
-        graphics.fill(vpX, vpY, vpX + vpW, vpY + vpH, 0xEE131A26);
+        graphics.fill(vpX, vpY, vpX + vpW, vpY + vpH, 0xF0131A26);
         graphics.renderOutline(vpX, vpY, vpW, vpH, 0xFF3A506B);
 
-        // Render 3D scene inside viewport
+        // Render crisp 3D scene inside viewport
         renderPonder3DScene(graphics);
 
         // Viewport top overlay info (Create Ponder style)
-        graphics.fill(vpX + 1, vpY + 1, vpX + vpW - 1, vpY + 22, 0xAA0B1018);
+        graphics.fill(vpX + 1, vpY + 1, vpX + vpW - 1, vpY + 22, 0xCC0B1018);
         Component vpHeader = Component.translatable("screen.smartbuilder.ponder.viewport_header",
                 currentTitle, currentDiffCount, layerSliceMaxY - outerBox.min().getY() + 1, outerBox.sizeY());
         graphics.drawString(this.font, vpHeader, vpX + 8, vpY + 7, 0xFFE6F1FF, false);
         graphics.drawString(this.font,
                 Component.translatable("screen.smartbuilder.ponder.mouse_hint"),
-                vpX + 8, vpY + vpH - 36, 0xFF8AA1B8, false);
+                vpX + 8, vpY + vpH - 36, 0xFF9EB4CC, false);
 
         // Right AI Panel frame
-        graphics.fill(panelX, panelY, panelX + panelW, panelY + panelH, 0xEE171E2C);
+        graphics.fill(panelX, panelY, panelX + panelW, panelY + panelH, 0xF0171E2C);
         graphics.renderOutline(panelX, panelY, panelW, panelH, 0xFF3A506B);
         graphics.drawString(this.font,
-                Component.translatable("screen.smartbuilder.ponder.ai_panel_title"),
+                Component.translatable(showingSettings
+                        ? "screen.smartbuilder.ponder.settings_panel_title"
+                        : "screen.smartbuilder.ponder.ai_panel_title"),
                 panelX + 8, panelY + 9, 0xFF7CE8FF, false);
 
         if (showingSettings) {
@@ -529,16 +538,20 @@ public class PonderPreviewScreen extends Screen {
         } else {
             renderChatHistory(graphics);
         }
+    }
 
+    @Override
+    public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+        // Screen.render() calls renderBackground() first and then renders all widgets crisply on top
         super.render(graphics, mouseX, mouseY, partialTick);
     }
 
     private void renderSettingsLabels(GuiGraphics graphics) {
         int sx = panelX + 8;
         int sy = panelY + 34;
-        graphics.drawString(this.font, Component.literal("API Endpoint (OpenAI Compatible):"), sx, sy, 0xFFD0DCEB, false);
-        graphics.drawString(this.font, Component.literal("API Key:"), sx, sy + 36, 0xFFD0DCEB, false);
-        graphics.drawString(this.font, Component.literal("Model Name (e.g. gpt-4o-mini / deepseek-chat):"), sx, sy + 72, 0xFFD0DCEB, false);
+        graphics.drawString(this.font, Component.translatable("screen.smartbuilder.ponder.label_endpoint"), sx, sy, 0xFFE2ECF8, false);
+        graphics.drawString(this.font, Component.translatable("screen.smartbuilder.ponder.label_apikey"), sx, sy + 44, 0xFFE2ECF8, false);
+        graphics.drawString(this.font, Component.translatable("screen.smartbuilder.ponder.label_model"), sx, sy + 88, 0xFFE2ECF8, false);
     }
 
     private void renderChatHistory(GuiGraphics graphics) {
