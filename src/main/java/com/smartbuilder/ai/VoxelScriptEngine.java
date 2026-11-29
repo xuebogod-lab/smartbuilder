@@ -1,0 +1,686 @@
+package com.smartbuilder.ai;
+
+import com.smartbuilder.data.SelectionBox;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.state.BlockState;
+import org.jetbrains.annotations.Nullable;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Safe, zero-dependency sandboxed mini-script interpreter for procedural 3D voxel architecture.
+ * Supports JS/C-style syntax: let/var assignments, arithmetic, math functions (sin/cos/noise/abs/floor/min/max),
+ * if/else, for/while loops, and live terrain queries: groundY(x,z), isWater(x,z), pillarDown(x,y,z,tag),
+ * set(x,y,z,tag), box(x1,y1,z1,x2,y2,z2,tag), stairs(x,y,z,tag,facing), door(x,y,z,facing), clear(...).
+ */
+public final class VoxelScriptEngine {
+
+    public record TaggedVoxel(
+            String partTag,
+            @Nullable Direction facing,
+            boolean isUpperDoor
+    ) {}
+
+    public record ScriptResult(
+            Map<BlockPos, TaggedVoxel> voxels,
+            Set<String> usedTags
+    ) {}
+
+    private static final int MAX_STEPS = 400_000;
+
+    private VoxelScriptEngine() {}
+
+    public static ScriptResult execute(String script, SelectionBox innerBox, @Nullable Level level) {
+        List<Token> tokens = tokenize(script);
+        Parser parser = new Parser(tokens);
+        List<Stmt> program = parser.parseProgram();
+
+        RuntimeEnv env = new RuntimeEnv(innerBox, level);
+        env.setVar("SX", (double) innerBox.sizeX());
+        env.setVar("SY", (double) innerBox.sizeY());
+        env.setVar("SZ", (double) innerBox.sizeZ());
+
+        for (Stmt stmt : program) {
+            stmt.exec(env);
+        }
+
+        return new ScriptResult(env.voxels, env.usedTags);
+    }
+
+    // ==================== Runtime Environment ====================
+
+    private static class RuntimeEnv {
+        final SelectionBox innerBox;
+        @Nullable final Level level;
+        final Map<String, Object> vars = new HashMap<>();
+        final Map<BlockPos, TaggedVoxel> voxels = new HashMap<>();
+        final Set<String> usedTags = new LinkedHashSet<>();
+        final Map<Long, Integer> groundCache = new HashMap<>();
+        final Map<Long, Boolean> waterCache = new HashMap<>();
+        int steps = 0;
+
+        RuntimeEnv(SelectionBox innerBox, @Nullable Level level) {
+            this.innerBox = innerBox;
+            this.level = level;
+        }
+
+        void tick() {
+            if (++steps > MAX_STEPS) {
+                throw new RuntimeException("Voxel script exceeded safety step limit (" + MAX_STEPS + ")");
+            }
+        }
+
+        void setVar(String name, Object val) {
+            vars.put(name, val);
+        }
+
+        Object getVar(String name) {
+            return vars.getOrDefault(name, 0.0);
+        }
+
+        int groundY(int lx, int lz) {
+            if (level == null) return 0;
+            long key = (((long) lx) << 32) | (lz & 0xFFFFFFFFL);
+            return groundCache.computeIfAbsent(key, k -> {
+                int wx = innerBox.min().getX() + lx;
+                int wz = innerBox.min().getZ() + lz;
+                int wy = WorldContextExtractor.findSolidGroundWorldY(
+                        level, wx, wz, innerBox.min().getY() - 8, innerBox.max().getY());
+                return Math.max(0, wy - innerBox.min().getY());
+            });
+        }
+
+        boolean isWater(int lx, int lz) {
+            if (level == null) return false;
+            long key = (((long) lx) << 32) | (lz & 0xFFFFFFFFL);
+            return waterCache.computeIfAbsent(key, k -> {
+                int wx = innerBox.min().getX() + lx;
+                int wz = innerBox.min().getZ() + lz;
+                for (int wy = innerBox.max().getY(); wy >= innerBox.min().getY(); wy--) {
+                    BlockState s = level.getBlockState(new BlockPos(wx, wy, wz));
+                    if (!s.getFluidState().isEmpty()) return true;
+                    if (!WorldContextExtractor.isVegetationOrNonGround(s)) return false;
+                }
+                return false;
+            });
+        }
+
+        void putVoxel(int x, int y, int z, String tag, @Nullable Direction facing, boolean upperDoor) {
+            if (x < 0 || x >= innerBox.sizeX() || y < 0 || y >= innerBox.sizeY() || z < 0 || z >= innerBox.sizeZ()) {
+                return;
+            }
+            String cleanTag = (tag == null || tag.isBlank()) ? "wall" : tag.trim().toLowerCase(Locale.ROOT);
+            voxels.put(new BlockPos(x, y, z), new TaggedVoxel(cleanTag, facing, upperDoor));
+            if (!"air".equals(cleanTag)) {
+                usedTags.add(cleanTag);
+            }
+        }
+
+        Object callFunction(String name, List<Object> args) {
+            tick();
+            switch (name) {
+                case "set" -> {
+                    int x = toInt(args, 0), y = toInt(args, 1), z = toInt(args, 2);
+                    String tag = toStr(args, 3, "wall");
+                    Direction dir = args.size() > 4 ? parseDirection(toStr(args, 4, "")) : null;
+                    putVoxel(x, y, z, tag, dir, false);
+                    return 0.0;
+                }
+                case "stairs" -> {
+                    int x = toInt(args, 0), y = toInt(args, 1), z = toInt(args, 2);
+                    String tag = toStr(args, 3, "roof");
+                    Direction dir = parseDirection(toStr(args, 4, "north"));
+                    putVoxel(x, y, z, tag, dir != null ? dir : Direction.NORTH, false);
+                    return 0.0;
+                }
+                case "door" -> {
+                    int x = toInt(args, 0), y = toInt(args, 1), z = toInt(args, 2);
+                    Direction dir = parseDirection(toStr(args, 3, "south"));
+                    Direction d = dir != null ? dir : Direction.SOUTH;
+                    putVoxel(x, y, z, "door", d, false);
+                    putVoxel(x, y + 1, z, "door", d, true);
+                    return 0.0;
+                }
+                case "box", "fill" -> {
+                    int x1 = toInt(args, 0), y1 = toInt(args, 1), z1 = toInt(args, 2);
+                    int x2 = toInt(args, 3), y2 = toInt(args, 4), z2 = toInt(args, 5);
+                    String tag = toStr(args, 6, "wall");
+                    int minX = Math.min(x1, x2), maxX = Math.max(x1, x2);
+                    int minY = Math.min(y1, y2), maxY = Math.max(y1, y2);
+                    int minZ = Math.min(z1, z2), maxZ = Math.max(z1, z2);
+                    for (int x = minX; x <= maxX; x++) {
+                        for (int y = minY; y <= maxY; y++) {
+                            for (int z = minZ; z <= maxZ; z++) {
+                                tick();
+                                putVoxel(x, y, z, tag, null, false);
+                            }
+                        }
+                    }
+                    return 0.0;
+                }
+                case "clear" -> {
+                    int x1 = toInt(args, 0), y1 = toInt(args, 1), z1 = toInt(args, 2);
+                    int x2 = toInt(args, 3), y2 = toInt(args, 4), z2 = toInt(args, 5);
+                    int minX = Math.min(x1, x2), maxX = Math.max(x1, x2);
+                    int minY = Math.min(y1, y2), maxY = Math.max(y1, y2);
+                    int minZ = Math.min(z1, z2), maxZ = Math.max(z1, z2);
+                    for (int x = minX; x <= maxX; x++) {
+                        for (int y = minY; y <= maxY; y++) {
+                            for (int z = minZ; z <= maxZ; z++) {
+                                tick();
+                                putVoxel(x, y, z, "air", null, false);
+                            }
+                        }
+                    }
+                    return 0.0;
+                }
+                case "pillarDown" -> {
+                    int x = toInt(args, 0), startY = toInt(args, 1), z = toInt(args, 2);
+                    String tag = toStr(args, 3, "foundation");
+                    int gY = groundY(x, z);
+                    for (int y = startY; y >= Math.max(0, gY); y--) {
+                        tick();
+                        putVoxel(x, y, z, tag, null, false);
+                    }
+                    return 0.0;
+                }
+                case "groundY" -> {
+                    return (double) groundY(toInt(args, 0), toInt(args, 1));
+                }
+                case "isWater" -> {
+                    return isWater(toInt(args, 0), toInt(args, 1)) ? 1.0 : 0.0;
+                }
+                case "sin" -> { return Math.sin(toNum(args, 0)); }
+                case "cos" -> { return Math.cos(toNum(args, 0)); }
+                case "abs" -> { return Math.abs(toNum(args, 0)); }
+                case "floor" -> { return Math.floor(toNum(args, 0)); }
+                case "ceil" -> { return Math.ceil(toNum(args, 0)); }
+                case "round" -> { return (double) Math.round(toNum(args, 0)); }
+                case "sqrt" -> { return Math.sqrt(Math.max(0, toNum(args, 0))); }
+                case "pow" -> { return Math.pow(toNum(args, 0), toNum(args, 1)); }
+                case "min" -> { return Math.min(toNum(args, 0), toNum(args, 1)); }
+                case "max" -> { return Math.max(toNum(args, 0), toNum(args, 1)); }
+                case "clamp" -> {
+                    double v = toNum(args, 0), lo = toNum(args, 1), hi = toNum(args, 2);
+                    return Math.max(lo, Math.min(hi, v));
+                }
+                case "noise" -> {
+                    int x = toInt(args, 0), z = toInt(args, 1);
+                    int h = (x * 374761393 + z * 668265263) ^ 0x5bf03635;
+                    h = (h ^ (h >> 13)) * 1274126177;
+                    return ((h & 0x7FFFFFFF) % 1000) / 1000.0;
+                }
+                default -> { return 0.0; }
+            }
+        }
+    }
+
+    private static Direction parseDirection(String s) {
+        if (s == null) return null;
+        return switch (s.trim().toLowerCase(Locale.ROOT)) {
+            case "north", "n" -> Direction.NORTH;
+            case "south", "s" -> Direction.SOUTH;
+            case "east", "e" -> Direction.EAST;
+            case "west", "w" -> Direction.WEST;
+            default -> null;
+        };
+    }
+
+    private static double toNum(Object obj) {
+        if (obj instanceof Number n) return n.doubleValue();
+        if (obj instanceof Boolean b) return b ? 1.0 : 0.0;
+        if (obj instanceof String s) {
+            try { return Double.parseDouble(s); } catch (NumberFormatException ignored) {}
+        }
+        return 0.0;
+    }
+
+    private static double toNum(List<Object> args, int idx) {
+        return idx < args.size() ? toNum(args.get(idx)) : 0.0;
+    }
+
+    private static int toInt(List<Object> args, int idx) {
+        return (int) Math.round(toNum(args, idx));
+    }
+
+    private static String toStr(List<Object> args, int idx, String fallback) {
+        if (idx >= args.size() || args.get(idx) == null) return fallback;
+        return String.valueOf(args.get(idx));
+    }
+
+    private static boolean isTruthy(Object obj) {
+        if (obj == null) return false;
+        if (obj instanceof Boolean b) return b;
+        if (obj instanceof Number n) return Math.abs(n.doubleValue()) > 1e-9;
+        if (obj instanceof String s) return !s.isEmpty();
+        return true;
+    }
+
+    // ==================== Tokenizer ====================
+
+    private enum TokenType {
+        NUMBER, STRING, IDENT,
+        LET, IF, ELSE, FOR, WHILE,
+        LPAREN, RPAREN, LBRACE, RBRACE, COMMA, SEMI, QUESTION, COLON,
+        PLUS, MINUS, STAR, SLASH, PERCENT,
+        ASSIGN, PLUS_EQ, MINUS_EQ, PLUS_PLUS, MINUS_MINUS,
+        EQ, NEQ, LT, LTE, GT, GTE, AND, OR, NOT,
+        EOF
+    }
+
+    private record Token(TokenType type, String text) {}
+
+    private static List<Token> tokenize(String src) {
+        List<Token> out = new ArrayList<>();
+        int i = 0, n = src.length();
+        while (i < n) {
+            char c = src.charAt(i);
+            if (Character.isWhitespace(c)) { i++; continue; }
+            if (c == '/' && i + 1 < n && src.charAt(i + 1) == '/') {
+                while (i < n && src.charAt(i) != '\n') i++;
+                continue;
+            }
+            if (c == '/' && i + 1 < n && src.charAt(i + 1) == '*') {
+                i += 2;
+                while (i + 1 < n && !(src.charAt(i) == '*' && src.charAt(i + 1) == '/')) i++;
+                i += 2;
+                continue;
+            }
+            if (c == '"' || c == '\'') {
+                char q = c;
+                i++;
+                StringBuilder sb = new StringBuilder();
+                while (i < n && src.charAt(i) != q) {
+                    if (src.charAt(i) == '\\' && i + 1 < n) {
+                        i++;
+                    }
+                    sb.append(src.charAt(i++));
+                }
+                if (i < n) i++;
+                out.add(new Token(TokenType.STRING, sb.toString()));
+                continue;
+            }
+            if (Character.isDigit(c) || (c == '.' && i + 1 < n && Character.isDigit(src.charAt(i + 1)))) {
+                int start = i;
+                while (i < n && (Character.isDigit(src.charAt(i)) || src.charAt(i) == '.')) i++;
+                out.add(new Token(TokenType.NUMBER, src.substring(start, i)));
+                continue;
+            }
+            if (Character.isLetter(c) || c == '_') {
+                int start = i;
+                while (i < n && (Character.isLetterOrDigit(src.charAt(i)) || src.charAt(i) == '_')) i++;
+                String word = src.substring(start, i);
+                // Ignore "Math." prefix gracefully if AI writes Math.sin / Math.floor
+                if ("Math".equals(word) && i < n && src.charAt(i) == '.') {
+                    i++;
+                    continue;
+                }
+                TokenType kw = switch (word) {
+                    case "let", "var", "const", "int", "float", "double" -> TokenType.LET;
+                    case "if" -> TokenType.IF;
+                    case "else" -> TokenType.ELSE;
+                    case "for" -> TokenType.FOR;
+                    case "while" -> TokenType.WHILE;
+                    default -> TokenType.IDENT;
+                };
+                out.add(new Token(kw, word));
+                continue;
+            }
+
+            // Two-char operators
+            String two = i + 1 < n ? src.substring(i, i + 2) : "";
+            TokenType twoTok = switch (two) {
+                case "==" -> TokenType.EQ;
+                case "!=" -> TokenType.NEQ;
+                case "<=" -> TokenType.LTE;
+                case ">=" -> TokenType.GTE;
+                case "&&" -> TokenType.AND;
+                case "||" -> TokenType.OR;
+                case "+=" -> TokenType.PLUS_EQ;
+                case "-=" -> TokenType.MINUS_EQ;
+                case "++" -> TokenType.PLUS_PLUS;
+                case "--" -> TokenType.MINUS_MINUS;
+                default -> null;
+            };
+            if (twoTok != null) {
+                out.add(new Token(twoTok, two));
+                i += 2;
+                continue;
+            }
+
+            // Single-char tokens
+            TokenType oneTok = switch (c) {
+                case '(' -> TokenType.LPAREN;
+                case ')' -> TokenType.RPAREN;
+                case '{' -> TokenType.LBRACE;
+                case '}' -> TokenType.RBRACE;
+                case ',' -> TokenType.COMMA;
+                case ';' -> TokenType.SEMI;
+                case '?' -> TokenType.QUESTION;
+                case ':' -> TokenType.COLON;
+                case '+' -> TokenType.PLUS;
+                case '-' -> TokenType.MINUS;
+                case '*' -> TokenType.STAR;
+                case '/' -> TokenType.SLASH;
+                case '%' -> TokenType.PERCENT;
+                case '=' -> TokenType.ASSIGN;
+                case '<' -> TokenType.LT;
+                case '>' -> TokenType.GT;
+                case '!' -> TokenType.NOT;
+                default -> null;
+            };
+            if (oneTok != null) {
+                out.add(new Token(oneTok, String.valueOf(c)));
+            }
+            i++;
+        }
+        out.add(new Token(TokenType.EOF, ""));
+        return out;
+    }
+
+    // ==================== AST & Parser ====================
+
+    @FunctionalInterface
+    private interface Stmt {
+        void exec(RuntimeEnv env);
+    }
+
+    @FunctionalInterface
+    private interface Expr {
+        Object eval(RuntimeEnv env);
+    }
+
+    private static class Parser {
+        private final List<Token> tokens;
+        private int pos = 0;
+
+        Parser(List<Token> tokens) {
+            this.tokens = tokens;
+        }
+
+        private Token peek() { return tokens.get(pos); }
+        private Token peekNext() { return pos + 1 < tokens.size() ? tokens.get(pos + 1) : tokens.get(tokens.size() - 1); }
+        private Token advance() { return tokens.get(pos++); }
+        private boolean match(TokenType type) {
+            if (peek().type() == type) { advance(); return true; }
+            return false;
+        }
+        private void expect(TokenType type) {
+            if (peek().type() != type) {
+                throw new RuntimeException("Expected " + type + " but got " + peek().type() + " ('" + peek().text() + "')");
+            }
+            advance();
+        }
+
+        List<Stmt> parseProgram() {
+            List<Stmt> stmts = new ArrayList<>();
+            while (peek().type() != TokenType.EOF) {
+                if (match(TokenType.SEMI)) continue;
+                stmts.add(parseStmt());
+            }
+            return stmts;
+        }
+
+        private Stmt parseStmt() {
+            if (match(TokenType.LBRACE)) {
+                List<Stmt> body = new ArrayList<>();
+                while (peek().type() != TokenType.RBRACE && peek().type() != TokenType.EOF) {
+                    if (match(TokenType.SEMI)) continue;
+                    body.add(parseStmt());
+                }
+                match(TokenType.RBRACE);
+                return env -> {
+                    for (Stmt s : body) s.exec(env);
+                };
+            }
+            if (match(TokenType.IF)) {
+                expect(TokenType.LPAREN);
+                Expr cond = parseExpr();
+                expect(TokenType.RPAREN);
+                Stmt thenBranch = parseStmt();
+                Stmt elseBranch = match(TokenType.ELSE) ? parseStmt() : null;
+                return env -> {
+                    env.tick();
+                    if (isTruthy(cond.eval(env))) thenBranch.exec(env);
+                    else if (elseBranch != null) elseBranch.exec(env);
+                };
+            }
+            if (match(TokenType.WHILE)) {
+                expect(TokenType.LPAREN);
+                Expr cond = parseExpr();
+                expect(TokenType.RPAREN);
+                Stmt body = parseStmt();
+                return env -> {
+                    while (isTruthy(cond.eval(env))) {
+                        env.tick();
+                        body.exec(env);
+                    }
+                };
+            }
+            if (match(TokenType.FOR)) {
+                expect(TokenType.LPAREN);
+                Stmt init = peek().type() == TokenType.SEMI ? null : parseSimpleStmt();
+                expect(TokenType.SEMI);
+                Expr cond = peek().type() == TokenType.SEMI ? env -> true : parseExpr();
+                expect(TokenType.SEMI);
+                Stmt step = peek().type() == TokenType.RPAREN ? null : parseSimpleStmt();
+                expect(TokenType.RPAREN);
+                Stmt body = parseStmt();
+                return env -> {
+                    if (init != null) init.exec(env);
+                    while (isTruthy(cond.eval(env))) {
+                        env.tick();
+                        body.exec(env);
+                        if (step != null) step.exec(env);
+                    }
+                };
+            }
+            Stmt simple = parseSimpleStmt();
+            match(TokenType.SEMI);
+            return simple;
+        }
+
+        private Stmt parseSimpleStmt() {
+            if (match(TokenType.LET)) {
+                String name = advance().text();
+                Expr val = match(TokenType.ASSIGN) ? parseExpr() : env -> 0.0;
+                return env -> env.setVar(name, val.eval(env));
+            }
+            if (peek().type() == TokenType.IDENT) {
+                TokenType next = peekNext().type();
+                if (next == TokenType.ASSIGN) {
+                    String name = advance().text();
+                    advance();
+                    Expr val = parseExpr();
+                    return env -> env.setVar(name, val.eval(env));
+                }
+                if (next == TokenType.PLUS_EQ) {
+                    String name = advance().text();
+                    advance();
+                    Expr val = parseExpr();
+                    return env -> env.setVar(name, toNum(env.getVar(name)) + toNum(val.eval(env)));
+                }
+                if (next == TokenType.MINUS_EQ) {
+                    String name = advance().text();
+                    advance();
+                    Expr val = parseExpr();
+                    return env -> env.setVar(name, toNum(env.getVar(name)) - toNum(val.eval(env)));
+                }
+                if (next == TokenType.PLUS_PLUS) {
+                    String name = advance().text();
+                    advance();
+                    return env -> env.setVar(name, toNum(env.getVar(name)) + 1.0);
+                }
+                if (next == TokenType.MINUS_MINUS) {
+                    String name = advance().text();
+                    advance();
+                    return env -> env.setVar(name, toNum(env.getVar(name)) - 1.0);
+                }
+            }
+            Expr expr = parseExpr();
+            return expr::eval;
+        }
+
+        private Expr parseExpr() {
+            return parseTernary();
+        }
+
+        private Expr parseTernary() {
+            Expr cond = parseOr();
+            if (match(TokenType.QUESTION)) {
+                Expr t = parseExpr();
+                expect(TokenType.COLON);
+                Expr f = parseExpr();
+                return env -> isTruthy(cond.eval(env)) ? t.eval(env) : f.eval(env);
+            }
+            return cond;
+        }
+
+        private Expr parseOr() {
+            Expr left = parseAnd();
+            while (match(TokenType.OR)) {
+                Expr l = left, r = parseAnd();
+                left = env -> isTruthy(l.eval(env)) || isTruthy(r.eval(env));
+            }
+            return left;
+        }
+
+        private Expr parseAnd() {
+            Expr left = parseEquality();
+            while (match(TokenType.AND)) {
+                Expr l = left, r = parseEquality();
+                left = env -> isTruthy(l.eval(env)) && isTruthy(r.eval(env));
+            }
+            return left;
+        }
+
+        private Expr parseEquality() {
+            Expr left = parseComparison();
+            while (peek().type() == TokenType.EQ || peek().type() == TokenType.NEQ) {
+                TokenType op = advance().type();
+                Expr l = left, r = parseComparison();
+                left = env -> {
+                    Object lv = l.eval(env), rv = r.eval(env);
+                    boolean eq = (lv instanceof String || rv instanceof String)
+                            ? String.valueOf(lv).equals(String.valueOf(rv))
+                            : Math.abs(toNum(lv) - toNum(rv)) < 1e-9;
+                    return op == TokenType.EQ ? eq : !eq;
+                };
+            }
+            return left;
+        }
+
+        private Expr parseComparison() {
+            Expr left = parseAdditive();
+            while (peek().type() == TokenType.LT || peek().type() == TokenType.LTE
+                    || peek().type() == TokenType.GT || peek().type() == TokenType.GTE) {
+                TokenType op = advance().type();
+                Expr l = left, r = parseAdditive();
+                left = env -> {
+                    double a = toNum(l.eval(env)), b = toNum(r.eval(env));
+                    return switch (op) {
+                        case LT -> a < b;
+                        case LTE -> a <= b;
+                        case GT -> a > b;
+                        case GTE -> a >= b;
+                        default -> false;
+                    };
+                };
+            }
+            return left;
+        }
+
+        private Expr parseAdditive() {
+            Expr left = parseMultiplicative();
+            while (peek().type() == TokenType.PLUS || peek().type() == TokenType.MINUS) {
+                TokenType op = advance().type();
+                Expr l = left, r = parseMultiplicative();
+                left = env -> {
+                    Object lv = l.eval(env), rv = r.eval(env);
+                    if (op == TokenType.PLUS && (lv instanceof String || rv instanceof String)) {
+                        return String.valueOf(lv) + String.valueOf(rv);
+                    }
+                    return op == TokenType.PLUS ? toNum(lv) + toNum(rv) : toNum(lv) - toNum(rv);
+                };
+            }
+            return left;
+        }
+
+        private Expr parseMultiplicative() {
+            Expr left = parseUnary();
+            while (peek().type() == TokenType.STAR || peek().type() == TokenType.SLASH || peek().type() == TokenType.PERCENT) {
+                TokenType op = advance().type();
+                Expr l = left, r = parseUnary();
+                left = env -> {
+                    double a = toNum(l.eval(env)), b = toNum(r.eval(env));
+                    return switch (op) {
+                        case STAR -> a * b;
+                        case SLASH -> Math.abs(b) < 1e-9 ? 0.0 : a / b;
+                        case PERCENT -> Math.abs(b) < 1e-9 ? 0.0 : a % b;
+                        default -> 0.0;
+                    };
+                };
+            }
+            return left;
+        }
+
+        private Expr parseUnary() {
+            if (match(TokenType.MINUS)) {
+                Expr e = parseUnary();
+                return env -> -toNum(e.eval(env));
+            }
+            if (match(TokenType.NOT)) {
+                Expr e = parseUnary();
+                return env -> !isTruthy(e.eval(env));
+            }
+            return parsePrimary();
+        }
+
+        private Expr parsePrimary() {
+            Token t = peek();
+            if (match(TokenType.NUMBER)) {
+                double val = Double.parseDouble(t.text());
+                return env -> val;
+            }
+            if (match(TokenType.STRING)) {
+                String val = t.text();
+                return env -> val;
+            }
+            if (match(TokenType.IDENT)) {
+                String name = t.text();
+                if ("true".equals(name)) return env -> true;
+                if ("false".equals(name)) return env -> false;
+                if (match(TokenType.LPAREN)) {
+                    List<Expr> args = new ArrayList<>();
+                    if (peek().type() != TokenType.RPAREN) {
+                        do {
+                            args.add(parseExpr());
+                        } while (match(TokenType.COMMA));
+                    }
+                    expect(TokenType.RPAREN);
+                    return env -> {
+                        List<Object> evalArgs = new ArrayList<>(args.size());
+                        for (Expr a : args) evalArgs.add(a.eval(env));
+                        return env.callFunction(name, evalArgs);
+                    };
+                }
+                return env -> env.getVar(name);
+            }
+            if (match(TokenType.LPAREN)) {
+                Expr inner = parseExpr();
+                expect(TokenType.RPAREN);
+                return inner;
+            }
+            advance();
+            return env -> 0.0;
+        }
+    }
+}

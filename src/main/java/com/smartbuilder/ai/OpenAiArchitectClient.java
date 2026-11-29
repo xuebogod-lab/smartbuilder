@@ -15,11 +15,33 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
+/**
+ * Two-Stage AI Architect Client inspired by VoxelForgeV2:
+ * - Stage 1 (Shape): AI writes a free-form procedural VoxelScript to sculpt the 3D whitebox architecture
+ *   with live terrain awareness (groundY, isWater, pillarDown) and unlimited geometric creativity.
+ * - Stage 2 (Paint): AI assigns hex RGB colors + material categories to each architectural part tag,
+ *   which ModpackBlockMatcher automatically maps to real Vanilla / Modpack / Inventory blocks.
+ */
 public class OpenAiArchitectClient {
 
     public record ChatMessage(String role, String content) {}
+
+    public record ShapePlan(
+            String title,
+            String summary,
+            String script,
+            VoxelScriptEngine.ScriptResult scriptResult,
+            @Nullable Map<String, BlueprintDslCompiler.PaletteEntry> optionalPalette
+    ) {}
+
+    public record PaintPlan(
+            String summary,
+            Map<String, BlueprintDslCompiler.PaletteEntry> palette
+    ) {}
 
     private final List<ChatMessage> history = new ArrayList<>();
     private final SelectionBox innerBox;
@@ -32,57 +54,151 @@ public class OpenAiArchitectClient {
     public OpenAiArchitectClient(SelectionBox innerBox, String worldContextJson) {
         this.innerBox = innerBox;
         this.worldContextJson = worldContextJson;
-        this.history.add(new ChatMessage("system", buildSystemPrompt()));
+        this.history.add(new ChatMessage("system", buildShapeSystemPrompt()));
     }
 
-    private String buildSystemPrompt() {
+    private String buildShapeSystemPrompt() {
         return """
-                You are a master Minecraft 1.21.1 landscape architect who builds organic, terrain-hugging, visually stunning architecture ("依山傍水", harmonious with slopes, trees, and water).
-                The player selected an OUTER context box (surrounding terrain & existing style) and an INNER build box where your building must fit.
-                All coordinates in your response MUST be local to the INNER build box:
-                - X in [0, %d]
-                - Y in [0, %d]
-                - Z in [0, %d]
+                You are a world-class Minecraft 3D voxel architect (Stage 1: Structural Shape & Procedural Sculpting).
+                Instead of listing thousands of raw coordinates or rigid box templates, you write a concise, expressive procedural VoxelScript (JS-like syntax) that sculpts a unique, organic, terrain-hugging building ("依山傍水") inside the INNER build box!
                 
-                World Context JSON (ground heights already ignore trees/leaves!):
+                INNER BOX BOUNDS: X in [0, %d], Y in [0, %d], Z in [0, %d].
+                Constants available in script: SX = %d, SY = %d, SZ = %d.
+                
+                World Context JSON (ground heights already ignore trees/leaves):
                 %s
                 
-                Respond ONLY with a valid JSON object (no markdown fences, no extra prose outside JSON) using this schema:
+                VoxelScript Built-in API:
+                - Terrain queries (LIVE real-world terrain!):
+                  * groundY(x, z) -> integer local Y of true solid ground at (x, z)
+                  * isWater(x, z) -> 1 if water column, 0 otherwise
+                - Placement functions (use semantic part tags like "foundation", "wall", "frame", "roof", "roof_ridge", "floor", "terrace", "fence", "window", "door", "light", "chimney", "foliage", or any custom part tag you invent!):
+                  * set(x, y, z, tag)
+                  * box(x1, y1, z1, x2, y2, z2, tag)
+                  * clear(x1, y1, z1, x2, y2, z2)
+                  * pillarDown(x, startY, z, tag) -> automatically extends pillar down to real groundY(x, z) (NEVER floats!)
+                  * stairs(x, y, z, tag, facing) -> facing is "north"|"south"|"east"|"west"
+                  * door(x, y, z, facing) -> places 2-block-tall door
+                - Language features: let/var, for/while loops, if/else, ternary ? :, sin, cos, abs, floor, ceil, round, sqrt, pow, min, max, clamp, noise(x, z).
+                
+                Respond ONLY with a valid JSON object (no markdown fences):
                 {
-                  "title": "Short building name",
-                  "summary": "Brief explanation of design/changes in the user's language",
-                  "operations": [
-                    {"op": "clear", "from": [x1,y1,z1], "to": [x2,y2,z2]},
-                    {"op": "support_foundation", "from": [x1,floorY,z1], "to": [x2,floorY,z2], "style": "retaining_wall", "block": "minecraft:cobblestone", "pillar_block": "minecraft:spruce_log"},
-                    {"op": "terrace", "from": [x1,floorY,z1], "to": [x2,floorY,z2], "floor_block": "minecraft:spruce_planks", "fence_block": "minecraft:oak_fence", "pillar_block": "minecraft:spruce_log", "open_side": "north"},
-                    {"op": "fill", "from": [x1,y1,z1], "to": [x2,y2,z2], "block": "minecraft:stone_bricks"},
-                    {"op": "hollow_box", "from": [x1,y1,z1], "to": [x2,y2,z2], "block": "minecraft:oak_planks"},
-                    {"op": "walls", "from": [x1,y1,z1], "to": [x2,y2,z2], "block": "minecraft:oak_planks"},
-                    {"op": "gable_roof", "from": [x1,y1,z1], "to": [x2,y2,z2], "axis": "x", "block": "minecraft:spruce_stairs", "gable_block": "minecraft:oak_planks", "ridge_block": "minecraft:spruce_slab"},
-                    {"op": "cylinder", "center": [x,y,z], "radius": 3, "height": 5, "hollow": true, "block": "minecraft:stone_bricks"},
-                    {"op": "set", "pos": [x,y,z], "block": "minecraft:oak_door[facing=south,half=lower]"}
-                  ]
+                  "title": "Short poetic building name",
+                  "summary": "Brief description of the architectural design in the user's language",
+                  "script": "let baseY = ...; // complete VoxelScript"
                 }
                 
-                CRITICAL ARCHITECTURAL & TERRAIN RULES:
-                1. NEVER leave any part of a building floating in mid-air! ALWAYS use "support_foundation" (style "retaining_wall" for hillsides, or "stilts" over water/steep drops) under the main floor footprint so stone walls or log pillars extend cleanly down to the real terrain/riverbed.
-                2. Study "terrain_elevation_diff", "slope_profile", "has_water", and "inner_ground_heightmap_local" (and any attached 3D preview screenshot!).
-                3. On sloped hillsides or waterfronts: embed the uphill side naturally into the slope, and add a scenic overhanging "terrace" overlooking the lower slope or water, with stairs connecting to the ground.
-                4. Clear intersecting tree leaves/foliage inside the house envelope using "clear" before placing walls and roof.
-                5. Avoid plain flat boxes! Add rich depth: corner log framing, overhanging gable roof eaves (+1 block past walls), recessed glass windows with trapdoor shutters or flower boxes, stone chimney, warm lanterns, and varied complementary textures (e.g. stone_bricks + cobblestone + mossy_cobblestone + spruce/oak).
-                6. Always return the COMPLETE updated list of operations when the user asks for modifications.
+                DESIGN RULES:
+                1. Be creative and organic! Use multi-volume silhouettes (main hall + side wing/tower/porch/cantilevered terrace), curved or pitched overhanging roofs (using sin/cos or stepped stairs), recessed windows, eaves, and chimneys.
+                2. ALWAYS ground the building to the real slope/water using pillarDown(...) or groundY(x, z) so NO part ever floats!
+                3. Clear tree leaves/foliage inside the house envelope with clear(...) before building walls/roof.
+                4. When the user asks for edits (or attaches a 3D screenshot), return the COMPLETE updated VoxelScript.
                 """.formatted(
-                innerBox.sizeX() - 1,
-                innerBox.sizeY() - 1,
-                innerBox.sizeZ() - 1,
+                innerBox.sizeX() - 1, innerBox.sizeY() - 1, innerBox.sizeZ() - 1,
+                innerBox.sizeX(), innerBox.sizeY(), innerBox.sizeZ(),
                 worldContextJson
         );
     }
 
-    public CompletableFuture<BlueprintDslCompiler.CompiledPlan> requestDesign(
+    private String buildPaintSystemPrompt() {
+        return """
+                You are a master Minecraft architectural colorist & material artist (Stage 2: VoxelForge-style RGB & Material Painting).
+                Do NOT use Minecraft block IDs (because players use different modpacks!).
+                Instead, for each architectural part tag in the building's whitebox, choose a harmonious hex RGB color ("#RRGGBB") and a material category. Our local engine will automatically match your RGB + material to the closest real blocks in the player's current modpack!
+                
+                Allowed "material" categories:
+                "stone", "wood_planks", "wood_log", "plaster_or_wall", "roof_stairs", "slab", "glass", "light", "fence", "door", "leaves".
+                
+                Respond ONLY with a valid JSON object (no markdown fences):
+                {
+                  "summary": "Brief explanation of the color & material theme in the user's language",
+                  "palette": {
+                    "foundation": {"color": "#6E7378", "material": "stone", "variation": true},
+                    "wall":       {"color": "#DDD0B8", "material": "plaster_or_wall", "variation": true},
+                    "frame":      {"color": "#4A3321", "material": "wood_log", "variation": false},
+                    "roof":       {"color": "#384B5C", "material": "roof_stairs", "variation": true}
+                  }
+                }
+                Set "variation": true for stone/brick/plaster/roof parts that benefit from subtle natural weathering blends.
+                """;
+    }
+
+    public CompletableFuture<ShapePlan> requestShapeScript(
             String userPrompt,
             @Nullable String screenshotBase64,
             @Nullable Level level
+    ) {
+        List<ChatMessage> snapshot;
+        synchronized (this.history) {
+            snapshot = new ArrayList<>(this.history);
+        }
+
+        String textContent = screenshotBase64 != null && !screenshotBase64.isEmpty()
+                ? userPrompt + "\n[Attached is a 3D Ponder viewport screenshot showing the cyan outer terrain box, green inner build box, and N/S/E/W compass axes. Match the terrain slope, water, and surroundings!]"
+                : userPrompt;
+
+        return sendChatCompletion(snapshot, textContent, screenshotBase64)
+                .thenApply(assistantContent -> {
+                    String jsonText = BlueprintDslCompiler.extractJsonObject(assistantContent);
+                    JsonObject root = JsonParser.parseString(jsonText).getAsJsonObject();
+
+                    String title = root.has("title") ? root.get("title").getAsString() : "AI Architecture";
+                    String summary = root.has("summary") ? root.get("summary").getAsString() : "Generated procedural 3D whitebox.";
+                    if (!root.has("script")) {
+                        throw new RuntimeException("AI response missing 'script' field");
+                    }
+                    String script = root.get("script").getAsString();
+                    VoxelScriptEngine.ScriptResult result = VoxelScriptEngine.execute(script, innerBox, level);
+
+                    Map<String, BlueprintDslCompiler.PaletteEntry> optPalette = null;
+                    if (root.has("palette") && root.get("palette").isJsonObject()) {
+                        optPalette = BlueprintDslCompiler.parsePaintPalette(root.getAsJsonObject("palette"));
+                    }
+
+                    synchronized (this.history) {
+                        this.history.add(new ChatMessage("user", userPrompt));
+                        this.history.add(new ChatMessage("assistant", jsonText));
+                    }
+                    return new ShapePlan(title, summary, script, result, optPalette);
+                });
+    }
+
+    public CompletableFuture<PaintPlan> requestColorPainting(
+            String styleHint,
+            Set<String> usedTags,
+            @Nullable String screenshotBase64
+    ) {
+        List<ChatMessage> paintMsgs = List.of(new ChatMessage("system", buildPaintSystemPrompt()));
+
+        StringBuilder userText = new StringBuilder();
+        userText.append("Paint the current 3D architectural whitebox.\n");
+        userText.append("Architectural part tags to color: ").append(usedTags).append("\n");
+        if (styleHint != null && !styleHint.isBlank()) {
+            userText.append("Player's style/color preference: ").append(styleHint).append("\n");
+        } else {
+            userText.append("Choose a natural, cohesive, scenic color palette fitting the surrounding biome and terrain.\n");
+        }
+        if (screenshotBase64 != null && !screenshotBase64.isEmpty()) {
+            userText.append("[Attached is a screenshot of the current 3D whitebox in its real terrain context.]");
+        }
+
+        return sendChatCompletion(paintMsgs, userText.toString(), screenshotBase64)
+                .thenApply(assistantContent -> {
+                    String jsonText = BlueprintDslCompiler.extractJsonObject(assistantContent);
+                    JsonObject root = JsonParser.parseString(jsonText).getAsJsonObject();
+                    String summary = root.has("summary") ? root.get("summary").getAsString() : "Applied AI color & material palette.";
+                    JsonObject palObj = root.has("palette") && root.get("palette").isJsonObject()
+                            ? root.getAsJsonObject("palette")
+                            : root;
+                    Map<String, BlueprintDslCompiler.PaletteEntry> palette = BlueprintDslCompiler.parsePaintPalette(palObj);
+                    return new PaintPlan(summary, palette);
+                });
+    }
+
+    private CompletableFuture<String> sendChatCompletion(
+            List<ChatMessage> priorMessages,
+            String userText,
+            @Nullable String screenshotBase64
     ) {
         String endpoint = SmartBuilderConfig.CLIENT.apiEndpoint.get().trim();
         String apiKey = SmartBuilderConfig.CLIENT.apiKey.get().trim();
@@ -94,21 +210,18 @@ public class OpenAiArchitectClient {
             return CompletableFuture.failedFuture(new IllegalStateException("API Endpoint is empty. Configure it in API Settings."));
         }
 
-        List<ChatMessage> snapshot = new ArrayList<>(this.history);
-
         JsonObject payload = new JsonObject();
         payload.addProperty("model", model);
         payload.addProperty("temperature", temperature);
 
         JsonArray messagesArr = new JsonArray();
-        for (ChatMessage msg : snapshot) {
+        for (ChatMessage msg : priorMessages) {
             JsonObject m = new JsonObject();
             m.addProperty("role", msg.role());
             m.addProperty("content", msg.content());
             messagesArr.add(m);
         }
 
-        // Build current user turn (multimodal Vision format if screenshot is attached)
         JsonObject userMsgObj = new JsonObject();
         userMsgObj.addProperty("role", "user");
         if (screenshotBase64 != null && !screenshotBase64.isEmpty()) {
@@ -116,7 +229,7 @@ public class OpenAiArchitectClient {
 
             JsonObject textPart = new JsonObject();
             textPart.addProperty("type", "text");
-            textPart.addProperty("text", userPrompt + "\n[Attached is a live 3D Ponder viewport screenshot showing the outer cyan terrain context box and the inner green build box from the player's current camera angle. Use it to match the slope, trees, water, and aesthetics.]");
+            textPart.addProperty("text", userText);
             contentParts.add(textPart);
 
             JsonObject imagePart = new JsonObject();
@@ -128,7 +241,7 @@ public class OpenAiArchitectClient {
 
             userMsgObj.add("content", contentParts);
         } else {
-            userMsgObj.addProperty("content", userPrompt);
+            userMsgObj.addProperty("content", userText);
         }
         messagesArr.add(userMsgObj);
         payload.add("messages", messagesArr);
@@ -143,9 +256,7 @@ public class OpenAiArchitectClient {
             reqBuilder.header("Authorization", "Bearer " + apiKey);
         }
 
-        HttpRequest request = reqBuilder.build();
-
-        return HTTP_CLIENT.sendAsync(request, HttpResponse.BodyHandlers.ofString())
+        return HTTP_CLIENT.sendAsync(reqBuilder.build(), HttpResponse.BodyHandlers.ofString())
                 .thenApply(response -> {
                     if (response.statusCode() < 200 || response.statusCode() >= 300) {
                         throw new RuntimeException("HTTP " + response.statusCode() + ": " + truncate(response.body(), 240));
@@ -155,25 +266,16 @@ public class OpenAiArchitectClient {
                     if (choices == null || choices.isEmpty()) {
                         throw new RuntimeException("AI returned empty choices");
                     }
-                    String assistantContent = choices.get(0).getAsJsonObject()
+                    return choices.get(0).getAsJsonObject()
                             .getAsJsonObject("message")
                             .get("content").getAsString();
-
-                    BlueprintDslCompiler.CompiledPlan plan = BlueprintDslCompiler.compileFromAiResponse(assistantContent, innerBox, level);
-
-                    // Store text turn in history (avoid re-sending old base64 images on later turns)
-                    synchronized (this.history) {
-                        this.history.add(new ChatMessage("user", userPrompt));
-                        this.history.add(new ChatMessage("assistant", plan.rawJson()));
-                    }
-                    return plan;
                 });
     }
 
     public void resetHistory() {
         synchronized (this.history) {
             this.history.clear();
-            this.history.add(new ChatMessage("system", buildSystemPrompt()));
+            this.history.add(new ChatMessage("system", buildShapeSystemPrompt()));
         }
     }
 

@@ -7,8 +7,8 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.math.Axis;
 import com.smartbuilder.ai.BlueprintDslCompiler;
+import com.smartbuilder.ai.ModpackBlockMatcher;
 import com.smartbuilder.ai.OpenAiArchitectClient;
-import com.smartbuilder.ai.WorldContextExtractor;
 import com.smartbuilder.config.SmartBuilderConfig;
 import com.smartbuilder.data.BlueprintData;
 import com.smartbuilder.data.SelectionBox;
@@ -44,45 +44,32 @@ import java.util.Map;
 
 public class PonderPreviewScreen extends Screen {
 
+    private final PonderSessionState session;
     private final SelectionBox outerBox;
     private final SelectionBox innerBox;
-    private final WorldContextExtractor.ExtractedContext extractedContext;
-    private final OpenAiArchitectClient aiClient;
 
-    // Real world snapshot (outer box, world coordinates -> BlockState)
+    // Live real world snapshot (refreshed each time screen opens)
     private final Map<BlockPos, BlockState> realWorldSnapshot = new HashMap<>();
 
-    // Current AI planned blocks (inner-local coordinates -> BlockState)
+    // Compiled preview blocks (either Whitebox or Painted)
     private Map<BlockPos, BlockState> plannedInnerBlocks = new HashMap<>();
-    private String currentTitle = "AI Building";
 
-    // Cached renderable surface blocks for 60 FPS Ponder viewport
+    // Cached surface blocks for 60 FPS Ponder viewport
     private record RenderBlock(int wx, int wy, int wz, BlockState state, boolean isInner, boolean isDiff) {}
     private final List<RenderBlock> cachedRenderBlocks = new ArrayList<>();
     private int currentDiffCount = 0;
 
-    // Camera orbit state
-    private float camYaw = 45.0f;
-    private float camPitch = 28.0f;
-    private float camZoom = 1.0f;
-    private float panX = 0.0f;
-    private float panY = 0.0f;
+    // Mouse drag state
     private boolean draggingOrbit = false;
     private boolean draggingPan = false;
     private double lastMouseX;
     private double lastMouseY;
 
-    // Viewport view modes
-    private boolean showOuterContext = true;
-    private boolean diffOnlyMode = false;
-    private int layerSliceMaxY; // inclusive world Y
-
-    // Right panel state
+    // Transient UI state
     private boolean showingSettings = false;
     private boolean isThinking = false;
     private boolean pendingCaptureScreenshot = false;
     private String attachedScreenshotBase64 = null;
-    private final List<Component> chatLog = new ArrayList<>();
 
     // Layout bounds
     private int vpX, vpY, vpW, vpH;
@@ -90,13 +77,19 @@ public class PonderPreviewScreen extends Screen {
 
     // Widgets
     private EditBox promptInput;
-    private Button sendButton;
+    private Button sendShapeButton;
+    private Button paintButton;
     private Button captureButton;
     private Button demoButton;
+    private Button clearSessionButton;
     private Button settingsToggleButton;
     private Button createBlueprintButton;
+
+    // Viewport toolbar widgets
     private Button contextToggleButton;
     private Button diffToggleButton;
+    private Button stageViewToggleButton;
+    private Button scopeToggleButton;
     private Button layerDownButton;
     private Button layerUpButton;
     private Button layerAllButton;
@@ -112,23 +105,13 @@ public class PonderPreviewScreen extends Screen {
         super(Component.translatable("screen.smartbuilder.ponder.title"));
         this.outerBox = outerBox;
         this.innerBox = innerBox;
-        this.layerSliceMaxY = outerBox.max().getY();
 
         Level level = Minecraft.getInstance().level;
+        this.session = PonderSessionState.getOrCreate(outerBox, innerBox, level);
         if (level != null) {
-            this.extractedContext = WorldContextExtractor.extract(level, outerBox, innerBox);
             snapshotRealWorld(level);
-        } else {
-            this.extractedContext = new WorldContextExtractor.ExtractedContext("{}", 0, 0, 0, false);
         }
-        this.aiClient = new OpenAiArchitectClient(innerBox, extractedContext.jsonSummary());
-
-        chatLog.add(Component.translatable("screen.smartbuilder.ponder.welcome",
-                outerBox.sizeX(), outerBox.sizeY(), outerBox.sizeZ(),
-                innerBox.sizeX(), innerBox.sizeY(), innerBox.sizeZ()).withStyle(ChatFormatting.AQUA));
-        chatLog.add(Component.translatable("screen.smartbuilder.ponder.welcome_hint").withStyle(ChatFormatting.GRAY));
-
-        rebuildRenderCache();
+        rebuildPreviewBlocksFromSession();
     }
 
     private void snapshotRealWorld(Level level) {
@@ -146,11 +129,26 @@ public class PonderPreviewScreen extends Screen {
         }
     }
 
+    private void rebuildPreviewBlocksFromSession() {
+        if (session.currentShape == null) {
+            plannedInnerBlocks = new HashMap<>();
+        } else if (session.whiteboxMode || session.currentPalette.isEmpty()) {
+            plannedInnerBlocks = BlueprintDslCompiler.renderWhitebox(session.currentShape.voxels());
+        } else {
+            plannedInnerBlocks = BlueprintDslCompiler.renderPainted(
+                    session.currentShape.voxels(),
+                    session.currentPalette,
+                    session.paletteScope,
+                    Minecraft.getInstance().player
+            );
+        }
+        rebuildRenderCache();
+    }
+
     private void rebuildRenderCache() {
         cachedRenderBlocks.clear();
         currentDiffCount = 0;
 
-        // Build combined virtual world map
         Map<BlockPos, BlockState> combined = new HashMap<>(realWorldSnapshot);
         Map<BlockPos, Boolean> diffFlags = new HashMap<>();
 
@@ -171,7 +169,6 @@ public class PonderPreviewScreen extends Screen {
             }
         }
 
-        // Surface culling: keep only blocks with at least one non-opaque neighbor
         for (Map.Entry<BlockPos, BlockState> entry : combined.entrySet()) {
             BlockPos pos = entry.getKey();
             BlockState state = entry.getValue();
@@ -180,9 +177,9 @@ public class PonderPreviewScreen extends Screen {
             boolean isInner = innerBox.contains(pos);
             boolean isDiff = diffFlags.getOrDefault(pos, false);
 
-            if (!showOuterContext && !isInner) continue;
-            if (diffOnlyMode && !isDiff) continue;
-            if (pos.getY() > layerSliceMaxY) continue;
+            if (!session.showOuterContext && !isInner) continue;
+            if (session.diffOnlyMode && !isDiff) continue;
+            if (pos.getY() > session.layerSliceMaxY) continue;
 
             if (!isDiff && isCompletelyOccluded(pos, combined)) {
                 continue;
@@ -190,15 +187,26 @@ public class PonderPreviewScreen extends Screen {
             cachedRenderBlocks.add(new RenderBlock(pos.getX(), pos.getY(), pos.getZ(), state, isInner, isDiff));
         }
 
-        if (createBlueprintButton != null) {
-            createBlueprintButton.active = currentDiffCount > 0 && !isThinking;
+        updateActionButtonsActive();
+    }
+
+    private void updateActionButtonsActive() {
+        if (sendShapeButton != null) sendShapeButton.active = !isThinking;
+        if (paintButton != null) paintButton.active = !isThinking && session.currentShape != null;
+        if (createBlueprintButton != null) createBlueprintButton.active = !isThinking && currentDiffCount > 0;
+        if (stageViewToggleButton != null) {
+            stageViewToggleButton.setMessage(stageViewBtnLabel());
+            stageViewToggleButton.active = session.currentShape != null && !session.currentPalette.isEmpty();
+        }
+        if (scopeToggleButton != null) {
+            scopeToggleButton.setMessage(scopeBtnLabel());
         }
     }
 
     private boolean isCompletelyOccluded(BlockPos pos, Map<BlockPos, BlockState> map) {
         for (Direction dir : Direction.values()) {
             BlockPos n = pos.relative(dir);
-            if (n.getY() > layerSliceMaxY) {
+            if (n.getY() > session.layerSliceMaxY) {
                 return false;
             }
             BlockState neighbor = map.get(n);
@@ -211,11 +219,11 @@ public class PonderPreviewScreen extends Screen {
 
     @Override
     protected void init() {
-        int margin = 10;
+        int margin = 8;
         int gap = 8;
         vpX = margin;
         vpY = margin;
-        vpW = (int) ((this.width - margin * 2 - gap) * 0.62f);
+        vpW = (int) ((this.width - margin * 2 - gap) * 0.60f);
         vpH = this.height - margin * 2;
 
         panelX = vpX + vpW + gap;
@@ -223,108 +231,142 @@ public class PonderPreviewScreen extends Screen {
         panelW = this.width - panelX - margin;
         panelH = vpH;
 
-        // Viewport bottom toolbar
-        int barY = vpY + vpH - 24;
+        // Viewport bottom toolbar (2 compact rows if narrow, or 1 clean row)
+        int barY2 = vpY + vpH - 22;
+        int barY1 = vpY + vpH - 44;
+
         int bx = vpX + 6;
         contextToggleButton = addRenderableWidget(Button.builder(
                 contextBtnLabel(),
                 b -> {
-                    showOuterContext = !showOuterContext;
+                    session.showOuterContext = !session.showOuterContext;
                     b.setMessage(contextBtnLabel());
                     rebuildRenderCache();
-                }).bounds(bx, barY, 76, 20).build());
-        bx += 80;
+                }).bounds(bx, barY2, 66, 18).build());
+        bx += 69;
 
         diffToggleButton = addRenderableWidget(Button.builder(
                 diffBtnLabel(),
                 b -> {
-                    diffOnlyMode = !diffOnlyMode;
+                    session.diffOnlyMode = !session.diffOnlyMode;
                     b.setMessage(diffBtnLabel());
                     rebuildRenderCache();
-                }).bounds(bx, barY, 74, 20).build());
-        bx += 78;
+                }).bounds(bx, barY2, 64, 18).build());
+        bx += 67;
 
+        stageViewToggleButton = addRenderableWidget(Button.builder(
+                stageViewBtnLabel(),
+                b -> {
+                    session.whiteboxMode = !session.whiteboxMode;
+                    rebuildPreviewBlocksFromSession();
+                }).bounds(bx, barY2, 54, 18).build());
+        bx += 57;
+
+        scopeToggleButton = addRenderableWidget(Button.builder(
+                scopeBtnLabel(),
+                b -> {
+                    session.paletteScope = session.paletteScope.next();
+                    rebuildPreviewBlocksFromSession();
+                }).bounds(bx, barY2, 66, 18).build());
+
+        // Row above bottom bar: slice & reset view
+        int rx = vpX + 6;
         layerDownButton = addRenderableWidget(Button.builder(
                 Component.literal("Y-"),
                 b -> {
-                    layerSliceMaxY = Math.max(outerBox.min().getY(), layerSliceMaxY - 1);
+                    session.layerSliceMaxY = Math.max(outerBox.min().getY(), session.layerSliceMaxY - 1);
                     rebuildRenderCache();
-                }).bounds(bx, barY, 24, 20).build());
-        bx += 26;
+                }).bounds(rx, barY1, 24, 18).build());
+        rx += 26;
 
         layerUpButton = addRenderableWidget(Button.builder(
                 Component.literal("Y+"),
                 b -> {
-                    layerSliceMaxY = Math.min(outerBox.max().getY(), layerSliceMaxY + 1);
+                    session.layerSliceMaxY = Math.min(outerBox.max().getY(), session.layerSliceMaxY + 1);
                     rebuildRenderCache();
-                }).bounds(bx, barY, 24, 20).build());
-        bx += 26;
+                }).bounds(rx, barY1, 24, 18).build());
+        rx += 26;
 
         layerAllButton = addRenderableWidget(Button.builder(
                 Component.translatable("screen.smartbuilder.ponder.layer_all"),
                 b -> {
-                    layerSliceMaxY = outerBox.max().getY();
+                    session.layerSliceMaxY = outerBox.max().getY();
                     rebuildRenderCache();
-                }).bounds(bx, barY, 34, 20).build());
-        bx += 38;
+                }).bounds(rx, barY1, 32, 18).build());
+        rx += 35;
 
         resetViewButton = addRenderableWidget(Button.builder(
                 Component.translatable("screen.smartbuilder.ponder.reset_view"),
                 b -> {
-                    camYaw = 45.0f;
-                    camPitch = 28.0f;
-                    camZoom = 1.0f;
-                    panX = 0.0f;
-                    panY = 0.0f;
-                }).bounds(bx, barY, 44, 20).build());
+                    session.camYaw = 45.0f;
+                    session.camPitch = 28.0f;
+                    session.camZoom = 1.0f;
+                    session.panX = 0.0f;
+                    session.panY = 0.0f;
+                }).bounds(rx, barY1, 46, 18).build());
 
-        // Right Panel top settings toggle
+        // Right Panel top buttons: [清空] and [API 配置]
         settingsToggleButton = addRenderableWidget(Button.builder(
                 Component.translatable("screen.smartbuilder.ponder.api_settings"),
                 b -> {
                     showingSettings = !showingSettings;
                     updatePanelVisibility();
-                }).bounds(panelX + panelW - 64, panelY + 4, 60, 18).build());
+                }).bounds(panelX + panelW - 56, panelY + 4, 52, 18).build());
 
-        // Chat / Prompt controls
-        int bottomY = panelY + panelH - 24;
+        clearSessionButton = addRenderableWidget(Button.builder(
+                Component.translatable("screen.smartbuilder.ponder.clear_all"),
+                b -> {
+                    session.clearAll();
+                    attachedScreenshotBase64 = null;
+                    if (captureButton != null) captureButton.setMessage(captureBtnLabel());
+                    rebuildPreviewBlocksFromSession();
+                }).bounds(panelX + panelW - 96, panelY + 4, 38, 18).build());
+
+        // Right Panel bottom controls
+        int bottomY = panelY + panelH - 22;
         createBlueprintButton = addRenderableWidget(Button.builder(
                 Component.translatable("screen.smartbuilder.ponder.create_blueprint"),
                 b -> createBlueprintAndClose()
-        ).bounds(panelX + 6, bottomY, panelW - 12, 20).build());
-        createBlueprintButton.active = currentDiffCount > 0;
+        ).bounds(panelX + 6, bottomY, panelW - 12, 18).build());
 
-        int sendRowY = bottomY - 24;
-        int demoW = 38;
-        int capW = 62;
-        int sendW = Math.max(44, panelW - 12 - demoW - capW - 8);
-        sendButton = addRenderableWidget(Button.builder(
-                Component.translatable("screen.smartbuilder.ponder.send"),
-                b -> sendPromptToAi()
-        ).bounds(panelX + 6, sendRowY, sendW, 20).build());
-
+        // Action row 2: [截取演示图] [演示]
+        int row2Y = bottomY - 21;
+        int halfW = (panelW - 16) / 2;
         captureButton = addRenderableWidget(Button.builder(
                 captureBtnLabel(),
                 b -> toggleOrCaptureScreenshot()
-        ).bounds(panelX + 6 + sendW + 4, sendRowY, capW, 20).build());
+        ).bounds(panelX + 6, row2Y, halfW, 18).build());
 
         demoButton = addRenderableWidget(Button.builder(
                 Component.translatable("screen.smartbuilder.ponder.demo"),
                 b -> loadDemoBuilding()
-        ).bounds(panelX + 6 + sendW + 4 + capW + 4, sendRowY, demoW, 20).build());
+        ).bounds(panelX + 10 + halfW, row2Y, panelW - 16 - halfW, 18).build());
 
+        // Action row 1: [阶段1: 造型/修改] [阶段2: AI涂装]
+        int row1Y = row2Y - 21;
+        sendShapeButton = addRenderableWidget(Button.builder(
+                Component.translatable("screen.smartbuilder.ponder.send_shape"),
+                b -> sendShapePromptToAi()
+        ).bounds(panelX + 6, row1Y, halfW, 18).build());
+
+        paintButton = addRenderableWidget(Button.builder(
+                Component.translatable("screen.smartbuilder.ponder.send_paint"),
+                b -> sendPaintPromptToAi()
+        ).bounds(panelX + 10 + halfW, row1Y, panelW - 16 - halfW, 18).build());
+
+        // Prompt input box
         promptInput = addRenderableWidget(new EditBox(
                 this.font,
                 panelX + 6,
-                sendRowY - 24,
+                row1Y - 22,
                 panelW - 12,
-                20,
+                19,
                 Component.translatable("screen.smartbuilder.ponder.prompt_hint")
         ));
         promptInput.setMaxLength(512);
         promptInput.setHint(Component.translatable("screen.smartbuilder.ponder.prompt_hint"));
 
-        // API Settings inputs with generous spacing and clear hints
+        // API Settings inputs
         int sx = panelX + 8;
         int sw = panelW - 16;
         int sy = panelY + 46;
@@ -353,7 +395,7 @@ public class PonderPreviewScreen extends Screen {
                     SmartBuilderConfig.CLIENT.apiKey.set(apiKeyInput.getValue().trim());
                     SmartBuilderConfig.CLIENT.modelName.set(modelInput.getValue().trim());
                     SmartBuilderConfig.CLIENT_SPEC.save();
-                    chatLog.add(Component.translatable("screen.smartbuilder.ponder.settings_saved")
+                    session.chatLog.add(Component.translatable("screen.smartbuilder.ponder.settings_saved")
                             .withStyle(ChatFormatting.GREEN));
                     showingSettings = false;
                     updatePanelVisibility();
@@ -361,14 +403,17 @@ public class PonderPreviewScreen extends Screen {
         ).bounds(sx, sy + 120, sw, 20).build());
 
         updatePanelVisibility();
+        updateActionButtonsActive();
     }
 
     private void updatePanelVisibility() {
         promptInput.visible = !showingSettings;
-        sendButton.visible = !showingSettings;
+        sendShapeButton.visible = !showingSettings;
+        paintButton.visible = !showingSettings;
         captureButton.visible = !showingSettings;
         demoButton.visible = !showingSettings;
         createBlueprintButton.visible = !showingSettings;
+        clearSessionButton.visible = !showingSettings;
 
         endpointInput.visible = showingSettings;
         apiKeyInput.visible = showingSettings;
@@ -381,15 +426,29 @@ public class PonderPreviewScreen extends Screen {
     }
 
     private Component contextBtnLabel() {
-        return Component.translatable(showOuterContext
+        return Component.translatable(session.showOuterContext
                 ? "screen.smartbuilder.ponder.context_on"
                 : "screen.smartbuilder.ponder.context_off");
     }
 
     private Component diffBtnLabel() {
-        return Component.translatable(diffOnlyMode
+        return Component.translatable(session.diffOnlyMode
                 ? "screen.smartbuilder.ponder.diff_on"
                 : "screen.smartbuilder.ponder.diff_off");
+    }
+
+    private Component stageViewBtnLabel() {
+        return Component.translatable(session.whiteboxMode
+                ? "screen.smartbuilder.ponder.view_whitebox"
+                : "screen.smartbuilder.ponder.view_painted");
+    }
+
+    private Component scopeBtnLabel() {
+        return switch (session.paletteScope) {
+            case ALL_MODS -> Component.translatable("screen.smartbuilder.ponder.scope_all_mods");
+            case VANILLA_ONLY -> Component.translatable("screen.smartbuilder.ponder.scope_vanilla");
+            case INVENTORY_ONLY -> Component.translatable("screen.smartbuilder.ponder.scope_inventory");
+        };
     }
 
     private Component captureBtnLabel() {
@@ -401,10 +460,8 @@ public class PonderPreviewScreen extends Screen {
     private void toggleOrCaptureScreenshot() {
         if (attachedScreenshotBase64 != null) {
             attachedScreenshotBase64 = null;
-            if (captureButton != null) {
-                captureButton.setMessage(captureBtnLabel());
-            }
-            chatLog.add(Component.translatable("screen.smartbuilder.ponder.screenshot_cleared")
+            if (captureButton != null) captureButton.setMessage(captureBtnLabel());
+            session.chatLog.add(Component.translatable("screen.smartbuilder.ponder.screenshot_cleared")
                     .withStyle(ChatFormatting.GRAY));
         } else {
             pendingCaptureScreenshot = true;
@@ -418,15 +475,12 @@ public class PonderPreviewScreen extends Screen {
             int srcX = Math.max(0, (int) Math.round((vpX + 1) * guiScale));
             int srcY = Math.max(0, (int) Math.round((vpY + 22) * guiScale));
             int srcW = Math.min(full.getWidth() - srcX, (int) Math.round((vpW - 2) * guiScale));
-            int srcH = Math.min(full.getHeight() - srcY, (int) Math.round((vpH - 48) * guiScale));
+            int srcH = Math.min(full.getHeight() - srcY, (int) Math.round((vpH - 68) * guiScale));
 
-            if (srcW <= 4 || srcH <= 4) {
-                return;
-            }
+            if (srcW <= 4 || srcH <= 4) return;
 
             int maxDim = 640;
-            int dstW = srcW;
-            int dstH = srcH;
+            int dstW = srcW, dstH = srcH;
             if (dstW > maxDim || dstH > maxDim) {
                 double ratio = Math.min((double) maxDim / dstW, (double) maxDim / dstH);
                 dstW = Math.max(1, (int) Math.round(dstW * ratio));
@@ -443,68 +497,120 @@ public class PonderPreviewScreen extends Screen {
                 }
                 byte[] pngBytes = cropped.asByteArray();
                 attachedScreenshotBase64 = Base64.getEncoder().encodeToString(pngBytes);
-                if (captureButton != null) {
-                    captureButton.setMessage(captureBtnLabel());
-                }
-                chatLog.add(Component.translatable("screen.smartbuilder.ponder.screenshot_captured", dstW, dstH)
+                if (captureButton != null) captureButton.setMessage(captureBtnLabel());
+                session.chatLog.add(Component.translatable("screen.smartbuilder.ponder.screenshot_captured", dstW, dstH)
                         .withStyle(ChatFormatting.AQUA));
             }
         } catch (Exception e) {
-            chatLog.add(Component.literal("Screenshot error: " + e.getMessage()).withStyle(ChatFormatting.RED));
+            session.chatLog.add(Component.literal("Screenshot error: " + e.getMessage()).withStyle(ChatFormatting.RED));
         }
     }
 
     private void loadDemoBuilding() {
-        BlueprintDslCompiler.CompiledPlan demo = BlueprintDslCompiler.buildDemoStructure(
+        BlueprintDslCompiler.DemoBundle demo = BlueprintDslCompiler.buildDemoStructure(
                 Minecraft.getInstance().level,
                 innerBox,
-                extractedContext.suggestedGroundYLocal()
+                session.extractedContext.suggestedGroundYLocal()
         );
-        applyCompiledPlan(demo);
+        session.currentTitle = demo.title();
+        session.currentShape = demo.shapeResult();
+        session.currentPalette = demo.defaultPalette();
+        session.whiteboxMode = false;
+        rebuildPreviewBlocksFromSession();
+
+        session.chatLog.add(Component.literal("[" + demo.title() + "] " + demo.summary()).withStyle(ChatFormatting.GREEN));
+        session.chatLog.add(Component.translatable("screen.smartbuilder.ponder.diff_ready", currentDiffCount)
+                .withStyle(ChatFormatting.AQUA));
     }
 
-    private void sendPromptToAi() {
+    private void sendShapePromptToAi() {
         if (isThinking) return;
         String prompt = promptInput.getValue().trim();
         if (prompt.isEmpty()) return;
 
         promptInput.setValue("");
-        String screenshotToSend = attachedScreenshotBase64;
-        attachedScreenshotBase64 = null;
-        if (captureButton != null) {
-            captureButton.setMessage(captureBtnLabel());
-        }
+        String screenshotToSend = consumeScreenshot();
 
-        String prefix = screenshotToSend != null ? "[+Img] > " : "> ";
-        chatLog.add(Component.literal(prefix + prompt).withStyle(ChatFormatting.WHITE));
-        chatLog.add(Component.translatable("screen.smartbuilder.ponder.thinking").withStyle(ChatFormatting.YELLOW));
+        String prefix = screenshotToSend != null ? "[造型+图] > " : "[造型] > ";
+        session.chatLog.add(Component.literal(prefix + prompt).withStyle(ChatFormatting.WHITE));
+        session.chatLog.add(Component.translatable("screen.smartbuilder.ponder.thinking_shape").withStyle(ChatFormatting.YELLOW));
         isThinking = true;
-        sendButton.active = false;
-        createBlueprintButton.active = false;
+        updateActionButtonsActive();
 
         Level level = Minecraft.getInstance().level;
-        aiClient.requestDesign(prompt, screenshotToSend, level).whenComplete((plan, error) -> {
+        session.aiClient.requestShapeScript(prompt, screenshotToSend, level).whenComplete((plan, error) -> {
             Minecraft.getInstance().execute(() -> {
                 isThinking = false;
-                sendButton.active = true;
                 if (error != null) {
                     Throwable cause = error.getCause() != null ? error.getCause() : error;
-                    chatLog.add(Component.literal("Error: " + cause.getMessage()).withStyle(ChatFormatting.RED));
+                    session.chatLog.add(Component.literal("Error: " + cause.getMessage()).withStyle(ChatFormatting.RED));
                 } else {
-                    applyCompiledPlan(plan);
+                    applyShapePlan(plan);
                 }
-                createBlueprintButton.active = currentDiffCount > 0;
+                updateActionButtonsActive();
             });
         });
     }
 
-    private void applyCompiledPlan(BlueprintDslCompiler.CompiledPlan plan) {
-        this.currentTitle = plan.title();
-        this.plannedInnerBlocks = plan.localBlocks();
-        rebuildRenderCache();
-        chatLog.add(Component.literal("[" + plan.title() + "] " + plan.summary()).withStyle(ChatFormatting.GREEN));
-        chatLog.add(Component.translatable("screen.smartbuilder.ponder.diff_ready", currentDiffCount)
-                .withStyle(ChatFormatting.AQUA));
+    private void sendPaintPromptToAi() {
+        if (isThinking || session.currentShape == null) return;
+        String styleHint = promptInput.getValue().trim();
+        promptInput.setValue("");
+        String screenshotToSend = consumeScreenshot();
+
+        String label = styleHint.isEmpty() ? "自动配色涂装" : styleHint;
+        String prefix = screenshotToSend != null ? "[涂装+图] > " : "[涂装] > ";
+        session.chatLog.add(Component.literal(prefix + label).withStyle(ChatFormatting.WHITE));
+        session.chatLog.add(Component.translatable("screen.smartbuilder.ponder.thinking_paint").withStyle(ChatFormatting.YELLOW));
+        isThinking = true;
+        updateActionButtonsActive();
+
+        session.aiClient.requestColorPainting(styleHint, session.currentShape.usedTags(), screenshotToSend)
+                .whenComplete((paintPlan, error) -> {
+                    Minecraft.getInstance().execute(() -> {
+                        isThinking = false;
+                        if (error != null) {
+                            Throwable cause = error.getCause() != null ? error.getCause() : error;
+                            session.chatLog.add(Component.literal("Paint Error: " + cause.getMessage()).withStyle(ChatFormatting.RED));
+                        } else {
+                            session.currentPalette = paintPlan.palette();
+                            session.whiteboxMode = false;
+                            rebuildPreviewBlocksFromSession();
+                            session.chatLog.add(Component.literal("[涂装完成] " + paintPlan.summary()).withStyle(ChatFormatting.GREEN));
+                            session.chatLog.add(Component.translatable("screen.smartbuilder.ponder.diff_ready", currentDiffCount)
+                                    .withStyle(ChatFormatting.AQUA));
+                        }
+                        updateActionButtonsActive();
+                    });
+                });
+    }
+
+    private String consumeScreenshot() {
+        String s = attachedScreenshotBase64;
+        attachedScreenshotBase64 = null;
+        if (captureButton != null) captureButton.setMessage(captureBtnLabel());
+        return s;
+    }
+
+    private void applyShapePlan(OpenAiArchitectClient.ShapePlan plan) {
+        session.currentTitle = plan.title();
+        session.currentShape = plan.scriptResult();
+        if (plan.optionalPalette() != null && !plan.optionalPalette().isEmpty()) {
+            session.currentPalette = plan.optionalPalette();
+            session.whiteboxMode = false;
+        } else if (session.currentPalette.isEmpty()) {
+            session.whiteboxMode = true;
+        }
+        rebuildPreviewBlocksFromSession();
+
+        session.chatLog.add(Component.literal("[" + plan.title() + "] " + plan.summary()).withStyle(ChatFormatting.GREEN));
+        if (session.whiteboxMode) {
+            session.chatLog.add(Component.translatable("screen.smartbuilder.ponder.whitebox_ready",
+                    plan.scriptResult().usedTags().size(), currentDiffCount).withStyle(ChatFormatting.AQUA));
+        } else {
+            session.chatLog.add(Component.translatable("screen.smartbuilder.ponder.diff_ready", currentDiffCount)
+                    .withStyle(ChatFormatting.AQUA));
+        }
     }
 
     private void createBlueprintAndClose() {
@@ -512,9 +618,9 @@ public class PonderPreviewScreen extends Screen {
         if (level == null || plannedInnerBlocks.isEmpty()) return;
 
         BlueprintData data = BlueprintDslCompiler.computeDiffBlueprint(
-                level, innerBox, currentTitle, plannedInnerBlocks);
+                level, innerBox, session.currentTitle, plannedInnerBlocks);
         if (data.changes().isEmpty()) {
-            chatLog.add(Component.translatable("screen.smartbuilder.ponder.no_diff").withStyle(ChatFormatting.YELLOW));
+            session.chatLog.add(Component.translatable("screen.smartbuilder.ponder.no_diff").withStyle(ChatFormatting.YELLOW));
             return;
         }
         PacketDistributor.sendToServer(new CreateBlueprintPayload(data));
@@ -524,7 +630,7 @@ public class PonderPreviewScreen extends Screen {
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
         if (!showingSettings && promptInput.isFocused() && (keyCode == GLFW.GLFW_KEY_ENTER || keyCode == GLFW.GLFW_KEY_KP_ENTER)) {
-            sendPromptToAi();
+            sendShapePromptToAi();
             return true;
         }
         return super.keyPressed(keyCode, scanCode, modifiers);
@@ -559,15 +665,15 @@ public class PonderPreviewScreen extends Screen {
     @Override
     public boolean mouseDragged(double mouseX, double mouseY, int button, double dragX, double dragY) {
         if (draggingOrbit) {
-            camYaw += (float) (mouseX - lastMouseX) * 0.7f;
-            camPitch = Math.max(-85.0f, Math.min(85.0f, camPitch + (float) (mouseY - lastMouseY) * 0.6f));
+            session.camYaw += (float) (mouseX - lastMouseX) * 0.7f;
+            session.camPitch = Math.max(-85.0f, Math.min(85.0f, session.camPitch + (float) (mouseY - lastMouseY) * 0.6f));
             lastMouseX = mouseX;
             lastMouseY = mouseY;
             return true;
         }
         if (draggingPan) {
-            panX += (float) (mouseX - lastMouseX);
-            panY += (float) (mouseY - lastMouseY);
+            session.panX += (float) (mouseX - lastMouseX);
+            session.panY += (float) (mouseY - lastMouseY);
             lastMouseX = mouseX;
             lastMouseY = mouseY;
             return true;
@@ -578,19 +684,18 @@ public class PonderPreviewScreen extends Screen {
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
         if (isInsideViewport(mouseX, mouseY)) {
-            camZoom = Math.max(0.35f, Math.min(4.0f, camZoom * (scrollY > 0 ? 1.12f : 0.89f)));
+            session.camZoom = Math.max(0.35f, Math.min(4.0f, session.camZoom * (scrollY > 0 ? 1.12f : 0.89f)));
             return true;
         }
         return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
     }
 
     private boolean isInsideViewport(double mx, double my) {
-        return mx >= vpX && mx <= vpX + vpW && my >= vpY && my <= vpY + vpH - 26;
+        return mx >= vpX && mx <= vpX + vpW && my >= vpY && my <= vpY + vpH - 46;
     }
 
     @Override
     public void renderBackground(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-        // Only blur the live Minecraft world behind our screen, BEFORE drawing our crisp Ponder UI & 3D scene
         this.renderBlurredBackground(partialTick);
         graphics.fill(0, 0, this.width, this.height, 0xB80D1117);
 
@@ -601,14 +706,20 @@ public class PonderPreviewScreen extends Screen {
         // Render crisp 3D scene inside viewport
         renderPonder3DScene(graphics);
 
-        // Viewport top overlay info (Create Ponder style)
+        // Viewport top overlay info + compass legend
         graphics.fill(vpX + 1, vpY + 1, vpX + vpW - 1, vpY + 22, 0xCC0B1018);
         Component vpHeader = Component.translatable("screen.smartbuilder.ponder.viewport_header",
-                currentTitle, currentDiffCount, layerSliceMaxY - outerBox.min().getY() + 1, outerBox.sizeY());
+                session.currentTitle, currentDiffCount, session.layerSliceMaxY - outerBox.min().getY() + 1, outerBox.sizeY());
         graphics.drawString(this.font, vpHeader, vpX + 8, vpY + 7, 0xFFE6F1FF, false);
+
+        // Compass legend for player & multimodal AI screenshot
+        graphics.drawString(this.font,
+                Component.translatable("screen.smartbuilder.ponder.compass_legend"),
+                vpX + 8, vpY + 26, 0xFFAEC5DE, false);
+
         graphics.drawString(this.font,
                 Component.translatable("screen.smartbuilder.ponder.mouse_hint"),
-                vpX + 8, vpY + vpH - 36, 0xFF9EB4CC, false);
+                vpX + 8, vpY + vpH - 56, 0xFF9EB4CC, false);
 
         // Right AI Panel frame
         graphics.fill(panelX, panelY, panelX + panelW, panelY + panelH, 0xF0171E2C);
@@ -628,7 +739,6 @@ public class PonderPreviewScreen extends Screen {
 
     @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-        // Screen.render() calls renderBackground() first and then renders all widgets crisply on top
         super.render(graphics, mouseX, mouseY, partialTick);
 
         if (pendingCaptureScreenshot) {
@@ -647,13 +757,13 @@ public class PonderPreviewScreen extends Screen {
 
     private void renderChatHistory(GuiGraphics graphics) {
         int chatTop = panelY + 28;
-        int chatBottom = panelY + panelH - 78;
+        int chatBottom = panelY + panelH - 92;
         int maxWidth = panelW - 16;
 
         graphics.fill(panelX + 5, chatTop, panelX + panelW - 5, chatBottom, 0x880B1018);
 
         List<FormattedCharSequence> lines = new ArrayList<>();
-        for (Component msg : chatLog) {
+        for (Component msg : session.chatLog) {
             lines.addAll(this.font.split(msg, maxWidth));
         }
 
@@ -669,23 +779,23 @@ public class PonderPreviewScreen extends Screen {
     }
 
     private void renderPonder3DScene(GuiGraphics graphics) {
-        graphics.enableScissor(vpX + 1, vpY + 22, vpX + vpW - 1, vpY + vpH - 26);
+        graphics.enableScissor(vpX + 1, vpY + 22, vpX + vpW - 1, vpY + vpH - 46);
 
-        SelectionBox focusBox = showOuterContext ? outerBox : innerBox;
+        SelectionBox focusBox = session.showOuterContext ? outerBox : innerBox;
         double centerX = (focusBox.min().getX() + focusBox.max().getX() + 1) * 0.5;
         double centerY = (focusBox.min().getY() + focusBox.max().getY() + 1) * 0.5;
         double centerZ = (focusBox.min().getZ() + focusBox.max().getZ() + 1) * 0.5;
 
         float maxDim = Math.max(1, Math.max(focusBox.sizeX(), Math.max(focusBox.sizeY(), focusBox.sizeZ())));
-        float baseScale = (Math.min(vpW, vpH - 50) * 0.55f) / maxDim;
-        float scale = baseScale * camZoom;
+        float baseScale = (Math.min(vpW, vpH - 72) * 0.54f) / maxDim;
+        float scale = baseScale * session.camZoom;
 
         PoseStack poseStack = graphics.pose();
         poseStack.pushPose();
-        poseStack.translate(vpX + vpW * 0.5f + panX, vpY + (vpH - 20) * 0.52f + panY, 450.0f);
+        poseStack.translate(vpX + vpW * 0.5f + session.panX, vpY + (vpH - 36) * 0.52f + session.panY, 450.0f);
         poseStack.scale(scale, -scale, scale);
-        poseStack.mulPose(Axis.XP.rotationDegrees(camPitch));
-        poseStack.mulPose(Axis.YP.rotationDegrees(camYaw));
+        poseStack.mulPose(Axis.XP.rotationDegrees(session.camPitch));
+        poseStack.mulPose(Axis.YP.rotationDegrees(session.camYaw));
         poseStack.translate(-centerX, -centerY, -centerZ);
 
         RenderSystem.enableDepthTest();
@@ -707,14 +817,14 @@ public class PonderPreviewScreen extends Screen {
             poseStack.popPose();
         }
 
-        // Draw outer (cyan) and inner (green) boundary wireframes inside Ponder stage
+        // Draw outer (cyan) and inner (green) wireframes + RGB orientation axes at inner origin
         VertexConsumer lineConsumer = bufferSource.getBuffer(RenderType.lines());
-        if (showOuterContext) {
+        if (session.showOuterContext) {
             AABB outerAabb = new AABB(
                     outerBox.min().getX(), outerBox.min().getY(), outerBox.min().getZ(),
                     outerBox.max().getX() + 1, outerBox.max().getY() + 1, outerBox.max().getZ() + 1
             );
-            LevelRenderer.renderLineBox(poseStack, lineConsumer, outerAabb, 0.2f, 0.85f, 1.0f, 0.6f);
+            LevelRenderer.renderLineBox(poseStack, lineConsumer, outerAabb, 0.2f, 0.85f, 1.0f, 0.55f);
         }
 
         AABB innerAabb = new AABB(
@@ -722,6 +832,22 @@ public class PonderPreviewScreen extends Screen {
                 innerBox.max().getX() + 1, innerBox.max().getY() + 1, innerBox.max().getZ() + 1
         ).inflate(0.01);
         LevelRenderer.renderLineBox(poseStack, lineConsumer, innerAabb, 0.25f, 1.0f, 0.35f, 0.95f);
+
+        // X (Red = East), Y (Yellow = Up), Z (Blue = South) compass guide lines at inner origin
+        float ox = innerBox.min().getX();
+        float oy = innerBox.min().getY();
+        float oz = innerBox.min().getZ();
+        float axLen = Math.max(3.0f, Math.min(8.0f, maxDim * 0.4f));
+        PoseStack.Pose last = poseStack.last();
+        // +X Red (East)
+        lineConsumer.addVertex(last, ox, oy, oz).setColor(1.0f, 0.2f, 0.2f, 1.0f).setNormal(last, 1, 0, 0);
+        lineConsumer.addVertex(last, ox + axLen, oy, oz).setColor(1.0f, 0.2f, 0.2f, 1.0f).setNormal(last, 1, 0, 0);
+        // +Y Yellow (Up)
+        lineConsumer.addVertex(last, ox, oy, oz).setColor(1.0f, 0.9f, 0.2f, 1.0f).setNormal(last, 0, 1, 0);
+        lineConsumer.addVertex(last, ox, oy + axLen, oz).setColor(1.0f, 0.9f, 0.2f, 1.0f).setNormal(last, 0, 1, 0);
+        // +Z Blue (South)
+        lineConsumer.addVertex(last, ox, oy, oz).setColor(0.25f, 0.55f, 1.0f, 1.0f).setNormal(last, 0, 0, 1);
+        lineConsumer.addVertex(last, ox, oy, oz + axLen).setColor(0.25f, 0.55f, 1.0f, 1.0f).setNormal(last, 0, 0, 1);
 
         bufferSource.endBatch();
 
