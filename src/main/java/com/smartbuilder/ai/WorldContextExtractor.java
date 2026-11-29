@@ -6,6 +6,7 @@ import com.smartbuilder.data.SelectionBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.state.BlockState;
@@ -22,8 +23,43 @@ public final class WorldContextExtractor {
 
     public record ExtractedContext(
             String jsonSummary,
-            int suggestedGroundYLocal
+            int suggestedGroundYLocal,
+            int minGroundYLocal,
+            int maxGroundYLocal,
+            boolean hasWater
     ) {}
+
+    /**
+     * Returns true if this block is foliage, tree trunk, snow layer, grass, flower, etc.
+     * that should NOT be treated as the solid ground surface.
+     */
+    public static boolean isVegetationOrNonGround(BlockState state) {
+        if (state.isAir()) return true;
+        if (!state.getFluidState().isEmpty()) return false; // water/lava handled explicitly
+        if (state.is(BlockTags.LEAVES)
+                || state.is(BlockTags.LOGS)
+                || state.is(BlockTags.SAPLINGS)
+                || state.is(BlockTags.FLOWERS)
+                || state.is(BlockTags.REPLACEABLE)
+                || state.is(BlockTags.SNOW)) {
+            return true;
+        }
+        return !state.blocksMotion();
+    }
+
+    /**
+     * Finds the true solid ground surface Y (in world coordinates) inside [minY, maxY],
+     * ignoring trees, leaves, tall grass, and fluids. Returns minY - 1 if none found.
+     */
+    public static int findSolidGroundWorldY(Level level, int wx, int wz, int minY, int maxY) {
+        for (int wy = maxY; wy >= minY; wy--) {
+            BlockState state = level.getBlockState(new BlockPos(wx, wy, wz));
+            if (state.getFluidState().isEmpty() && !isVegetationOrNonGround(state)) {
+                return wy;
+            }
+        }
+        return minY - 1;
+    }
 
     public static ExtractedContext extract(Level level, SelectionBox outer, SelectionBox inner) {
         JsonObject root = new JsonObject();
@@ -57,7 +93,7 @@ public final class WorldContextExtractor {
         String biomeName = biomeHolder.unwrapKey().map(k -> k.location().toString()).orElse("minecraft:plains");
         root.addProperty("biome", biomeName);
 
-        // Sample palette & heightmap inside outer box
+        // Sample palette inside outer box
         Map<String, Integer> blockCounts = new HashMap<>();
         int stepX = Math.max(1, outer.sizeX() / 24);
         int stepZ = Math.max(1, outer.sizeZ() / 24);
@@ -87,34 +123,106 @@ public final class WorldContextExtractor {
                 });
         root.add("surrounding_palette", paletteArr);
 
-        // Estimate ground level inside inner box (relative to inner.min.y)
+        // Detailed ground & water analysis inside inner box (ignoring trees/leaves!)
         List<Integer> surfaceYs = new ArrayList<>();
-        int innerStepX = Math.max(1, inner.sizeX() / 12);
-        int innerStepZ = Math.max(1, inner.sizeZ() / 12);
-        for (int x = inner.min().getX(); x <= inner.max().getX(); x += innerStepX) {
-            for (int z = inner.min().getZ(); z <= inner.max().getZ(); z += innerStepZ) {
-                int topY = -1;
-                for (int y = inner.max().getY(); y >= inner.min().getY(); y--) {
-                    BlockState state = level.getBlockState(new BlockPos(x, y, z));
-                    if (!state.isAir() && state.getFluidState().isEmpty()) {
-                        topY = y - inner.min().getY();
+        boolean hasWater = false;
+        int waterSurfaceY = -1;
+        int innerGridCols = Math.min(10, inner.sizeX());
+        int innerGridRows = Math.min(10, inner.sizeZ());
+        JsonArray innerHeightGrid = new JsonArray();
+        JsonArray innerSurfaceTypeGrid = new JsonArray();
+
+        // Track average height per side to detect slope direction
+        double northSum = 0, southSum = 0, westSum = 0, eastSum = 0;
+        int northCnt = 0, southCnt = 0, westCnt = 0, eastCnt = 0;
+
+        for (int rz = 0; rz < innerGridRows; rz++) {
+            JsonArray hRow = new JsonArray();
+            StringBuilder typeRow = new StringBuilder();
+            int wz = inner.min().getZ() + (innerGridRows == 1 ? 0 : (rz * (inner.sizeZ() - 1)) / (innerGridRows - 1));
+            for (int cx = 0; cx < innerGridCols; cx++) {
+                int wx = inner.min().getX() + (innerGridCols == 1 ? 0 : (cx * (inner.sizeX() - 1)) / (innerGridCols - 1));
+                int groundWy = findSolidGroundWorldY(level, wx, wz, outer.min().getY(), inner.max().getY());
+                int relY = groundWy >= outer.min().getY() ? (groundWy - inner.min().getY()) : -1;
+
+                // Check for water above ground
+                boolean columnWater = false;
+                for (int wy = inner.max().getY(); wy >= Math.max(inner.min().getY(), groundWy + 1); wy--) {
+                    BlockState s = level.getBlockState(new BlockPos(wx, wy, wz));
+                    if (!s.getFluidState().isEmpty()) {
+                        columnWater = true;
+                        hasWater = true;
+                        waterSurfaceY = Math.max(waterSurfaceY, wy - inner.min().getY());
                         break;
                     }
                 }
-                if (topY >= 0) {
-                    surfaceYs.add(topY);
+
+                hRow.add(relY);
+                if (columnWater) {
+                    typeRow.append('W');
+                } else if (relY < 0) {
+                    typeRow.append('.');
+                } else {
+                    BlockState groundState = level.getBlockState(new BlockPos(wx, groundWy, wz));
+                    String id = BuiltInRegistries.BLOCK.getKey(groundState.getBlock()).getPath();
+                    if (id.contains("stone") || id.contains("cobble") || id.contains("deepslate") || id.contains("gravel")) {
+                        typeRow.append('S');
+                    } else if (id.contains("plank") || id.contains("brick") || id.contains("path")) {
+                        typeRow.append('B');
+                    } else {
+                        typeRow.append('G');
+                    }
+                }
+
+                if (relY >= 0) {
+                    surfaceYs.add(relY);
+                    if (rz == 0) { northSum += relY; northCnt++; }
+                    if (rz == innerGridRows - 1) { southSum += relY; southCnt++; }
+                    if (cx == 0) { westSum += relY; westCnt++; }
+                    if (cx == innerGridCols - 1) { eastSum += relY; eastCnt++; }
                 }
             }
+            innerHeightGrid.add(hRow);
+            innerSurfaceTypeGrid.add(typeRow.toString());
         }
 
-        int suggestedGroundY = 0;
+        int minGroundY = 0;
+        int maxGroundY = 0;
+        int medianGroundY = 0;
         if (!surfaceYs.isEmpty()) {
             surfaceYs.sort(Integer::compareTo);
-            suggestedGroundY = surfaceYs.get(surfaceYs.size() / 2);
+            minGroundY = surfaceYs.get(0);
+            maxGroundY = surfaceYs.get(surfaceYs.size() - 1);
+            medianGroundY = surfaceYs.get(surfaceYs.size() / 2);
         }
-        root.addProperty("inner_ground_y_local", suggestedGroundY);
 
-        // Downsampled heightmap of outer context (max 12x12)
+        root.addProperty("inner_ground_min_y_local", minGroundY);
+        root.addProperty("inner_ground_median_y_local", medianGroundY);
+        root.addProperty("inner_ground_max_y_local", maxGroundY);
+        root.addProperty("inner_ground_y_local", medianGroundY);
+        root.addProperty("terrain_elevation_diff", maxGroundY - minGroundY);
+        root.addProperty("has_water", hasWater);
+        if (hasWater) {
+            root.addProperty("water_surface_y_local", waterSurfaceY);
+        }
+
+        // Slope hint for AI
+        String slopeHint = "flat";
+        if (maxGroundY - minGroundY >= 2) {
+            double nAvg = northCnt > 0 ? northSum / northCnt : medianGroundY;
+            double sAvg = southCnt > 0 ? southSum / southCnt : medianGroundY;
+            double wAvg = westCnt > 0 ? westSum / westCnt : medianGroundY;
+            double eAvg = eastCnt > 0 ? eastSum / eastCnt : medianGroundY;
+            String ns = Math.abs(nAvg - sAvg) >= 1.0 ? (nAvg > sAvg ? "higher_north_sloping_south" : "higher_south_sloping_north") : "";
+            String ew = Math.abs(wAvg - eAvg) >= 1.0 ? (wAvg > eAvg ? "higher_west_sloping_east" : "higher_east_sloping_west") : "";
+            slopeHint = (ns + " " + ew).trim();
+            if (slopeHint.isEmpty()) slopeHint = "uneven_hillside";
+        }
+        root.addProperty("slope_profile", slopeHint);
+        root.add("inner_ground_heightmap_local", innerHeightGrid);
+        root.add("inner_surface_types_legend_G_grass_S_stone_W_water_B_built", innerSurfaceTypeGrid);
+
+        // Downsampled heightmap of outer context (max 12x12, also ignoring trees!)
         int hmCols = Math.min(12, outer.sizeX());
         int hmRows = Math.min(12, outer.sizeZ());
         JsonArray hmGrid = new JsonArray();
@@ -123,20 +231,13 @@ public final class WorldContextExtractor {
             int wz = outer.min().getZ() + (hmRows == 1 ? 0 : (rz * (outer.sizeZ() - 1)) / (hmRows - 1));
             for (int cx = 0; cx < hmCols; cx++) {
                 int wx = outer.min().getX() + (hmCols == 1 ? 0 : (cx * (outer.sizeX() - 1)) / (hmCols - 1));
-                int topRel = -1;
-                for (int wy = outer.max().getY(); wy >= outer.min().getY(); wy--) {
-                    BlockState s = level.getBlockState(new BlockPos(wx, wy, wz));
-                    if (!s.isAir()) {
-                        topRel = wy - inner.min().getY();
-                        break;
-                    }
-                }
-                row.add(topRel);
+                int wy = findSolidGroundWorldY(level, wx, wz, outer.min().getY(), outer.max().getY());
+                row.add(wy >= outer.min().getY() ? (wy - inner.min().getY()) : -1);
             }
             hmGrid.add(row);
         }
-        root.add("outer_heightmap_rel_to_inner_min_y", hmGrid);
+        root.add("outer_ground_heightmap_rel_to_inner_min_y", hmGrid);
 
-        return new ExtractedContext(root.toString(), suggestedGroundY);
+        return new ExtractedContext(root.toString(), medianGroundY, minGroundY, maxGroundY, hasWater);
     }
 }

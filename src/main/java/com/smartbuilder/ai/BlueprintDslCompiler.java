@@ -13,6 +13,7 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.StairBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -31,7 +32,7 @@ public final class BlueprintDslCompiler {
             Map<BlockPos, BlockState> localBlocks
     ) {}
 
-    public static CompiledPlan compileFromAiResponse(String rawText, SelectionBox innerBox) {
+    public static CompiledPlan compileFromAiResponse(String rawText, SelectionBox innerBox, @Nullable Level level) {
         String jsonText = extractJsonObject(rawText);
         JsonObject root = JsonParser.parseString(jsonText).getAsJsonObject();
 
@@ -43,14 +44,19 @@ public final class BlueprintDslCompiler {
             JsonArray ops = root.getAsJsonArray("operations");
             for (JsonElement elem : ops) {
                 if (!elem.isJsonObject()) continue;
-                applyOperation(elem.getAsJsonObject(), innerBox, blocks);
+                applyOperation(elem.getAsJsonObject(), innerBox, level, blocks);
             }
         }
 
         return new CompiledPlan(title, summary, jsonText, blocks);
     }
 
-    private static void applyOperation(JsonObject opObj, SelectionBox innerBox, Map<BlockPos, BlockState> blocks) {
+    private static void applyOperation(
+            JsonObject opObj,
+            SelectionBox innerBox,
+            @Nullable Level level,
+            Map<BlockPos, BlockState> blocks
+    ) {
         String op = opObj.has("op") ? opObj.get("op").getAsString().toLowerCase() : "";
         switch (op) {
             case "fill" -> {
@@ -97,6 +103,94 @@ public final class BlueprintDslCompiler {
                             if (x == minX || x == maxX || z == minZ || z == maxZ) {
                                 putClamped(x, y, z, state, innerBox, blocks);
                             }
+                        }
+                    }
+                }
+            }
+            case "support_foundation" -> {
+                // Extends retaining walls or stilts downward from floorY-1 until hitting solid terrain (never floats!)
+                int[] from = readVec3(opObj, "from");
+                int[] to = readVec3(opObj, "to");
+                String style = readString(opObj, "style", "retaining_wall").toLowerCase();
+                BlockState wallBlock = BlockStateUtil.parseOrDefault(
+                        readString(opObj, "block", "minecraft:cobblestone"),
+                        Blocks.COBBLESTONE.defaultBlockState()
+                );
+                BlockState pillarBlock = BlockStateUtil.parseOrDefault(
+                        readString(opObj, "pillar_block", "minecraft:spruce_log"),
+                        Blocks.SPRUCE_LOG.defaultBlockState()
+                );
+
+                int minX = Math.min(from[0], to[0]), maxX = Math.max(from[0], to[0]);
+                int floorY = Math.min(from[1], to[1]);
+                int minZ = Math.min(from[2], to[2]), maxZ = Math.max(from[2], to[2]);
+
+                for (int x = minX; x <= maxX; x++) {
+                    for (int z = minZ; z <= maxZ; z++) {
+                        boolean isCorner = (x == minX || x == maxX) && (z == minZ || z == maxZ);
+                        boolean isPerimeter = (x == minX || x == maxX || z == minZ || z == maxZ);
+                        boolean shouldSupport;
+                        BlockState chosen;
+
+                        if ("stilts".equals(style)) {
+                            boolean spacedPillar = isCorner || (isPerimeter && ((x - minX) % 3 == 0 && (z - minZ) % 3 == 0));
+                            shouldSupport = spacedPillar;
+                            chosen = pillarBlock;
+                        } else {
+                            shouldSupport = isPerimeter;
+                            chosen = isCorner ? pillarBlock : wallBlock;
+                        }
+
+                        if (!shouldSupport) continue;
+                        extendDownToGround(x, floorY - 1, z, chosen, innerBox, level, blocks);
+                    }
+                }
+            }
+            case "terrace" -> {
+                // Scenic overhanging deck with fence railings + wooden stilts down to real ground/waterbed
+                int[] from = readVec3(opObj, "from");
+                int[] to = readVec3(opObj, "to");
+                BlockState floorBlock = BlockStateUtil.parseOrDefault(
+                        readString(opObj, "floor_block", "minecraft:spruce_planks"),
+                        Blocks.SPRUCE_PLANKS.defaultBlockState()
+                );
+                BlockState fenceBlock = BlockStateUtil.parseOrDefault(
+                        readString(opObj, "fence_block", "minecraft:oak_fence"),
+                        Blocks.OAK_FENCE.defaultBlockState()
+                );
+                BlockState pillarBlock = BlockStateUtil.parseOrDefault(
+                        readString(opObj, "pillar_block", "minecraft:oak_log"),
+                        Blocks.OAK_LOG.defaultBlockState()
+                );
+                String openSide = readString(opObj, "open_side", "none").toLowerCase();
+
+                int minX = Math.min(from[0], to[0]), maxX = Math.max(from[0], to[0]);
+                int floorY = Math.min(from[1], to[1]);
+                int minZ = Math.min(from[2], to[2]), maxZ = Math.max(from[2], to[2]);
+
+                for (int x = minX; x <= maxX; x++) {
+                    for (int z = minZ; z <= maxZ; z++) {
+                        putClamped(x, floorY, z, floorBlock, innerBox, blocks);
+                        // Clear air above deck so foliage doesn't block it
+                        putClamped(x, floorY + 1, z, Blocks.AIR.defaultBlockState(), innerBox, blocks);
+                        putClamped(x, floorY + 2, z, Blocks.AIR.defaultBlockState(), innerBox, blocks);
+
+                        boolean onNorth = z == minZ;
+                        boolean onSouth = z == maxZ;
+                        boolean onWest = x == minX;
+                        boolean onEast = x == maxX;
+
+                        boolean placeFence = (onNorth && !"north".equals(openSide))
+                                || (onSouth && !"south".equals(openSide))
+                                || (onWest && !"west".equals(openSide))
+                                || (onEast && !"east".equals(openSide));
+                        if (placeFence) {
+                            putClamped(x, floorY + 1, z, fenceBlock, innerBox, blocks);
+                        }
+
+                        boolean isCorner = (onWest || onEast) && (onNorth || onSouth);
+                        if (isCorner) {
+                            extendDownToGround(x, floorY - 1, z, pillarBlock, innerBox, level, blocks);
                         }
                     }
                 }
@@ -196,6 +290,28 @@ public final class BlueprintDslCompiler {
         }
     }
 
+    private static void extendDownToGround(
+            int localX,
+            int startLocalY,
+            int localZ,
+            BlockState supportBlock,
+            SelectionBox innerBox,
+            @Nullable Level level,
+            Map<BlockPos, BlockState> blocks
+    ) {
+        for (int y = startLocalY; y >= 0; y--) {
+            if (level != null) {
+                BlockPos worldPos = innerBox.min().offset(localX, y, localZ);
+                BlockState existing = level.getBlockState(worldPos);
+                // Stop once we reach true solid terrain (not air, not water, not tree leaves/grass)
+                if (existing.getFluidState().isEmpty() && !WorldContextExtractor.isVegetationOrNonGround(existing)) {
+                    break;
+                }
+            }
+            putClamped(localX, y, localZ, supportBlock, innerBox, blocks);
+        }
+    }
+
     private static BlockState orientStairs(BlockState state, Direction facing) {
         if (state.hasProperty(StairBlock.FACING)) {
             return state.setValue(StairBlock.FACING, facing);
@@ -252,72 +368,98 @@ public final class BlueprintDslCompiler {
     }
 
     /**
-     * Generates a clean built-in medieval cottage / pavilion fitted to the player's inner box
-     * so users can test the Ponder preview + Diff Blueprint + Blueprint Cannon immediately without an API key.
+     * Generates a terrain-hugging hillside/waterfront timber cottage with grounded cobblestone
+     * retaining foundation, oak log stilts, wooden deck terrace, and overhanging spruce roof.
      */
-    public static CompiledPlan buildDemoStructure(SelectionBox innerBox, int groundYLocal) {
+    public static CompiledPlan buildDemoStructure(@Nullable Level level, SelectionBox innerBox, int groundYLocal) {
         int sx = innerBox.sizeX();
         int sy = innerBox.sizeY();
         int sz = innerBox.sizeZ();
 
-        int baseY = Math.max(0, Math.min(groundYLocal, Math.max(0, sy - 5)));
+        int baseY = Math.max(0, Math.min(groundYLocal, Math.max(0, sy - 6)));
         int marginX = sx >= 9 ? 1 : 0;
         int marginZ = sz >= 9 ? 1 : 0;
         int x0 = marginX, x1 = Math.max(x0, sx - 1 - marginX);
         int z0 = marginZ, z1 = Math.max(z0, sz - 1 - marginZ);
-        int wallH = Math.min(4, Math.max(2, sy - baseY - 3));
+
+        // Reserve front 2 blocks for a scenic hillside terrace deck if space allows
+        boolean hasTerrace = (z1 - z0) >= 6;
+        int houseZ1 = hasTerrace ? z1 - 2 : z1;
+        int wallH = Math.min(4, Math.max(2, sy - baseY - 4));
         int roofBaseY = Math.min(sy - 1, baseY + wallH + 1);
 
         JsonObject root = new JsonObject();
-        root.addProperty("title", "Demo Timber Cottage");
-        root.addProperty("summary", "Built-in demo cottage with cobblestone foundation, oak timber walls, glass windows, and spruce gable roof.");
+        root.addProperty("title", "Hillside Timber Cottage");
+        root.addProperty("summary", "Terrain-adaptive cottage with grounded cobblestone retaining foundation, oak log pillars, scenic deck terrace, and spruce gable roof.");
         JsonArray ops = new JsonArray();
 
-        // Foundation
-        ops.add(makeBoxOp("fill", x0, baseY, z0, x1, baseY, z1, "minecraft:cobblestone"));
-        // Interior floor
-        if (x1 - x0 >= 2 && z1 - z0 >= 2) {
-            ops.add(makeBoxOp("fill", x0 + 1, baseY, z0 + 1, x1 - 1, baseY, z1 - 1, "minecraft:oak_planks"));
+        // 1. Clear foliage/interior space above floor
+        ops.add(makeClearOp(x0, baseY + 1, z0, x1, Math.min(sy - 1, baseY + wallH + 2), z1));
+
+        // 2. Grounded foundation reaching down to real hillside/waterbed (never floats!)
+        JsonObject support = new JsonObject();
+        support.addProperty("op", "support_foundation");
+        support.add("from", vec3(x0, baseY, z0));
+        support.add("to", vec3(x1, baseY, houseZ1));
+        support.addProperty("style", "retaining_wall");
+        support.addProperty("block", "minecraft:cobblestone");
+        support.addProperty("pillar_block", "minecraft:spruce_log");
+        ops.add(support);
+
+        // 3. Floor deck
+        ops.add(makeBoxOp("fill", x0, baseY, z0, x1, baseY, houseZ1, "minecraft:stone_bricks"));
+        if (x1 - x0 >= 2 && houseZ1 - z0 >= 2) {
+            ops.add(makeBoxOp("fill", x0 + 1, baseY, z0 + 1, x1 - 1, baseY, houseZ1 - 1, "minecraft:oak_planks"));
         }
-        // Walls
-        ops.add(makeBoxOp("walls", x0, baseY + 1, z0, x1, baseY + wallH, z1, "minecraft:oak_planks"));
 
-        // Corner oak log pillars
-        ops.add(makeBoxOp("fill", x0, baseY + 1, z0, x0, baseY + wallH, z0, "minecraft:oak_log"));
-        ops.add(makeBoxOp("fill", x1, baseY + 1, z0, x1, baseY + wallH, z0, "minecraft:oak_log"));
-        ops.add(makeBoxOp("fill", x0, baseY + 1, z1, x0, baseY + wallH, z1, "minecraft:oak_log"));
-        ops.add(makeBoxOp("fill", x1, baseY + 1, z1, x1, baseY + wallH, z1, "minecraft:oak_log"));
+        // 4. Scenic front terrace with stilts down to terrain
+        if (hasTerrace) {
+            JsonObject terrace = new JsonObject();
+            terrace.addProperty("op", "terrace");
+            terrace.add("from", vec3(x0, baseY, houseZ1 + 1));
+            terrace.add("to", vec3(x1, baseY, z1));
+            terrace.addProperty("floor_block", "minecraft:spruce_planks");
+            terrace.addProperty("fence_block", "minecraft:oak_fence");
+            terrace.addProperty("pillar_block", "minecraft:spruce_log");
+            terrace.addProperty("open_side", "north");
+            ops.add(terrace);
+        }
 
-        // Front door opening (south side z1)
+        // 5. Walls & oak timber frame pillars
+        ops.add(makeBoxOp("walls", x0, baseY + 1, z0, x1, baseY + wallH, houseZ1, "minecraft:oak_planks"));
+        ops.add(makeBoxOp("fill", x0, baseY + 1, z0, x0, baseY + wallH, z0, "minecraft:spruce_log"));
+        ops.add(makeBoxOp("fill", x1, baseY + 1, z0, x1, baseY + wallH, z0, "minecraft:spruce_log"));
+        ops.add(makeBoxOp("fill", x0, baseY + 1, houseZ1, x0, baseY + wallH, houseZ1, "minecraft:spruce_log"));
+        ops.add(makeBoxOp("fill", x1, baseY + 1, houseZ1, x1, baseY + wallH, houseZ1, "minecraft:spruce_log"));
+
+        // 6. Front door & lanterns
         int midX = (x0 + x1) / 2;
-        ops.add(makeSetOp(midX, baseY + 1, z1, "minecraft:oak_door[facing=north,half=lower]"));
+        ops.add(makeSetOp(midX, baseY + 1, houseZ1, "minecraft:oak_door[facing=north,half=lower]"));
         if (baseY + 2 < sy) {
-            ops.add(makeSetOp(midX, baseY + 2, z1, "minecraft:oak_door[facing=north,half=upper]"));
+            ops.add(makeSetOp(midX, baseY + 2, houseZ1, "minecraft:oak_door[facing=north,half=upper]"));
         }
-
-        // Lanterns beside door
         if (midX - 1 > x0 && baseY + 2 < sy) {
-            ops.add(makeSetOp(midX - 1, baseY + 2, Math.min(sz - 1, z1 + 1), "minecraft:lantern"));
+            ops.add(makeSetOp(midX - 1, baseY + 2, Math.min(sz - 1, houseZ1 + 1), "minecraft:lantern"));
         }
         if (midX + 1 < x1 && baseY + 2 < sy) {
-            ops.add(makeSetOp(midX + 1, baseY + 2, Math.min(sz - 1, z1 + 1), "minecraft:lantern"));
+            ops.add(makeSetOp(midX + 1, baseY + 2, Math.min(sz - 1, houseZ1 + 1), "minecraft:lantern"));
         }
 
-        // Windows on side walls
-        int midZ = (z0 + z1) / 2;
+        // 7. Windows
+        int midZ = (z0 + houseZ1) / 2;
         if (wallH >= 3) {
             ops.add(makeSetOp(x0, baseY + 2, midZ, "minecraft:glass"));
             ops.add(makeSetOp(x1, baseY + 2, midZ, "minecraft:glass"));
             ops.add(makeSetOp(midX, baseY + 2, z0, "minecraft:glass"));
         }
 
-        // Gable roof
+        // 8. Overhanging Gable Roof
         if (roofBaseY < sy) {
             JsonObject roof = new JsonObject();
             roof.addProperty("op", "gable_roof");
             roof.add("from", vec3(Math.max(0, x0 - 1), roofBaseY, Math.max(0, z0 - 1)));
-            roof.add("to", vec3(Math.min(sx - 1, x1 + 1), sy - 1, Math.min(sz - 1, z1 + 1)));
-            roof.addProperty("axis", (x1 - x0) >= (z1 - z0) ? "x" : "z");
+            roof.add("to", vec3(Math.min(sx - 1, x1 + 1), sy - 1, Math.min(sz - 1, houseZ1 + 1)));
+            roof.addProperty("axis", (x1 - x0) >= (houseZ1 - z0) ? "x" : "z");
             roof.addProperty("block", "minecraft:spruce_stairs");
             roof.addProperty("gable_block", "minecraft:oak_planks");
             roof.addProperty("ridge_block", "minecraft:spruce_slab");
@@ -325,7 +467,7 @@ public final class BlueprintDslCompiler {
         }
 
         root.add("operations", ops);
-        return compileFromAiResponse(root.toString(), innerBox);
+        return compileFromAiResponse(root.toString(), innerBox, level);
     }
 
     private static JsonObject makeBoxOp(String op, int x0, int y0, int z0, int x1, int y1, int z1, String block) {
@@ -334,6 +476,14 @@ public final class BlueprintDslCompiler {
         obj.add("from", vec3(x0, y0, z0));
         obj.add("to", vec3(x1, y1, z1));
         obj.addProperty("block", block);
+        return obj;
+    }
+
+    private static JsonObject makeClearOp(int x0, int y0, int z0, int x1, int y1, int z1) {
+        JsonObject obj = new JsonObject();
+        obj.addProperty("op", "clear");
+        obj.add("from", vec3(x0, y0, z0));
+        obj.add("to", vec3(x1, y1, z1));
         return obj;
     }
 
@@ -379,7 +529,7 @@ public final class BlueprintDslCompiler {
             }
         }
 
-        // Build bottom-to-top, then X, then Z (so structural support & cannon animation feel natural)
+        // Build bottom-to-top, then X, then Z
         changes.sort(Comparator.comparingInt(BlueprintData.BlockChange::dy)
                 .thenComparingInt(BlueprintData.BlockChange::dx)
                 .thenComparingInt(BlueprintData.BlockChange::dz));

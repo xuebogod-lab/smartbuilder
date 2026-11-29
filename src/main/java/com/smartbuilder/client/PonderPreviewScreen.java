@@ -1,6 +1,7 @@
 package com.smartbuilder.client;
 
 import com.mojang.blaze3d.platform.Lighting;
+import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
@@ -14,6 +15,7 @@ import com.smartbuilder.data.SelectionBox;
 import com.smartbuilder.network.CreateBlueprintPayload;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
@@ -35,6 +37,7 @@ import net.neoforged.neoforge.network.PacketDistributor;
 import org.lwjgl.glfw.GLFW;
 
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -77,6 +80,8 @@ public class PonderPreviewScreen extends Screen {
     // Right panel state
     private boolean showingSettings = false;
     private boolean isThinking = false;
+    private boolean pendingCaptureScreenshot = false;
+    private String attachedScreenshotBase64 = null;
     private final List<Component> chatLog = new ArrayList<>();
 
     // Layout bounds
@@ -86,6 +91,7 @@ public class PonderPreviewScreen extends Screen {
     // Widgets
     private EditBox promptInput;
     private Button sendButton;
+    private Button captureButton;
     private Button demoButton;
     private Button settingsToggleButton;
     private Button createBlueprintButton;
@@ -113,7 +119,7 @@ public class PonderPreviewScreen extends Screen {
             this.extractedContext = WorldContextExtractor.extract(level, outerBox, innerBox);
             snapshotRealWorld(level);
         } else {
-            this.extractedContext = new WorldContextExtractor.ExtractedContext("{}", 0);
+            this.extractedContext = new WorldContextExtractor.ExtractedContext("{}", 0, 0, 0, false);
         }
         this.aiClient = new OpenAiArchitectClient(innerBox, extractedContext.jsonSummary());
 
@@ -289,17 +295,23 @@ public class PonderPreviewScreen extends Screen {
         createBlueprintButton.active = currentDiffCount > 0;
 
         int sendRowY = bottomY - 24;
-        int demoW = 54;
-        int sendW = panelW - 12 - demoW - 4;
+        int demoW = 38;
+        int capW = 62;
+        int sendW = Math.max(44, panelW - 12 - demoW - capW - 8);
         sendButton = addRenderableWidget(Button.builder(
                 Component.translatable("screen.smartbuilder.ponder.send"),
                 b -> sendPromptToAi()
         ).bounds(panelX + 6, sendRowY, sendW, 20).build());
 
+        captureButton = addRenderableWidget(Button.builder(
+                captureBtnLabel(),
+                b -> toggleOrCaptureScreenshot()
+        ).bounds(panelX + 6 + sendW + 4, sendRowY, capW, 20).build());
+
         demoButton = addRenderableWidget(Button.builder(
                 Component.translatable("screen.smartbuilder.ponder.demo"),
                 b -> loadDemoBuilding()
-        ).bounds(panelX + 6 + sendW + 4, sendRowY, demoW, 20).build());
+        ).bounds(panelX + 6 + sendW + 4 + capW + 4, sendRowY, demoW, 20).build());
 
         promptInput = addRenderableWidget(new EditBox(
                 this.font,
@@ -354,6 +366,7 @@ public class PonderPreviewScreen extends Screen {
     private void updatePanelVisibility() {
         promptInput.visible = !showingSettings;
         sendButton.visible = !showingSettings;
+        captureButton.visible = !showingSettings;
         demoButton.visible = !showingSettings;
         createBlueprintButton.visible = !showingSettings;
 
@@ -379,9 +392,74 @@ public class PonderPreviewScreen extends Screen {
                 : "screen.smartbuilder.ponder.diff_off");
     }
 
+    private Component captureBtnLabel() {
+        return Component.translatable(attachedScreenshotBase64 != null
+                ? "screen.smartbuilder.ponder.screenshot_attached"
+                : "screen.smartbuilder.ponder.screenshot_capture");
+    }
+
+    private void toggleOrCaptureScreenshot() {
+        if (attachedScreenshotBase64 != null) {
+            attachedScreenshotBase64 = null;
+            if (captureButton != null) {
+                captureButton.setMessage(captureBtnLabel());
+            }
+            chatLog.add(Component.translatable("screen.smartbuilder.ponder.screenshot_cleared")
+                    .withStyle(ChatFormatting.GRAY));
+        } else {
+            pendingCaptureScreenshot = true;
+        }
+    }
+
+    private void performViewportScreenshotCapture() {
+        Minecraft mc = Minecraft.getInstance();
+        try (NativeImage full = Screenshot.takeScreenshot(mc.getMainRenderTarget())) {
+            double guiScale = mc.getWindow().getGuiScale();
+            int srcX = Math.max(0, (int) Math.round((vpX + 1) * guiScale));
+            int srcY = Math.max(0, (int) Math.round((vpY + 22) * guiScale));
+            int srcW = Math.min(full.getWidth() - srcX, (int) Math.round((vpW - 2) * guiScale));
+            int srcH = Math.min(full.getHeight() - srcY, (int) Math.round((vpH - 48) * guiScale));
+
+            if (srcW <= 4 || srcH <= 4) {
+                return;
+            }
+
+            int maxDim = 640;
+            int dstW = srcW;
+            int dstH = srcH;
+            if (dstW > maxDim || dstH > maxDim) {
+                double ratio = Math.min((double) maxDim / dstW, (double) maxDim / dstH);
+                dstW = Math.max(1, (int) Math.round(dstW * ratio));
+                dstH = Math.max(1, (int) Math.round(dstH * ratio));
+            }
+
+            try (NativeImage cropped = new NativeImage(dstW, dstH, false)) {
+                for (int y = 0; y < dstH; y++) {
+                    int sy = srcY + (int) ((long) y * srcH / dstH);
+                    for (int x = 0; x < dstW; x++) {
+                        int sx = srcX + (int) ((long) x * srcW / dstW);
+                        cropped.setPixelRGBA(x, y, full.getPixelRGBA(sx, sy));
+                    }
+                }
+                byte[] pngBytes = cropped.asByteArray();
+                attachedScreenshotBase64 = Base64.getEncoder().encodeToString(pngBytes);
+                if (captureButton != null) {
+                    captureButton.setMessage(captureBtnLabel());
+                }
+                chatLog.add(Component.translatable("screen.smartbuilder.ponder.screenshot_captured", dstW, dstH)
+                        .withStyle(ChatFormatting.AQUA));
+            }
+        } catch (Exception e) {
+            chatLog.add(Component.literal("Screenshot error: " + e.getMessage()).withStyle(ChatFormatting.RED));
+        }
+    }
+
     private void loadDemoBuilding() {
         BlueprintDslCompiler.CompiledPlan demo = BlueprintDslCompiler.buildDemoStructure(
-                innerBox, extractedContext.suggestedGroundYLocal());
+                Minecraft.getInstance().level,
+                innerBox,
+                extractedContext.suggestedGroundYLocal()
+        );
         applyCompiledPlan(demo);
     }
 
@@ -391,13 +469,21 @@ public class PonderPreviewScreen extends Screen {
         if (prompt.isEmpty()) return;
 
         promptInput.setValue("");
-        chatLog.add(Component.literal("> " + prompt).withStyle(ChatFormatting.WHITE));
+        String screenshotToSend = attachedScreenshotBase64;
+        attachedScreenshotBase64 = null;
+        if (captureButton != null) {
+            captureButton.setMessage(captureBtnLabel());
+        }
+
+        String prefix = screenshotToSend != null ? "[+Img] > " : "> ";
+        chatLog.add(Component.literal(prefix + prompt).withStyle(ChatFormatting.WHITE));
         chatLog.add(Component.translatable("screen.smartbuilder.ponder.thinking").withStyle(ChatFormatting.YELLOW));
         isThinking = true;
         sendButton.active = false;
         createBlueprintButton.active = false;
 
-        aiClient.requestDesign(prompt).whenComplete((plan, error) -> {
+        Level level = Minecraft.getInstance().level;
+        aiClient.requestDesign(prompt, screenshotToSend, level).whenComplete((plan, error) -> {
             Minecraft.getInstance().execute(() -> {
                 isThinking = false;
                 sendButton.active = true;
@@ -544,6 +630,11 @@ public class PonderPreviewScreen extends Screen {
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         // Screen.render() calls renderBackground() first and then renders all widgets crisply on top
         super.render(graphics, mouseX, mouseY, partialTick);
+
+        if (pendingCaptureScreenshot) {
+            pendingCaptureScreenshot = false;
+            performViewportScreenshotCapture();
+        }
     }
 
     private void renderSettingsLabels(GuiGraphics graphics) {
