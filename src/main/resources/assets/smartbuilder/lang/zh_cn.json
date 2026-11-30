@@ -86,9 +86,8 @@
   "screen.smartbuilder.ponder.diff_off": "仅差异: 关",
   "screen.smartbuilder.ponder.view_whitebox": "视图: 白模",
   "screen.smartbuilder.ponder.view_painted": "视图: 涂装",
-  "screen.smartbuilder.ponder.scope_all_mods": "色卡: 全模组",
-  "screen.smartbuilder.ponder.scope_vanilla": "色卡: 仅原版",
-  "screen.smartbuilder.ponder.scope_inventory": "色卡: 仅背包",
+  "screen.smartbuilder.ponder.scope_survival": "色卡: 生存",
+  "screen.smartbuilder.ponder.scope_all_vanilla": "色卡: 全材料",
   "screen.smartbuilder.ponder.layer_all": "全层",
   "screen.smartbuilder.ponder.reset_view": "重置视角",
 

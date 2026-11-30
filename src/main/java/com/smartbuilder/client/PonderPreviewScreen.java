@@ -483,9 +483,8 @@ public class PonderPreviewScreen extends Screen {
 
     private Component scopeBtnLabel() {
         return switch (session.paletteScope) {
-            case ALL_MODS -> Component.translatable("screen.smartbuilder.ponder.scope_all_mods");
-            case VANILLA_ONLY -> Component.translatable("screen.smartbuilder.ponder.scope_vanilla");
-            case INVENTORY_ONLY -> Component.translatable("screen.smartbuilder.ponder.scope_inventory");
+            case SURVIVAL -> Component.translatable("screen.smartbuilder.ponder.scope_survival");
+            case ALL_VANILLA -> Component.translatable("screen.smartbuilder.ponder.scope_all_vanilla");
         };
     }
 

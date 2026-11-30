@@ -86,9 +86,8 @@
   "screen.smartbuilder.ponder.diff_off": "Diff: OFF",
   "screen.smartbuilder.ponder.view_whitebox": "Whitebox",
   "screen.smartbuilder.ponder.view_painted": "Painted",
-  "screen.smartbuilder.ponder.scope_all_mods": "All Mods",
-  "screen.smartbuilder.ponder.scope_vanilla": "Vanilla",
-  "screen.smartbuilder.ponder.scope_inventory": "Inventory",
+  "screen.smartbuilder.ponder.scope_survival": "Survival",
+  "screen.smartbuilder.ponder.scope_all_vanilla": "All Blocks",
   "screen.smartbuilder.ponder.layer_all": "All",
   "screen.smartbuilder.ponder.reset_view": "Reset",
 

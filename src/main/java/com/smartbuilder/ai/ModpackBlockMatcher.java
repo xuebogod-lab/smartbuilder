@@ -50,16 +50,11 @@ import java.util.Set;
 public final class ModpackBlockMatcher {
 
     public enum Scope {
-        ALL_MODS,
-        VANILLA_ONLY,
-        INVENTORY_ONLY;
+        SURVIVAL,
+        ALL_VANILLA;
 
         public Scope next() {
-            return switch (this) {
-                case ALL_MODS -> VANILLA_ONLY;
-                case VANILLA_ONLY -> INVENTORY_ONLY;
-                case INVENTORY_ONLY -> ALL_MODS;
-            };
+            return this == SURVIVAL ? ALL_VANILLA : SURVIVAL;
         }
     }
 
@@ -258,17 +253,15 @@ public final class ModpackBlockMatcher {
         }
 
         int[] rgb = parseHexRgb(hexColor);
-        Set<Block> invBlocks = (scope == Scope.INVENTORY_ONLY && player != null)
-                ? collectPlayerInventoryBlocks(player) : null;
 
         List<BlockEntry> pool = new ArrayList<>();
-        addFiltered(pool, BY_SHAPE.get(shape), scope, invBlocks);
+        addFiltered(pool, BY_SHAPE.get(shape), scope);
 
         if (pool.isEmpty() && shape == BlockShape.PILLAR) {
-            addFiltered(pool, BY_SHAPE.get(BlockShape.BLOCK), scope, invBlocks);
+            addFiltered(pool, BY_SHAPE.get(BlockShape.BLOCK), scope);
         }
-        if (pool.isEmpty() && scope == Scope.INVENTORY_ONLY) {
-            addFiltered(pool, BY_SHAPE.get(shape), Scope.VANILLA_ONLY, null);
+        if (pool.isEmpty() && scope == Scope.SURVIVAL) {
+            addFiltered(pool, BY_SHAPE.get(shape), Scope.ALL_VANILLA);
         }
         if (pool.isEmpty()) {
             return List.of(defaultFallback(shape));
@@ -356,26 +349,33 @@ public final class ModpackBlockMatcher {
     private static void addFiltered(
             List<BlockEntry> target,
             List<BlockEntry> source,
-            Scope scope,
-            @Nullable Set<Block> invBlocks
+            Scope scope
     ) {
         if (source == null) return;
         for (BlockEntry entry : source) {
-            if (scope == Scope.VANILLA_ONLY && !entry.isVanilla()) continue;
-            if (scope == Scope.INVENTORY_ONLY && invBlocks != null && !invBlocks.contains(entry.block())) continue;
+            if (!entry.isVanilla()) continue;
+            if (scope == Scope.SURVIVAL && !isSurvivalCommonBlock(entry.id().getPath())) continue;
             target.add(entry);
         }
     }
 
-    private static Set<Block> collectPlayerInventoryBlocks(Player player) {
-        Set<Block> set = new HashSet<>();
-        for (int i = 0; i < player.getInventory().getContainerSize(); i++) {
-            ItemStack stack = player.getInventory().getItem(i);
-            if (!stack.isEmpty() && stack.getItem() instanceof BlockItem bi) {
-                set.add(bi.getBlock());
-            }
+    /**
+     * Filters out rare / Nether / End / Ocean Monument / expensive blocks for Survival Common Materials mode,
+     * keeping easy-to-obtain Overworld woods, stones, bricks, terracotta, concrete, wool, glass, and lighting.
+     */
+    private static boolean isSurvivalCommonBlock(String p) {
+        if (p.contains("quartz") || p.contains("prismarine") || p.contains("purpur")
+                || p.contains("end_stone") || p.contains("blackstone") || p.contains("basalt")
+                || p.contains("nether_brick") || p.contains("crimson") || p.contains("warped")
+                || p.contains("copper") || p.contains("calcite") || p.contains("sea_lantern")
+                || p.contains("soul_") || p.contains("iron_door") || p.contains("iron_trapdoor")
+                || p.contains("gold_") || p.contains("iron_block") || p.contains("oxidized")
+                || p.contains("weathered") || p.contains("exposed_") || p.contains("waxed_")
+                || p.contains("tinted_glass") || p.contains("mangrove") || p.contains("red_sandstone")
+                || p.contains("deepslate_tile")) {
+            return false;
         }
-        return set;
+        return true;
     }
 
     private static Block defaultFallback(BlockShape shape) {

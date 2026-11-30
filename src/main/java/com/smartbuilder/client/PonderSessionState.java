@@ -53,7 +53,7 @@ public class PonderSessionState {
     public Map<String, BlueprintDslCompiler.PaletteEntry> currentPalette = new LinkedHashMap<>();
 
     public boolean whiteboxMode = true;
-    public ModpackBlockMatcher.Scope paletteScope = ModpackBlockMatcher.Scope.ALL_MODS;
+    public ModpackBlockMatcher.Scope paletteScope = ModpackBlockMatcher.Scope.SURVIVAL;
     public boolean isThinking = false;
     private boolean lastLineWasStream = false;
 

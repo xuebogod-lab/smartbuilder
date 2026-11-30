@@ -2,6 +2,10 @@
 
 All notable changes to **SmartBuilder** will be documented in this file.
 
+## [1.1.2] - 2026-11-30
+### Changed
+- Simplified palette matching into two clear modes: **Survival (生存)** for easy-to-obtain Overworld survival materials and **All Blocks (全材料)** for all Vanilla building blocks.
+
 ## [1.1.0] - 2026-11-30
 ### Added
 - **Litematica / Forgematica `.litematic` Export**: Added an **Export .litematic (导出投影)** button in the 3D Ponder preview screen that exports the planned building directly to `<gameDir>/schematics/<title>_<timestamp>.litematic` using standard Litematica v6 bit-packed NBT format (zero external dependencies, full block states preserved).

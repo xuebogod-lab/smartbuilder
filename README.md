@@ -37,7 +37,7 @@
 - **Stage 2 — RGB & Texture Modpack Painting (Universal Modpack Compatibility)**
   - The AI never needs to know modded block IDs. It assigns `#RRGGBB` hex colors and texture feels (`stone`, `wood`, `plaster`, `metal`, `glass`, `leaves`, `wool`) to each architectural part.
   - SmartBuilder's **ModpackBlockMatcher** scans Vanilla + **all installed Modpack building blocks** (automatically excluding machines, containers, and non-full cubes) and matches each `(Geometry + Texture + RGB)` to the closest real blocks.
-  - Switch palette scope anytime with zero extra AI calls: **All Mods / Vanilla Only / Player Inventory Only**.
+  - Switch palette mode anytime with zero extra AI calls: **Survival** *(common, easy-to-obtain Overworld materials)* or **All Blocks** *(all Vanilla building blocks)*.
 
 ### 3. Ponder-Style 3D Preview & Background Generation
 - **Interactive 3D Stage**: Left-drag to orbit, right-drag to pan, scroll to zoom, height layer slicing (`Y-` / `Y+` / `All`), Outer Context toggle, Diff-Only toggle, Whitebox/Painted toggle, and RGB compass axes (`+X East`, `+Y Up`, `+Z South`).
