@@ -68,7 +68,6 @@ public class PonderPreviewScreen extends Screen {
 
     // Transient UI state
     private boolean showingSettings = false;
-    private boolean isThinking = false;
     private boolean pendingCaptureScreenshot = false;
     private String attachedScreenshotBase64 = null;
 
@@ -193,10 +192,11 @@ public class PonderPreviewScreen extends Screen {
     }
 
     private void updateActionButtonsActive() {
-        if (sendShapeButton != null) sendShapeButton.active = !isThinking;
-        if (paintButton != null) paintButton.active = !isThinking && session.currentShape != null;
-        if (undoButton != null) undoButton.active = !isThinking && session.canUndo();
-        if (createBlueprintButton != null) createBlueprintButton.active = !isThinking && currentDiffCount > 0;
+        boolean busy = session.isThinking;
+        if (sendShapeButton != null) sendShapeButton.active = !busy;
+        if (paintButton != null) paintButton.active = !busy && session.currentShape != null;
+        if (undoButton != null) undoButton.active = !busy && session.canUndo();
+        if (createBlueprintButton != null) createBlueprintButton.active = !busy && currentDiffCount > 0;
         if (stageViewToggleButton != null) {
             stageViewToggleButton.setMessage(stageViewBtnLabel());
             stageViewToggleButton.active = session.currentShape != null && !session.currentPalette.isEmpty();
@@ -330,7 +330,6 @@ public class PonderPreviewScreen extends Screen {
         clearSessionButton = addRenderableWidget(Button.builder(
                 Component.translatable("screen.smartbuilder.ponder.clear_all"),
                 b -> {
-                    isThinking = false;
                     session.clearAll();
                     attachedScreenshotBase64 = null;
                     if (captureButton != null) captureButton.setMessage(captureBtnLabel());
@@ -426,6 +425,13 @@ public class PonderPreviewScreen extends Screen {
 
         updatePanelVisibility();
         updateActionButtonsActive();
+        session.setUiRefreshListener(this::rebuildPreviewBlocksFromSession);
+    }
+
+    @Override
+    public void removed() {
+        session.setUiRefreshListener(null);
+        super.removed();
     }
 
     private void updatePanelVisibility() {
@@ -547,90 +553,22 @@ public class PonderPreviewScreen extends Screen {
                 .withStyle(ChatFormatting.AQUA));
     }
 
-    private boolean lastLineWasStream = false;
-
-    private void appendStepLog(String msg) {
-        Minecraft.getInstance().execute(() -> {
-            if (msg.startsWith("[STREAM]")) {
-                String clean = msg.substring("[STREAM]".length());
-                Component line = Component.literal(clean).withStyle(ChatFormatting.YELLOW);
-                if (lastLineWasStream && !session.chatLog.isEmpty()) {
-                    session.chatLog.set(session.chatLog.size() - 1, line);
-                } else {
-                    session.chatLog.add(line);
-                    lastLineWasStream = true;
-                }
-            } else {
-                lastLineWasStream = false;
-                session.chatLog.add(Component.literal(msg).withStyle(ChatFormatting.YELLOW));
-            }
-        });
-    }
-
     private void sendShapePromptToAi() {
-        if (isThinking) return;
+        if (session.isThinking) return;
         String prompt = promptInput.getValue().trim();
         if (prompt.isEmpty()) return;
 
         promptInput.setValue("");
         String screenshotToSend = consumeScreenshot();
-
-        String prefix = screenshotToSend != null ? "[造型+图] > " : "[造型] > ";
-        session.chatLog.add(Component.literal(prefix + prompt).withStyle(ChatFormatting.WHITE));
-        isThinking = true;
-        updateActionButtonsActive();
-
-        Level level = Minecraft.getInstance().level;
-        session.aiClient.requestShapeScript(prompt, screenshotToSend, level, this::appendStepLog)
-                .whenComplete((plan, error) -> {
-                    Minecraft.getInstance().execute(() -> {
-                        isThinking = false;
-                        if (error != null) {
-                            Throwable cause = error.getCause() != null ? error.getCause() : error;
-                            SmartBuilderDebugLog.logError("UI received Stage 1 error", cause);
-                            session.chatLog.add(Component.literal("错误: " + cause.getMessage()).withStyle(ChatFormatting.RED));
-                            session.chatLog.add(Component.literal("详情已记录至: " + SmartBuilderDebugLog.getLogFilePath().getFileName())
-                                    .withStyle(ChatFormatting.DARK_RED));
-                        } else {
-                            applyShapePlan(plan);
-                        }
-                        updateActionButtonsActive();
-                    });
-                });
+        session.startShapeRequest(prompt, screenshotToSend);
     }
 
     private void sendPaintPromptToAi() {
-        if (isThinking || session.currentShape == null) return;
+        if (session.isThinking || session.currentShape == null) return;
         String styleHint = promptInput.getValue().trim();
         promptInput.setValue("");
         String screenshotToSend = consumeScreenshot();
-
-        String label = styleHint.isEmpty() ? "自动配色涂装" : styleHint;
-        String prefix = screenshotToSend != null ? "[涂装+图] > " : "[涂装] > ";
-        session.chatLog.add(Component.literal(prefix + label).withStyle(ChatFormatting.WHITE));
-        isThinking = true;
-        updateActionButtonsActive();
-
-        session.aiClient.requestColorPainting(styleHint, session.currentShape.tagShapes(), screenshotToSend, this::appendStepLog)
-                .whenComplete((paintPlan, error) -> {
-                    Minecraft.getInstance().execute(() -> {
-                        isThinking = false;
-                        if (error != null) {
-                            Throwable cause = error.getCause() != null ? error.getCause() : error;
-                            SmartBuilderDebugLog.logError("UI received Stage 2 error", cause);
-                            session.chatLog.add(Component.literal("涂装错误: " + cause.getMessage()).withStyle(ChatFormatting.RED));
-                        } else {
-                            session.pushUndoSnapshot();
-                            session.currentPalette = paintPlan.palette();
-                            session.whiteboxMode = false;
-                            rebuildPreviewBlocksFromSession();
-                            session.chatLog.add(Component.literal("[涂装完成] " + paintPlan.summary()).withStyle(ChatFormatting.GREEN));
-                            session.chatLog.add(Component.translatable("screen.smartbuilder.ponder.diff_ready", currentDiffCount)
-                                    .withStyle(ChatFormatting.AQUA));
-                        }
-                        updateActionButtonsActive();
-                    });
-                });
+        session.startPaintRequest(styleHint, screenshotToSend);
     }
 
     private String consumeScreenshot() {
@@ -638,37 +576,6 @@ public class PonderPreviewScreen extends Screen {
         attachedScreenshotBase64 = null;
         if (captureButton != null) captureButton.setMessage(captureBtnLabel());
         return s;
-    }
-
-    private void applyShapePlan(OpenAiArchitectClient.ShapePlan plan) {
-        if (plan.scriptResult().voxels().isEmpty()) {
-            session.chatLog.add(Component.literal("警告：AI 脚本执行后生成了 0 个有效方块！（越界丢弃 "
-                    + plan.scriptResult().outOfBoundsCount() + " 个，未知函数 "
-                    + plan.scriptResult().unknownFunctions() + "）").withStyle(ChatFormatting.RED));
-            session.chatLog.add(Component.literal("原始脚本已写入日志：" + SmartBuilderDebugLog.getLogFilePath())
-                    .withStyle(ChatFormatting.GOLD));
-            return;
-        }
-
-        session.pushUndoSnapshot();
-        session.currentTitle = plan.title();
-        session.currentShape = plan.scriptResult();
-        if (plan.optionalPalette() != null && !plan.optionalPalette().isEmpty()) {
-            session.currentPalette = plan.optionalPalette();
-            session.whiteboxMode = false;
-        } else if (session.currentPalette.isEmpty()) {
-            session.whiteboxMode = true;
-        }
-        rebuildPreviewBlocksFromSession();
-
-        session.chatLog.add(Component.literal("[" + plan.title() + "] " + plan.summary()).withStyle(ChatFormatting.GREEN));
-        if (session.whiteboxMode) {
-            session.chatLog.add(Component.translatable("screen.smartbuilder.ponder.whitebox_ready",
-                    plan.scriptResult().usedTags().size(), currentDiffCount).withStyle(ChatFormatting.AQUA));
-        } else {
-            session.chatLog.add(Component.translatable("screen.smartbuilder.ponder.diff_ready", currentDiffCount)
-                    .withStyle(ChatFormatting.AQUA));
-        }
     }
 
     private void createBlueprintAndClose() {
