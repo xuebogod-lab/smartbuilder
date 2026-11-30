@@ -27,6 +27,7 @@ import net.minecraft.world.level.block.TransparentBlock;
 import net.minecraft.world.level.block.TrapDoorBlock;
 import net.minecraft.world.level.block.WallBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.minecraft.world.level.block.state.properties.Half;
 import net.minecraft.world.level.block.state.properties.SlabType;
@@ -325,6 +326,10 @@ public final class ModpackBlockMatcher {
                 state = state.setValue(TrapDoorBlock.FACING, tv.facing());
             } else if (state.hasProperty(DoorBlock.FACING)) {
                 state = state.setValue(DoorBlock.FACING, tv.facing());
+            } else if (state.hasProperty(BlockStateProperties.HORIZONTAL_FACING)) {
+                state = state.setValue(BlockStateProperties.HORIZONTAL_FACING, tv.facing());
+            } else if (state.hasProperty(BlockStateProperties.FACING)) {
+                state = state.setValue(BlockStateProperties.FACING, tv.facing());
             }
         }
         if (state.hasProperty(StairBlock.HALF)) {
@@ -392,6 +397,40 @@ public final class ModpackBlockMatcher {
             case LEAVES -> Blocks.OAK_LEAVES;
             case CHAIN -> Blocks.CHAIN;
             case CARPET -> Blocks.WHITE_CARPET;
+            case DECOR -> Blocks.BARREL;
+        };
+    }
+
+    public static Block resolveDecorBlock(String partTag) {
+        String kind = partTag != null && partTag.startsWith("decor:")
+                ? partTag.substring("decor:".length()).trim().toLowerCase(Locale.ROOT)
+                : (partTag == null ? "" : partTag.trim().toLowerCase(Locale.ROOT));
+        return switch (kind) {
+            case "campfire", "fire" -> Blocks.CAMPFIRE;
+            case "soul_campfire" -> Blocks.SOUL_CAMPFIRE;
+            case "stonecutter" -> Blocks.STONECUTTER;
+            case "composter" -> Blocks.COMPOSTER;
+            case "barrel" -> Blocks.BARREL;
+            case "chest" -> Blocks.CHEST;
+            case "crafting_table", "workbench" -> Blocks.CRAFTING_TABLE;
+            case "furnace" -> Blocks.FURNACE;
+            case "smoker" -> Blocks.SMOKER;
+            case "blast_furnace" -> Blocks.BLAST_FURNACE;
+            case "bookshelf" -> Blocks.BOOKSHELF;
+            case "anvil" -> Blocks.ANVIL;
+            case "grindstone" -> Blocks.GRINDSTONE;
+            case "smithing_table" -> Blocks.SMITHING_TABLE;
+            case "loom" -> Blocks.LOOM;
+            case "cartography_table" -> Blocks.CARTOGRAPHY_TABLE;
+            case "lectern" -> Blocks.LECTERN;
+            case "cauldron" -> Blocks.CAULDRON;
+            case "brewing_stand" -> Blocks.BREWING_STAND;
+            case "hay_bale", "hay_block", "hay" -> Blocks.HAY_BLOCK;
+            case "jukebox" -> Blocks.JUKEBOX;
+            case "enchanting_table" -> Blocks.ENCHANTING_TABLE;
+            case "bell" -> Blocks.BELL;
+            case "scaffolding" -> Blocks.SCAFFOLDING;
+            default -> Blocks.BARREL;
         };
     }
 

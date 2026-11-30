@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -54,6 +55,9 @@ public class OpenAiArchitectClient {
     private final List<ChatMessage> history = new ArrayList<>();
     private final SelectionBox innerBox;
     private final String worldContextJson;
+    private String conversationId;
+    @Nullable
+    private String latestShapeJson = null;
 
     private static final ExecutorService IO_EXECUTOR = Executors.newCachedThreadPool(r -> {
         Thread t = new Thread(r, "SmartBuilder-AI-Worker");
@@ -64,7 +68,16 @@ public class OpenAiArchitectClient {
     public OpenAiArchitectClient(SelectionBox innerBox, String worldContextJson) {
         this.innerBox = innerBox;
         this.worldContextJson = worldContextJson;
+        this.conversationId = newConversationId();
         this.history.add(new ChatMessage("system", buildShapeSystemPrompt()));
+    }
+
+    private static String newConversationId() {
+        return "sb-" + UUID.randomUUID().toString().substring(0, 8);
+    }
+
+    public String getConversationId() {
+        return conversationId;
     }
 
     private String buildShapeSystemPrompt() {
@@ -99,6 +112,7 @@ public class OpenAiArchitectClient {
                   14. leaves(x, y, z, tag)                           -> Decorative foliage / ivy / bush
                   15. chain(x, y, z)                                 -> Vertical hanging chain
                   16. carpet(x, y, z, tag)                           -> Floor rug / thin trim
+                  17. decor(x, y, z, kind, facing)                   -> Functional & decorative furniture! Allowed kind values: "campfire", "soul_campfire", "stonecutter", "composter", "barrel", "chest", "crafting_table", "furnace", "smoker", "blast_furnace", "bookshelf", "anvil", "grindstone", "smithing_table", "loom", "cartography_table", "lectern", "cauldron", "brewing_stand", "hay_bale", "jukebox", "enchanting_table", "bell", "scaffolding"
                 - Helpers: clear(x1,y1,z1,x2,y2,z2), pillarDown(x,startY,z,tag) (extends down to real groundY!)
                 - JS-like syntax: let/var, for/while, if/else, ? :, sin, cos, abs, floor, ceil, round, sqrt, pow, min, max, clamp, noise(x, z).
                 
@@ -146,33 +160,52 @@ public class OpenAiArchitectClient {
                 """;
     }
 
+    private String buildFollowUpSystemPrompt() {
+        return """
+                You are continuing building session %s (INNER BOX: SX=%d, SY=%d, SZ=%d).
+                Modify the current VoxelScript according to the player's latest instruction (and optional screenshot).
+                Keep using the same VoxelScript API from turn 1 and respond ONLY with a valid JSON object: {"title":"...","summary":"...","script":"..."}.
+                """.formatted(conversationId, innerBox.sizeX(), innerBox.sizeY(), innerBox.sizeZ());
+    }
+
     public CompletableFuture<ShapePlan> requestShapeScript(
             String userPrompt,
             @Nullable String screenshotBase64,
             @Nullable Level level,
             @Nullable Consumer<String> progressCallback
     ) {
-        List<ChatMessage> snapshot;
+        List<ChatMessage> messagesToSend = new ArrayList<>();
+        boolean isFollowUp;
         synchronized (this.history) {
-            snapshot = new ArrayList<>(this.history);
+            isFollowUp = (this.latestShapeJson != null && this.history.size() > 1);
+            if (isFollowUp) {
+                // Subsequent detail edits: do NOT resend the huge initial catalog & terrain dump!
+                messagesToSend.add(new ChatMessage("system", buildFollowUpSystemPrompt()));
+                messagesToSend.add(new ChatMessage("assistant", this.latestShapeJson));
+            } else {
+                // First turn for this building: send full geometry/decor catalog & terrain context
+                messagesToSend.addAll(this.history);
+            }
         }
 
         String textContent = screenshotBase64 != null && !screenshotBase64.isEmpty()
                 ? userPrompt + "\n[Attached is a 3D Ponder viewport screenshot showing the cyan outer terrain box, green inner build box, and RGB compass axes. Match the slope, water, and surroundings!]"
                 : userPrompt;
 
-        SmartBuilderDebugLog.logSection("STAGE 1 SHAPE REQUEST",
-                "Endpoint: " + SmartBuilderConfig.CLIENT.apiEndpoint.get().trim()
+        SmartBuilderDebugLog.logSection("STAGE 1 SHAPE REQUEST (" + (isFollowUp ? "FOLLOW-UP EDIT" : "INITIAL") + ")",
+                "ConversationId: " + conversationId
+                        + "\nEndpoint: " + SmartBuilderConfig.CLIENT.apiEndpoint.get().trim()
                         + "\nModel: " + SmartBuilderConfig.CLIENT.modelName.get().trim()
                         + "\nInnerBox: " + innerBox.sizeX() + "x" + innerBox.sizeY() + "x" + innerBox.sizeZ()
                         + "\nScreenshot attached: " + (screenshotBase64 != null ? (screenshotBase64.length() + " base64 chars") : "NO")
-                        + "\nHistory turns: " + snapshot.size()
+                        + "\nMode: " + (isFollowUp ? "Lightweight follow-up (catalog & terrain omitted)" : "Initial full context")
                         + "\nPrompt: " + userPrompt);
 
-        report(progressCallback, "[1/4] 正在发送造型请求给 AI（模型: " + SmartBuilderConfig.CLIENT.modelName.get().trim() + "）...");
+        report(progressCallback, "[1/4] 正在发送" + (isFollowUp ? "修改" : "初始造型") + "请求 [" + conversationId + "]（模型: "
+                + SmartBuilderConfig.CLIENT.modelName.get().trim() + "）...");
         long startMs = System.currentTimeMillis();
 
-        return sendChatCompletion(snapshot, textContent, screenshotBase64, progressCallback)
+        return sendChatCompletion(messagesToSend, textContent, screenshotBase64, progressCallback)
                 .thenApply(assistantContent -> {
                     long elapsedMs = System.currentTimeMillis() - startMs;
                     SmartBuilderDebugLog.logSection("STAGE 1 RAW AI RESPONSE (" + elapsedMs + " ms)", assistantContent);
@@ -214,6 +247,7 @@ public class OpenAiArchitectClient {
                         synchronized (this.history) {
                             this.history.add(new ChatMessage("user", userPrompt));
                             this.history.add(new ChatMessage("assistant", jsonText));
+                            this.latestShapeJson = jsonText;
                         }
                         return new ShapePlan(title, summary, script, result, optPalette);
                     } catch (Throwable t) {
@@ -235,6 +269,7 @@ public class OpenAiArchitectClient {
         userText.append("Paint the current 3D architectural whitebox.\n");
         userText.append("Part tags and their Minecraft geometry shapes:\n");
         for (Map.Entry<String, Set<BlockShape>> e : tagShapes.entrySet()) {
+            if (e.getKey().startsWith("decor:")) continue; // furniture keeps its native appearance
             userText.append("  - ").append(e.getKey()).append(": ").append(e.getValue()).append("\n");
         }
         if (styleHint != null && !styleHint.isBlank()) {
@@ -293,6 +328,13 @@ public class OpenAiArchitectClient {
             int safe = Math.max(1, targetSize); // always preserve system prompt at index 0
             while (this.history.size() > safe) {
                 this.history.remove(this.history.size() - 1);
+            }
+            this.latestShapeJson = null;
+            for (int i = this.history.size() - 1; i >= 1; i--) {
+                if ("assistant".equals(this.history.get(i).role())) {
+                    this.latestShapeJson = this.history.get(i).content();
+                    break;
+                }
             }
         }
     }
@@ -365,6 +407,7 @@ public class OpenAiArchitectClient {
                 conn.setDoOutput(true);
                 conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
                 conn.setRequestProperty("Accept", "text/event-stream, application/json");
+                conn.setRequestProperty("X-Conversation-Id", conversationId);
                 if (!apiKey.isEmpty()) {
                     conn.setRequestProperty("Authorization", "Bearer " + apiKey);
                 }
@@ -486,6 +529,8 @@ public class OpenAiArchitectClient {
     public void resetHistory() {
         synchronized (this.history) {
             this.history.clear();
+            this.latestShapeJson = null;
+            this.conversationId = newConversationId();
             this.history.add(new ChatMessage("system", buildShapeSystemPrompt()));
         }
     }

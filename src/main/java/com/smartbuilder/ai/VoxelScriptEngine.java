@@ -40,7 +40,8 @@ public final class VoxelScriptEngine {
         FLOWER_POT,
         LEAVES,
         CHAIN,
-        CARPET
+        CARPET,
+        DECOR
     }
 
     public record TaggedVoxel(
@@ -298,6 +299,13 @@ public final class VoxelScriptEngine {
                     int x = toInt(args, 0), y = toInt(args, 1), z = toInt(args, 2);
                     String tag = toStr(args, 3, "carpet");
                     putVoxel(x, y, z, BlockShape.CARPET, tag, null, null, false, false);
+                    return 0.0;
+                }
+                case "decor", "furniture" -> {
+                    int x = toInt(args, 0), y = toInt(args, 1), z = toInt(args, 2);
+                    String kind = toStr(args, 3, "barrel").trim().toLowerCase(Locale.ROOT);
+                    Direction dir = args.size() > 4 ? parseDirection(toStr(args, 4, "north")) : Direction.NORTH;
+                    putVoxel(x, y, z, BlockShape.DECOR, "decor:" + kind, dir != null ? dir : Direction.NORTH, null, false, false);
                     return 0.0;
                 }
                 case "box", "fill" -> {

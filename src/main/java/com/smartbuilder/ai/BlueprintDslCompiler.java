@@ -104,6 +104,13 @@ public final class BlueprintDslCompiler {
                 out.put(pos, Blocks.AIR.defaultBlockState());
                 continue;
             }
+            if (tv.shape() == BlockShape.DECOR) {
+                Block decorBlock = ModpackBlockMatcher.resolveDecorBlock(tv.partTag());
+                BlockState state = ModpackBlockMatcher.resolveVoxelState(
+                        List.of(decorBlock), false, pos.getX(), pos.getY(), pos.getZ(), tv);
+                out.put(pos, state);
+                continue;
+            }
             Block whiteBlock = switch (tv.shape()) {
                 case AIR -> Blocks.AIR;
                 case BLOCK -> (tv.partTag().contains("foundation") || tv.partTag().contains("chimney"))
@@ -123,6 +130,7 @@ public final class BlueprintDslCompiler {
                 case LEAVES -> Blocks.AZALEA_LEAVES;
                 case CHAIN -> Blocks.CHAIN;
                 case CARPET -> Blocks.WHITE_CARPET;
+                case DECOR -> ModpackBlockMatcher.resolveDecorBlock(tv.partTag());
             };
             BlockState state = ModpackBlockMatcher.resolveVoxelState(
                     List.of(whiteBlock), false, pos.getX(), pos.getY(), pos.getZ(), tv);
@@ -149,6 +157,13 @@ public final class BlueprintDslCompiler {
             VoxelScriptEngine.TaggedVoxel tv = e.getValue();
             if (tv.shape() == BlockShape.AIR) {
                 out.put(pos, Blocks.AIR.defaultBlockState());
+                continue;
+            }
+            if (tv.shape() == BlockShape.DECOR) {
+                Block decorBlock = ModpackBlockMatcher.resolveDecorBlock(tv.partTag());
+                BlockState state = ModpackBlockMatcher.resolveVoxelState(
+                        List.of(decorBlock), false, pos.getX(), pos.getY(), pos.getZ(), tv);
+                out.put(pos, state);
                 continue;
             }
 
