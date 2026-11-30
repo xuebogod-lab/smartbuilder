@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 
 /**
  * Two-Stage AI Architect Client:
@@ -140,7 +141,8 @@ public class OpenAiArchitectClient {
     public CompletableFuture<ShapePlan> requestShapeScript(
             String userPrompt,
             @Nullable String screenshotBase64,
-            @Nullable Level level
+            @Nullable Level level,
+            @Nullable Consumer<String> progressCallback
     ) {
         List<ChatMessage> snapshot;
         synchronized (this.history) {
@@ -151,36 +153,73 @@ public class OpenAiArchitectClient {
                 ? userPrompt + "\n[Attached is a 3D Ponder viewport screenshot showing the cyan outer terrain box, green inner build box, and RGB compass axes. Match the slope, water, and surroundings!]"
                 : userPrompt;
 
+        SmartBuilderDebugLog.logSection("STAGE 1 SHAPE REQUEST",
+                "Endpoint: " + SmartBuilderConfig.CLIENT.apiEndpoint.get().trim()
+                        + "\nModel: " + SmartBuilderConfig.CLIENT.modelName.get().trim()
+                        + "\nInnerBox: " + innerBox.sizeX() + "x" + innerBox.sizeY() + "x" + innerBox.sizeZ()
+                        + "\nScreenshot attached: " + (screenshotBase64 != null ? (screenshotBase64.length() + " base64 chars") : "NO")
+                        + "\nHistory turns: " + snapshot.size()
+                        + "\nPrompt: " + userPrompt);
+
+        report(progressCallback, "[1/4] 正在发送造型请求给 AI（模型: " + SmartBuilderConfig.CLIENT.modelName.get().trim() + "）...");
+        long startMs = System.currentTimeMillis();
+
         return sendChatCompletion(snapshot, textContent, screenshotBase64)
                 .thenApply(assistantContent -> {
-                    String jsonText = BlueprintDslCompiler.extractJsonObject(assistantContent);
-                    JsonObject root = JsonParser.parseString(jsonText).getAsJsonObject();
+                    long elapsedMs = System.currentTimeMillis() - startMs;
+                    SmartBuilderDebugLog.logSection("STAGE 1 RAW AI RESPONSE (" + elapsedMs + " ms)", assistantContent);
+                    report(progressCallback, String.format("[2/4] 已收到 AI 回复（耗时 %.1fs，%d 字符），正在提取 JSON...",
+                            elapsedMs / 1000.0, assistantContent.length()));
 
-                    String title = root.has("title") ? root.get("title").getAsString() : "AI Architecture";
-                    String summary = root.has("summary") ? root.get("summary").getAsString() : "Generated procedural 3D whitebox.";
-                    if (!root.has("script")) {
-                        throw new RuntimeException("AI response missing 'script' field");
-                    }
-                    String script = root.get("script").getAsString();
-                    VoxelScriptEngine.ScriptResult result = VoxelScriptEngine.execute(script, innerBox, level);
+                    try {
+                        String jsonText = BlueprintDslCompiler.extractJsonObject(assistantContent);
+                        JsonObject root = JsonParser.parseString(jsonText).getAsJsonObject();
 
-                    Map<String, BlueprintDslCompiler.PaletteEntry> optPalette = null;
-                    if (root.has("palette") && root.get("palette").isJsonObject()) {
-                        optPalette = BlueprintDslCompiler.parsePaintPalette(root.getAsJsonObject("palette"));
-                    }
+                        String title = root.has("title") ? root.get("title").getAsString() : "AI Architecture";
+                        String summary = root.has("summary") ? root.get("summary").getAsString() : "Generated procedural 3D whitebox.";
+                        if (!root.has("script")) {
+                            throw new RuntimeException("AI response missing 'script' field. Keys: " + root.keySet());
+                        }
+                        String script = root.get("script").getAsString();
+                        SmartBuilderDebugLog.logSection("STAGE 1 EXTRACTED VOXELSCRIPT", script);
 
-                    synchronized (this.history) {
-                        this.history.add(new ChatMessage("user", userPrompt));
-                        this.history.add(new ChatMessage("assistant", jsonText));
+                        report(progressCallback, "[3/4] 正在沙箱中执行建房微脚本（" + script.length() + " 字符）...");
+                        VoxelScriptEngine.ScriptResult result = VoxelScriptEngine.execute(script, innerBox, level);
+
+                        SmartBuilderDebugLog.logSection("STAGE 1 EXECUTION DIAGNOSTICS",
+                                "Placed voxels: " + result.voxels().size()
+                                        + "\nOut-of-bounds dropped: " + result.outOfBoundsCount()
+                                        + "\nUsed part tags: " + result.usedTags()
+                                        + "\nTag shapes: " + result.tagShapes()
+                                        + "\nUnknown functions: " + result.unknownFunctions()
+                                        + "\nParse warnings: " + result.parseWarnings());
+
+                        report(progressCallback, "[4/4] 解析完成：生成 " + result.voxels().size()
+                                + " 个体素（越界丢弃 " + result.outOfBoundsCount() + " 个"
+                                + (result.unknownFunctions().isEmpty() ? "" : "，未知函数 " + result.unknownFunctions()) + "）");
+
+                        Map<String, BlueprintDslCompiler.PaletteEntry> optPalette = null;
+                        if (root.has("palette") && root.get("palette").isJsonObject()) {
+                            optPalette = BlueprintDslCompiler.parsePaintPalette(root.getAsJsonObject("palette"));
+                        }
+
+                        synchronized (this.history) {
+                            this.history.add(new ChatMessage("user", userPrompt));
+                            this.history.add(new ChatMessage("assistant", jsonText));
+                        }
+                        return new ShapePlan(title, summary, script, result, optPalette);
+                    } catch (Throwable t) {
+                        SmartBuilderDebugLog.logError("Stage 1 parse/execute failed", t);
+                        throw (t instanceof RuntimeException re) ? re : new RuntimeException(t);
                     }
-                    return new ShapePlan(title, summary, script, result, optPalette);
                 });
     }
 
     public CompletableFuture<PaintPlan> requestColorPainting(
             String styleHint,
             Map<String, Set<BlockShape>> tagShapes,
-            @Nullable String screenshotBase64
+            @Nullable String screenshotBase64,
+            @Nullable Consumer<String> progressCallback
     ) {
         List<ChatMessage> paintMsgs = List.of(new ChatMessage("system", buildPaintSystemPrompt()));
 
@@ -199,17 +238,55 @@ public class OpenAiArchitectClient {
             userText.append("[Attached is a screenshot of the current 3D whitebox in its real terrain context.]");
         }
 
+        SmartBuilderDebugLog.logSection("STAGE 2 PAINT REQUEST",
+                "Model: " + SmartBuilderConfig.CLIENT.modelName.get().trim()
+                        + "\nTagShapes: " + tagShapes
+                        + "\nStyleHint: " + styleHint);
+
+        report(progressCallback, "[1/3] 正在发送涂装请求给 AI（共 " + tagShapes.size() + " 个建筑部位）...");
+        long startMs = System.currentTimeMillis();
+
         return sendChatCompletion(paintMsgs, userText.toString(), screenshotBase64)
                 .thenApply(assistantContent -> {
-                    String jsonText = BlueprintDslCompiler.extractJsonObject(assistantContent);
-                    JsonObject root = JsonParser.parseString(jsonText).getAsJsonObject();
-                    String summary = root.has("summary") ? root.get("summary").getAsString() : "Applied AI color & texture palette.";
-                    JsonObject palObj = root.has("palette") && root.get("palette").isJsonObject()
-                            ? root.getAsJsonObject("palette")
-                            : root;
-                    Map<String, BlueprintDslCompiler.PaletteEntry> palette = BlueprintDslCompiler.parsePaintPalette(palObj);
-                    return new PaintPlan(summary, palette);
+                    long elapsedMs = System.currentTimeMillis() - startMs;
+                    SmartBuilderDebugLog.logSection("STAGE 2 RAW AI RESPONSE (" + elapsedMs + " ms)", assistantContent);
+                    report(progressCallback, String.format("[2/3] 已收到涂装方案（耗时 %.1fs），正在匹配整合包方块...", elapsedMs / 1000.0));
+
+                    try {
+                        String jsonText = BlueprintDslCompiler.extractJsonObject(assistantContent);
+                        JsonObject root = JsonParser.parseString(jsonText).getAsJsonObject();
+                        String summary = root.has("summary") ? root.get("summary").getAsString() : "Applied AI color & texture palette.";
+                        JsonObject palObj = root.has("palette") && root.get("palette").isJsonObject()
+                                ? root.getAsJsonObject("palette")
+                                : root;
+                        Map<String, BlueprintDslCompiler.PaletteEntry> palette = BlueprintDslCompiler.parsePaintPalette(palObj);
+                        SmartBuilderDebugLog.logSection("STAGE 2 PARSED PALETTE", palette.toString());
+                        report(progressCallback, "[3/3] 涂装解析完成：已匹配 " + palette.size() + " 个部位色卡！");
+                        return new PaintPlan(summary, palette);
+                    } catch (Throwable t) {
+                        SmartBuilderDebugLog.logError("Stage 2 paint parse failed", t);
+                        throw (t instanceof RuntimeException re) ? re : new RuntimeException(t);
+                    }
                 });
+    }
+
+    private static void report(@Nullable Consumer<String> cb, String msg) {
+        if (cb != null) cb.accept(msg);
+    }
+
+    public int getHistorySize() {
+        synchronized (this.history) {
+            return this.history.size();
+        }
+    }
+
+    public void rollbackHistoryTo(int targetSize) {
+        synchronized (this.history) {
+            int safe = Math.max(1, targetSize); // always preserve system prompt at index 0
+            while (this.history.size() > safe) {
+                this.history.remove(this.history.size() - 1);
+            }
+        }
     }
 
     private CompletableFuture<String> sendChatCompletion(
@@ -276,11 +353,13 @@ public class OpenAiArchitectClient {
         return HTTP_CLIENT.sendAsync(reqBuilder.build(), HttpResponse.BodyHandlers.ofString())
                 .thenApply(response -> {
                     if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                        SmartBuilderDebugLog.logSection("HTTP ERROR " + response.statusCode(), response.body());
                         throw new RuntimeException("HTTP " + response.statusCode() + ": " + truncate(response.body(), 240));
                     }
                     JsonObject body = JsonParser.parseString(response.body()).getAsJsonObject();
                     JsonArray choices = body.getAsJsonArray("choices");
                     if (choices == null || choices.isEmpty()) {
+                        SmartBuilderDebugLog.logSection("EMPTY AI CHOICES", response.body());
                         throw new RuntimeException("AI returned empty choices");
                     }
                     return choices.get(0).getAsJsonObject()

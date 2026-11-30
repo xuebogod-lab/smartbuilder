@@ -42,6 +42,8 @@
   "screen.smartbuilder.ponder.welcome_hint": "第1步点「造型/修改」生成自由微脚本白模，满意后第2步点「AI 涂装」自动匹配当前整合包方块！",
   "screen.smartbuilder.ponder.cleared": "已清空当前 3D 演示模型与聊天记录。",
   "screen.smartbuilder.ponder.clear_all": "清空",
+  "screen.smartbuilder.ponder.undo": "撤销",
+  "screen.smartbuilder.ponder.undone": "已返回上一步模型与对话状态。",
   "screen.smartbuilder.ponder.prompt_hint": "描述造型、修改意见或涂装风格...",
   "screen.smartbuilder.ponder.send": "发送给 AI",
   "screen.smartbuilder.ponder.send_shape": "造型/修改",

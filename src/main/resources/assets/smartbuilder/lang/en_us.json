@@ -42,6 +42,8 @@
   "screen.smartbuilder.ponder.welcome_hint": "Step 1: Click Shape to sculpt a procedural whitebox. Step 2: Click AI Paint to auto-match real modpack blocks!",
   "screen.smartbuilder.ponder.cleared": "Cleared 3D preview and conversation history.",
   "screen.smartbuilder.ponder.clear_all": "Clear",
+  "screen.smartbuilder.ponder.undo": "Undo",
+  "screen.smartbuilder.ponder.undone": "Reverted to the previous model & conversation step.",
   "screen.smartbuilder.ponder.prompt_hint": "Describe shape, edits, or paint theme...",
   "screen.smartbuilder.ponder.send": "Send to AI",
   "screen.smartbuilder.ponder.send_shape": "Shape / Edit",

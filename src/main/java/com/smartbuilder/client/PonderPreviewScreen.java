@@ -9,6 +9,7 @@ import com.mojang.math.Axis;
 import com.smartbuilder.ai.BlueprintDslCompiler;
 import com.smartbuilder.ai.ModpackBlockMatcher;
 import com.smartbuilder.ai.OpenAiArchitectClient;
+import com.smartbuilder.ai.SmartBuilderDebugLog;
 import com.smartbuilder.config.SmartBuilderConfig;
 import com.smartbuilder.data.BlueprintData;
 import com.smartbuilder.data.SelectionBox;
@@ -81,6 +82,7 @@ public class PonderPreviewScreen extends Screen {
     private Button paintButton;
     private Button captureButton;
     private Button demoButton;
+    private Button undoButton;
     private Button clearSessionButton;
     private Button settingsToggleButton;
     private Button createBlueprintButton;
@@ -193,6 +195,7 @@ public class PonderPreviewScreen extends Screen {
     private void updateActionButtonsActive() {
         if (sendShapeButton != null) sendShapeButton.active = !isThinking;
         if (paintButton != null) paintButton.active = !isThinking && session.currentShape != null;
+        if (undoButton != null) undoButton.active = !isThinking && session.canUndo();
         if (createBlueprintButton != null) createBlueprintButton.active = !isThinking && currentDiffCount > 0;
         if (stageViewToggleButton != null) {
             stageViewToggleButton.setMessage(stageViewBtnLabel());
@@ -305,13 +308,13 @@ public class PonderPreviewScreen extends Screen {
                     session.panY = 0.0f;
                 }).bounds(rx, barY1, 46, 18).build());
 
-        // Right Panel top buttons: [清空] and [API 配置]
+        // Right Panel top buttons: [撤销] [清空] [API 配置]
         settingsToggleButton = addRenderableWidget(Button.builder(
                 Component.translatable("screen.smartbuilder.ponder.api_settings"),
                 b -> {
                     showingSettings = !showingSettings;
                     updatePanelVisibility();
-                }).bounds(panelX + panelW - 56, panelY + 4, 52, 18).build());
+                }).bounds(panelX + panelW - 50, panelY + 4, 46, 18).build());
 
         clearSessionButton = addRenderableWidget(Button.builder(
                 Component.translatable("screen.smartbuilder.ponder.clear_all"),
@@ -320,7 +323,15 @@ public class PonderPreviewScreen extends Screen {
                     attachedScreenshotBase64 = null;
                     if (captureButton != null) captureButton.setMessage(captureBtnLabel());
                     rebuildPreviewBlocksFromSession();
-                }).bounds(panelX + panelW - 96, panelY + 4, 38, 18).build());
+                }).bounds(panelX + panelW - 84, panelY + 4, 32, 18).build());
+
+        undoButton = addRenderableWidget(Button.builder(
+                Component.translatable("screen.smartbuilder.ponder.undo"),
+                b -> {
+                    if (session.undo()) {
+                        rebuildPreviewBlocksFromSession();
+                    }
+                }).bounds(panelX + panelW - 118, panelY + 4, 32, 18).build());
 
         // Right Panel bottom controls
         int bottomY = panelY + panelH - 22;
@@ -414,6 +425,7 @@ public class PonderPreviewScreen extends Screen {
         demoButton.visible = !showingSettings;
         createBlueprintButton.visible = !showingSettings;
         clearSessionButton.visible = !showingSettings;
+        undoButton.visible = !showingSettings;
 
         endpointInput.visible = showingSettings;
         apiKeyInput.visible = showingSettings;
@@ -507,6 +519,7 @@ public class PonderPreviewScreen extends Screen {
     }
 
     private void loadDemoBuilding() {
+        session.pushUndoSnapshot();
         BlueprintDslCompiler.DemoBundle demo = BlueprintDslCompiler.buildDemoStructure(
                 Minecraft.getInstance().level,
                 innerBox,
@@ -523,6 +536,11 @@ public class PonderPreviewScreen extends Screen {
                 .withStyle(ChatFormatting.AQUA));
     }
 
+    private void appendStepLog(String msg) {
+        Minecraft.getInstance().execute(() ->
+                session.chatLog.add(Component.literal(msg).withStyle(ChatFormatting.YELLOW)));
+    }
+
     private void sendShapePromptToAi() {
         if (isThinking) return;
         String prompt = promptInput.getValue().trim();
@@ -533,23 +551,26 @@ public class PonderPreviewScreen extends Screen {
 
         String prefix = screenshotToSend != null ? "[造型+图] > " : "[造型] > ";
         session.chatLog.add(Component.literal(prefix + prompt).withStyle(ChatFormatting.WHITE));
-        session.chatLog.add(Component.translatable("screen.smartbuilder.ponder.thinking_shape").withStyle(ChatFormatting.YELLOW));
         isThinking = true;
         updateActionButtonsActive();
 
         Level level = Minecraft.getInstance().level;
-        session.aiClient.requestShapeScript(prompt, screenshotToSend, level).whenComplete((plan, error) -> {
-            Minecraft.getInstance().execute(() -> {
-                isThinking = false;
-                if (error != null) {
-                    Throwable cause = error.getCause() != null ? error.getCause() : error;
-                    session.chatLog.add(Component.literal("Error: " + cause.getMessage()).withStyle(ChatFormatting.RED));
-                } else {
-                    applyShapePlan(plan);
-                }
-                updateActionButtonsActive();
-            });
-        });
+        session.aiClient.requestShapeScript(prompt, screenshotToSend, level, this::appendStepLog)
+                .whenComplete((plan, error) -> {
+                    Minecraft.getInstance().execute(() -> {
+                        isThinking = false;
+                        if (error != null) {
+                            Throwable cause = error.getCause() != null ? error.getCause() : error;
+                            SmartBuilderDebugLog.logError("UI received Stage 1 error", cause);
+                            session.chatLog.add(Component.literal("错误: " + cause.getMessage()).withStyle(ChatFormatting.RED));
+                            session.chatLog.add(Component.literal("详情已记录至: " + SmartBuilderDebugLog.getLogFilePath().getFileName())
+                                    .withStyle(ChatFormatting.DARK_RED));
+                        } else {
+                            applyShapePlan(plan);
+                        }
+                        updateActionButtonsActive();
+                    });
+                });
     }
 
     private void sendPaintPromptToAi() {
@@ -561,18 +582,19 @@ public class PonderPreviewScreen extends Screen {
         String label = styleHint.isEmpty() ? "自动配色涂装" : styleHint;
         String prefix = screenshotToSend != null ? "[涂装+图] > " : "[涂装] > ";
         session.chatLog.add(Component.literal(prefix + label).withStyle(ChatFormatting.WHITE));
-        session.chatLog.add(Component.translatable("screen.smartbuilder.ponder.thinking_paint").withStyle(ChatFormatting.YELLOW));
         isThinking = true;
         updateActionButtonsActive();
 
-        session.aiClient.requestColorPainting(styleHint, session.currentShape.tagShapes(), screenshotToSend)
+        session.aiClient.requestColorPainting(styleHint, session.currentShape.tagShapes(), screenshotToSend, this::appendStepLog)
                 .whenComplete((paintPlan, error) -> {
                     Minecraft.getInstance().execute(() -> {
                         isThinking = false;
                         if (error != null) {
                             Throwable cause = error.getCause() != null ? error.getCause() : error;
-                            session.chatLog.add(Component.literal("Paint Error: " + cause.getMessage()).withStyle(ChatFormatting.RED));
+                            SmartBuilderDebugLog.logError("UI received Stage 2 error", cause);
+                            session.chatLog.add(Component.literal("涂装错误: " + cause.getMessage()).withStyle(ChatFormatting.RED));
                         } else {
+                            session.pushUndoSnapshot();
                             session.currentPalette = paintPlan.palette();
                             session.whiteboxMode = false;
                             rebuildPreviewBlocksFromSession();
@@ -593,6 +615,16 @@ public class PonderPreviewScreen extends Screen {
     }
 
     private void applyShapePlan(OpenAiArchitectClient.ShapePlan plan) {
+        if (plan.scriptResult().voxels().isEmpty()) {
+            session.chatLog.add(Component.literal("警告：AI 脚本执行后生成了 0 个有效方块！（越界丢弃 "
+                    + plan.scriptResult().outOfBoundsCount() + " 个，未知函数 "
+                    + plan.scriptResult().unknownFunctions() + "）").withStyle(ChatFormatting.RED));
+            session.chatLog.add(Component.literal("原始脚本已写入日志：" + SmartBuilderDebugLog.getLogFilePath())
+                    .withStyle(ChatFormatting.GOLD));
+            return;
+        }
+
+        session.pushUndoSnapshot();
         session.currentTitle = plan.title();
         session.currentShape = plan.scriptResult();
         if (plan.optionalPalette() != null && !plan.optionalPalette().isEmpty()) {

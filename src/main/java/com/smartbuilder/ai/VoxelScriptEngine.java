@@ -55,7 +55,10 @@ public final class VoxelScriptEngine {
     public record ScriptResult(
             Map<BlockPos, TaggedVoxel> voxels,
             Set<String> usedTags,
-            Map<String, Set<BlockShape>> tagShapes
+            Map<String, Set<BlockShape>> tagShapes,
+            int outOfBoundsCount,
+            Set<String> unknownFunctions,
+            List<String> parseWarnings
     ) {}
 
     private static final int MAX_STEPS = 450_000;
@@ -71,12 +74,20 @@ public final class VoxelScriptEngine {
         env.setVar("SX", (double) innerBox.sizeX());
         env.setVar("SY", (double) innerBox.sizeY());
         env.setVar("SZ", (double) innerBox.sizeZ());
+        env.setVar("PI", Math.PI);
 
         for (Stmt stmt : program) {
             stmt.exec(env);
         }
 
-        return new ScriptResult(env.voxels, env.usedTags, env.tagShapes);
+        return new ScriptResult(
+                env.voxels,
+                env.usedTags,
+                env.tagShapes,
+                env.outOfBoundsCount,
+                env.unknownFunctions,
+                parser.warnings
+        );
     }
 
     // ==================== Runtime Environment ====================
@@ -90,6 +101,8 @@ public final class VoxelScriptEngine {
         final Map<String, Set<BlockShape>> tagShapes = new HashMap<>();
         final Map<Long, Integer> groundCache = new HashMap<>();
         final Map<Long, Boolean> waterCache = new HashMap<>();
+        final Set<String> unknownFunctions = new LinkedHashSet<>();
+        int outOfBoundsCount = 0;
         int steps = 0;
 
         RuntimeEnv(SelectionBox innerBox, @Nullable Level level) {
@@ -148,6 +161,7 @@ public final class VoxelScriptEngine {
                 boolean openOrHanging
         ) {
             if (x < 0 || x >= innerBox.sizeX() || y < 0 || y >= innerBox.sizeY() || z < 0 || z >= innerBox.sizeZ()) {
+                outOfBoundsCount++;
                 return;
             }
             String cleanTag = (tag == null || tag.isBlank()) ? "wall" : tag.trim().toLowerCase(Locale.ROOT);
@@ -347,7 +361,10 @@ public final class VoxelScriptEngine {
                     h = (h ^ (h >> 13)) * 1274126177;
                     return ((h & 0x7FFFFFFF) % 1000) / 1000.0;
                 }
-                default -> { return 0.0; }
+                default -> {
+                    unknownFunctions.add(name);
+                    return 0.0;
+                }
             }
         }
     }
@@ -409,7 +426,7 @@ public final class VoxelScriptEngine {
         LET, IF, ELSE, FOR, WHILE,
         LPAREN, RPAREN, LBRACE, RBRACE, COMMA, SEMI, QUESTION, COLON,
         PLUS, MINUS, STAR, SLASH, PERCENT,
-        ASSIGN, PLUS_EQ, MINUS_EQ, PLUS_PLUS, MINUS_MINUS,
+        ASSIGN, PLUS_EQ, MINUS_EQ, STAR_EQ, SLASH_EQ, PLUS_PLUS, MINUS_MINUS,
         EQ, NEQ, LT, LTE, GT, GTE, AND, OR, NOT,
         EOF
     }
@@ -480,6 +497,8 @@ public final class VoxelScriptEngine {
                 case "||" -> TokenType.OR;
                 case "+=" -> TokenType.PLUS_EQ;
                 case "-=" -> TokenType.MINUS_EQ;
+                case "*=" -> TokenType.STAR_EQ;
+                case "/=" -> TokenType.SLASH_EQ;
                 case "++" -> TokenType.PLUS_PLUS;
                 case "--" -> TokenType.MINUS_MINUS;
                 default -> null;
@@ -533,6 +552,7 @@ public final class VoxelScriptEngine {
 
     private static class Parser {
         private final List<Token> tokens;
+        final List<String> warnings = new ArrayList<>();
         private int pos = 0;
 
         Parser(List<Token> tokens) {
@@ -627,6 +647,14 @@ public final class VoxelScriptEngine {
                 Expr val = match(TokenType.ASSIGN) ? parseExpr() : env -> 0.0;
                 return env -> env.setVar(name, val.eval(env));
             }
+            if (match(TokenType.PLUS_PLUS) && peek().type() == TokenType.IDENT) {
+                String name = advance().text();
+                return env -> env.setVar(name, toNum(env.getVar(name)) + 1.0);
+            }
+            if (match(TokenType.MINUS_MINUS) && peek().type() == TokenType.IDENT) {
+                String name = advance().text();
+                return env -> env.setVar(name, toNum(env.getVar(name)) - 1.0);
+            }
             if (peek().type() == TokenType.IDENT) {
                 TokenType next = peekNext().type();
                 if (next == TokenType.ASSIGN) {
@@ -646,6 +674,21 @@ public final class VoxelScriptEngine {
                     advance();
                     Expr val = parseExpr();
                     return env -> env.setVar(name, toNum(env.getVar(name)) - toNum(val.eval(env)));
+                }
+                if (next == TokenType.STAR_EQ) {
+                    String name = advance().text();
+                    advance();
+                    Expr val = parseExpr();
+                    return env -> env.setVar(name, toNum(env.getVar(name)) * toNum(val.eval(env)));
+                }
+                if (next == TokenType.SLASH_EQ) {
+                    String name = advance().text();
+                    advance();
+                    Expr val = parseExpr();
+                    return env -> {
+                        double d = toNum(val.eval(env));
+                        env.setVar(name, Math.abs(d) < 1e-9 ? 0.0 : toNum(env.getVar(name)) / d);
+                    };
                 }
                 if (next == TokenType.PLUS_PLUS) {
                     String name = advance().text();
@@ -809,6 +852,9 @@ public final class VoxelScriptEngine {
                 Expr inner = parseExpr();
                 expect(TokenType.RPAREN);
                 return inner;
+            }
+            if (warnings.size() < 20) {
+                warnings.add("Unexpected token skipped: " + t.type() + " ('" + t.text() + "')");
             }
             advance();
             return env -> 0.0;
