@@ -48,8 +48,8 @@ public class SmartBuilderConfig {
                     .defineInRange("temperature", 0.35, 0.0, 2.0);
 
             requestTimeoutSeconds = builder
-                    .comment("HTTP request timeout in seconds")
-                    .defineInRange("requestTimeoutSeconds", 90, 10, 300);
+                    .comment("HTTP request timeout in seconds (increase for reasoning/thinking models)")
+                    .defineInRange("requestTimeoutSeconds", 300, 15, 600);
 
             builder.pop();
         }

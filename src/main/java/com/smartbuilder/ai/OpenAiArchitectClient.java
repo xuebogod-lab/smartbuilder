@@ -9,8 +9,10 @@ import com.smartbuilder.data.SelectionBox;
 import net.minecraft.world.level.Level;
 import org.jetbrains.annotations.Nullable;
 
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URI;
@@ -314,6 +316,7 @@ public class OpenAiArchitectClient {
         JsonObject payload = new JsonObject();
         payload.addProperty("model", model);
         payload.addProperty("temperature", temperature);
+        payload.addProperty("stream", true);
 
         JsonArray messagesArr = new JsonArray();
         for (ChatMessage msg : priorMessages) {
@@ -349,17 +352,19 @@ public class OpenAiArchitectClient {
 
         byte[] bodyBytes = payload.toString().getBytes(StandardCharsets.UTF_8);
 
+        int effectiveTimeoutSec = Math.max(timeoutSec, 180);
+
         return CompletableFuture.supplyAsync(() -> {
             HttpURLConnection conn = null;
             try {
-                SmartBuilderDebugLog.logInfo("Opening HTTP/1.1 connection to " + endpoint + " (payload " + bodyBytes.length + " bytes)");
+                SmartBuilderDebugLog.logInfo("Opening HTTP/1.1 streaming connection to " + endpoint + " (payload " + bodyBytes.length + " bytes, timeout " + effectiveTimeoutSec + "s)");
                 conn = (HttpURLConnection) URI.create(endpoint).toURL().openConnection();
                 conn.setRequestMethod("POST");
                 conn.setConnectTimeout(15_000);
-                conn.setReadTimeout(timeoutSec * 1000);
+                conn.setReadTimeout(effectiveTimeoutSec * 1000);
                 conn.setDoOutput(true);
                 conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
-                conn.setRequestProperty("Accept", "application/json");
+                conn.setRequestProperty("Accept", "text/event-stream, application/json");
                 if (!apiKey.isEmpty()) {
                     conn.setRequestProperty("Authorization", "Bearer " + apiKey);
                 }
@@ -372,14 +377,80 @@ public class OpenAiArchitectClient {
                 int status = conn.getResponseCode();
                 SmartBuilderDebugLog.logInfo("Received HTTP status: " + status);
 
-                InputStream is = (status >= 200 && status < 300) ? conn.getInputStream() : conn.getErrorStream();
-                String respBody = readAllUtf8(is);
-
                 if (status < 200 || status >= 300) {
-                    SmartBuilderDebugLog.logSection("HTTP ERROR " + status, respBody);
-                    throw new RuntimeException("HTTP " + status + ": " + truncate(respBody, 240));
+                    String errBody = readAllUtf8(conn.getErrorStream());
+                    SmartBuilderDebugLog.logSection("HTTP ERROR " + status, errBody);
+                    throw new RuntimeException("HTTP " + status + ": " + truncate(errBody, 240));
                 }
 
+                report(progressCallback, "[1.5/4] 已连接服务器 (HTTP 200)，等待模型输出...");
+
+                StringBuilder contentBuilder = new StringBuilder();
+                StringBuilder reasoningBuilder = new StringBuilder();
+                StringBuilder rawFallback = new StringBuilder();
+                boolean isSse = false;
+                long lastReportMs = System.currentTimeMillis();
+
+                try (BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        String trimmed = line.trim();
+                        if (trimmed.isEmpty()) continue;
+
+                        if (trimmed.startsWith("data:")) {
+                            isSse = true;
+                            String data = trimmed.substring(5).trim();
+                            if ("[DONE]".equals(data)) break;
+                            try {
+                                JsonObject chunk = JsonParser.parseString(data).getAsJsonObject();
+                                JsonArray choices = chunk.getAsJsonArray("choices");
+                                if (choices != null && !choices.isEmpty()) {
+                                    JsonObject c0 = choices.get(0).getAsJsonObject();
+                                    JsonObject delta = c0.has("delta") && c0.get("delta").isJsonObject()
+                                            ? c0.getAsJsonObject("delta") : null;
+                                    if (delta != null) {
+                                        if (delta.has("reasoning_content") && !delta.get("reasoning_content").isJsonNull()) {
+                                            reasoningBuilder.append(delta.get("reasoning_content").getAsString());
+                                        }
+                                        if (delta.has("content") && !delta.get("content").isJsonNull()) {
+                                            contentBuilder.append(delta.get("content").getAsString());
+                                        }
+                                    }
+                                }
+                            } catch (Exception ignored) {
+                                // Ignore keep-alive or non-JSON SSE comments
+                            }
+
+                            long now = System.currentTimeMillis();
+                            if (now - lastReportMs >= 3000) {
+                                lastReportMs = now;
+                                if (contentBuilder.length() > 0) {
+                                    report(progressCallback, "正在接收建筑脚本... 已生成 " + contentBuilder.length() + " 字");
+                                } else if (reasoningBuilder.length() > 0) {
+                                    report(progressCallback, "AI 深度思考中... 已思考 " + reasoningBuilder.length() + " 字");
+                                }
+                            }
+                        } else if (!isSse) {
+                            rawFallback.append(line).append("\n");
+                        }
+                    }
+                }
+
+                if (reasoningBuilder.length() > 0) {
+                    SmartBuilderDebugLog.logSection("AI REASONING TRACE (" + reasoningBuilder.length() + " chars)",
+                            truncate(reasoningBuilder.toString(), 2000));
+                }
+
+                if (isSse) {
+                    String finalContent = contentBuilder.toString();
+                    if (finalContent.isBlank()) {
+                        throw new RuntimeException("AI stream ended with empty content (reasoning chars: " + reasoningBuilder.length() + ")");
+                    }
+                    return finalContent;
+                }
+
+                // Non-streaming JSON fallback
+                String respBody = rawFallback.toString();
                 JsonObject body = JsonParser.parseString(respBody).getAsJsonObject();
                 JsonArray choices = body.getAsJsonArray("choices");
                 if (choices == null || choices.isEmpty()) {
@@ -397,7 +468,7 @@ public class OpenAiArchitectClient {
                     conn.disconnect();
                 }
             }
-        }, IO_EXECUTOR).orTimeout(timeoutSec + 10L, TimeUnit.SECONDS);
+        }, IO_EXECUTOR).orTimeout(effectiveTimeoutSec + 30L, TimeUnit.SECONDS);
     }
 
     private static String readAllUtf8(@Nullable InputStream is) throws Exception {
