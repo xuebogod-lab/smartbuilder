@@ -70,6 +70,8 @@ public class PonderPreviewScreen extends Screen {
     private boolean showingSettings = false;
     private boolean pendingCaptureScreenshot = false;
     private String attachedScreenshotBase64 = null;
+    private int chatScrollLines = 0;
+    private int maxChatScroll = 0;
 
     // Layout bounds
     private int vpX, vpY, vpW, vpH;
@@ -331,6 +333,7 @@ public class PonderPreviewScreen extends Screen {
                 Component.translatable("screen.smartbuilder.ponder.clear_all"),
                 b -> {
                     session.clearAll();
+                    chatScrollLines = 0;
                     attachedScreenshotBase64 = null;
                     if (captureButton != null) captureButton.setMessage(captureBtnLabel());
                     rebuildPreviewBlocksFromSession();
@@ -559,6 +562,7 @@ public class PonderPreviewScreen extends Screen {
         if (prompt.isEmpty()) return;
 
         promptInput.setValue("");
+        chatScrollLines = 0;
         String screenshotToSend = consumeScreenshot();
         session.startShapeRequest(prompt, screenshotToSend);
     }
@@ -567,6 +571,7 @@ public class PonderPreviewScreen extends Screen {
         if (session.isThinking || session.currentShape == null) return;
         String styleHint = promptInput.getValue().trim();
         promptInput.setValue("");
+        chatScrollLines = 0;
         String screenshotToSend = consumeScreenshot();
         session.startPaintRequest(styleHint, screenshotToSend);
     }
@@ -652,11 +657,22 @@ public class PonderPreviewScreen extends Screen {
             session.camZoom = Math.max(0.35f, Math.min(4.0f, session.camZoom * (scrollY > 0 ? 1.12f : 0.89f)));
             return true;
         }
+        if (!showingSettings && isInsideChatBox(mouseX, mouseY)) {
+            int delta = scrollY > 0 ? 2 : -2;
+            chatScrollLines = Math.max(0, Math.min(maxChatScroll, chatScrollLines + delta));
+            return true;
+        }
         return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
     }
 
     private boolean isInsideViewport(double mx, double my) {
         return mx >= vpX && mx <= vpX + vpW && my >= vpY && my <= vpY + vpH - 46;
+    }
+
+    private boolean isInsideChatBox(double mx, double my) {
+        int chatTop = panelY + 28;
+        int chatBottom = panelY + panelH - 90;
+        return mx >= panelX + 5 && mx <= panelX + panelW - 5 && my >= chatTop && my <= chatBottom;
     }
 
     @Override
@@ -718,7 +734,7 @@ public class PonderPreviewScreen extends Screen {
     private void renderChatHistory(GuiGraphics graphics) {
         int chatTop = panelY + 28;
         int chatBottom = panelY + panelH - 90;
-        int maxWidth = panelW - 16;
+        int maxWidth = panelW - 20;
 
         graphics.fill(panelX + 5, chatTop, panelX + panelW - 5, chatBottom, 0x880B1018);
 
@@ -729,12 +745,30 @@ public class PonderPreviewScreen extends Screen {
 
         int lineHeight = 10;
         int maxVisible = Math.max(1, (chatBottom - chatTop - 8) / lineHeight);
-        int startIdx = Math.max(0, lines.size() - maxVisible);
+        maxChatScroll = Math.max(0, lines.size() - maxVisible);
+        chatScrollLines = Math.max(0, Math.min(chatScrollLines, maxChatScroll));
+
+        int endIdx = lines.size() - chatScrollLines;
+        int startIdx = Math.max(0, endIdx - maxVisible);
 
         int y = chatTop + 4;
-        for (int i = startIdx; i < lines.size(); i++) {
+        for (int i = startIdx; i < endIdx; i++) {
             graphics.drawString(this.font, lines.get(i), panelX + 9, y, 0xFFE6EDF3, false);
             y += lineHeight;
+        }
+
+        // Draw subtle scrollbar indicator when chat exceeds visible height
+        if (maxChatScroll > 0) {
+            int trackX = panelX + panelW - 9;
+            int trackTop = chatTop + 3;
+            int trackBottom = chatBottom - 3;
+            int trackH = Math.max(10, trackBottom - trackTop);
+            graphics.fill(trackX, trackTop, trackX + 3, trackBottom, 0x553A506B);
+
+            int thumbH = Math.max(14, (int) (trackH * ((float) maxVisible / lines.size())));
+            float scrollRatio = 1.0f - ((float) chatScrollLines / maxChatScroll); // 0 = top, 1 = bottom
+            int thumbY = trackTop + (int) ((trackH - thumbH) * scrollRatio);
+            graphics.fill(trackX, thumbY, trackX + 3, thumbY + thumbH, 0xCC7CE8FF);
         }
     }
 
