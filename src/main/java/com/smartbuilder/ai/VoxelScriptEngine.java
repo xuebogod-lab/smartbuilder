@@ -92,10 +92,20 @@ public final class VoxelScriptEngine {
 
     // ==================== Runtime Environment ====================
 
+    private static class BreakSignal extends RuntimeException {}
+    private static class ContinueSignal extends RuntimeException {}
+    private static class ReturnSignal extends RuntimeException {
+        final Object value;
+        ReturnSignal(Object value) { this.value = value; }
+    }
+
+    private record UserFunction(List<String> params, Stmt body) {}
+
     private static class RuntimeEnv {
         final SelectionBox innerBox;
         @Nullable final Level level;
         final Map<String, Object> vars = new HashMap<>();
+        final Map<String, UserFunction> userFunctions = new HashMap<>();
         final Map<BlockPos, TaggedVoxel> voxels = new HashMap<>();
         final Set<String> usedTags = new LinkedHashSet<>();
         final Map<String, Set<BlockShape>> tagShapes = new HashMap<>();
@@ -362,6 +372,27 @@ public final class VoxelScriptEngine {
                     return ((h & 0x7FFFFFFF) % 1000) / 1000.0;
                 }
                 default -> {
+                    UserFunction fn = userFunctions.get(name);
+                    if (fn != null) {
+                        Map<String, Object> saved = new HashMap<>();
+                        for (int idx = 0; idx < fn.params().size(); idx++) {
+                            String p = fn.params().get(idx);
+                            if (vars.containsKey(p)) saved.put(p, vars.get(p));
+                            vars.put(p, idx < args.size() ? args.get(idx) : 0.0);
+                        }
+                        Object ret = 0.0;
+                        try {
+                            fn.body().exec(this);
+                        } catch (ReturnSignal rs) {
+                            ret = rs.value;
+                        } finally {
+                            for (String p : fn.params()) {
+                                if (saved.containsKey(p)) vars.put(p, saved.get(p));
+                                else vars.remove(p);
+                            }
+                        }
+                        return ret;
+                    }
                     unknownFunctions.add(name);
                     return 0.0;
                 }
@@ -423,8 +454,8 @@ public final class VoxelScriptEngine {
 
     private enum TokenType {
         NUMBER, STRING, IDENT,
-        LET, IF, ELSE, FOR, WHILE,
-        LPAREN, RPAREN, LBRACE, RBRACE, COMMA, SEMI, QUESTION, COLON,
+        LET, IF, ELSE, FOR, WHILE, OF, FUNCTION, RETURN, BREAK, CONTINUE,
+        LPAREN, RPAREN, LBRACE, RBRACE, LBRACKET, RBRACKET, DOT, COMMA, SEMI, QUESTION, COLON,
         PLUS, MINUS, STAR, SLASH, PERCENT,
         ASSIGN, PLUS_EQ, MINUS_EQ, STAR_EQ, SLASH_EQ, PLUS_PLUS, MINUS_MINUS,
         EQ, NEQ, LT, LTE, GT, GTE, AND, OR, NOT,
@@ -481,6 +512,11 @@ public final class VoxelScriptEngine {
                     case "else" -> TokenType.ELSE;
                     case "for" -> TokenType.FOR;
                     case "while" -> TokenType.WHILE;
+                    case "of" -> TokenType.OF;
+                    case "function" -> TokenType.FUNCTION;
+                    case "return" -> TokenType.RETURN;
+                    case "break" -> TokenType.BREAK;
+                    case "continue" -> TokenType.CONTINUE;
                     default -> TokenType.IDENT;
                 };
                 out.add(new Token(kw, word));
@@ -529,6 +565,9 @@ public final class VoxelScriptEngine {
                 case ')' -> TokenType.RPAREN;
                 case '{' -> TokenType.LBRACE;
                 case '}' -> TokenType.RBRACE;
+                case '[' -> TokenType.LBRACKET;
+                case ']' -> TokenType.RBRACKET;
+                case '.' -> TokenType.DOT;
                 case ',' -> TokenType.COMMA;
                 case ';' -> TokenType.SEMI;
                 case '?' -> TokenType.QUESTION;
@@ -621,6 +660,33 @@ public final class VoxelScriptEngine {
                     else if (elseBranch != null) elseBranch.exec(env);
                 };
             }
+            if (match(TokenType.FUNCTION)) {
+                String fnName = advance().text();
+                expect(TokenType.LPAREN);
+                List<String> params = new ArrayList<>();
+                if (peek().type() != TokenType.RPAREN) {
+                    do {
+                        params.add(advance().text());
+                    } while (match(TokenType.COMMA));
+                }
+                expect(TokenType.RPAREN);
+                Stmt body = parseStmt();
+                return env -> env.userFunctions.put(fnName, new UserFunction(params, body));
+            }
+            if (match(TokenType.RETURN)) {
+                Expr val = (peek().type() == TokenType.SEMI || peek().type() == TokenType.RBRACE)
+                        ? env -> 0.0 : parseExpr();
+                match(TokenType.SEMI);
+                return env -> { throw new ReturnSignal(val.eval(env)); };
+            }
+            if (match(TokenType.BREAK)) {
+                match(TokenType.SEMI);
+                return env -> { throw new BreakSignal(); };
+            }
+            if (match(TokenType.CONTINUE)) {
+                match(TokenType.SEMI);
+                return env -> { throw new ContinueSignal(); };
+            }
             if (match(TokenType.WHILE)) {
                 expect(TokenType.LPAREN);
                 Expr cond = parseExpr();
@@ -629,12 +695,44 @@ public final class VoxelScriptEngine {
                 return env -> {
                     while (isTruthy(cond.eval(env))) {
                         env.tick();
-                        body.exec(env);
+                        try {
+                            body.exec(env);
+                        } catch (ContinueSignal ignored) {
+                        } catch (BreakSignal ignored) {
+                            break;
+                        }
                     }
                 };
             }
             if (match(TokenType.FOR)) {
                 expect(TokenType.LPAREN);
+                // Detect `for (let x of iterable)`
+                int savedPos = pos;
+                boolean hasLet = match(TokenType.LET);
+                if (peek().type() == TokenType.IDENT && peekNext().type() == TokenType.OF) {
+                    String varName = advance().text();
+                    advance(); // consume 'of'
+                    Expr iterableExpr = parseExpr();
+                    expect(TokenType.RPAREN);
+                    Stmt body = parseStmt();
+                    return env -> {
+                        Object iter = iterableExpr.eval(env);
+                        if (iter instanceof List<?> list) {
+                            for (Object item : list) {
+                                env.tick();
+                                env.setVar(varName, item);
+                                try {
+                                    body.exec(env);
+                                } catch (ContinueSignal ignored) {
+                                } catch (BreakSignal ignored) {
+                                    break;
+                                }
+                            }
+                        }
+                    };
+                }
+                pos = savedPos;
+
                 Stmt init = peek().type() == TokenType.SEMI ? null : parseSimpleStmt();
                 expect(TokenType.SEMI);
                 Expr cond = peek().type() == TokenType.SEMI ? env -> true : parseExpr();
@@ -646,7 +744,12 @@ public final class VoxelScriptEngine {
                     if (init != null) init.exec(env);
                     while (isTruthy(cond.eval(env))) {
                         env.tick();
-                        body.exec(env);
+                        try {
+                            body.exec(env);
+                        } catch (ContinueSignal ignored) {
+                        } catch (BreakSignal ignored) {
+                            break;
+                        }
                         if (step != null) step.exec(env);
                     }
                 };
@@ -830,11 +933,80 @@ public final class VoxelScriptEngine {
                 Expr e = parseUnary();
                 return env -> !isTruthy(e.eval(env));
             }
-            return parsePrimary();
+            return parsePostfix();
+        }
+
+        private Expr parsePostfix() {
+            Expr expr = parsePrimary();
+            while (true) {
+                if (match(TokenType.LBRACKET)) {
+                    Expr indexExpr = parseExpr();
+                    expect(TokenType.RBRACKET);
+                    Expr target = expr;
+                    expr = env -> {
+                        Object obj = target.eval(env);
+                        int idx = (int) Math.round(toNum(indexExpr.eval(env)));
+                        if (obj instanceof List<?> list && idx >= 0 && idx < list.size()) {
+                            return list.get(idx);
+                        }
+                        return 0.0;
+                    };
+                } else if (match(TokenType.DOT)) {
+                    String prop = advance().text();
+                    Expr target = expr;
+                    if (match(TokenType.LPAREN)) {
+                        List<Expr> args = new ArrayList<>();
+                        if (peek().type() != TokenType.RPAREN) {
+                            do { args.add(parseExpr()); } while (match(TokenType.COMMA));
+                        }
+                        expect(TokenType.RPAREN);
+                        expr = env -> {
+                            Object obj = target.eval(env);
+                            if (obj instanceof List<?> list && "includes".equals(prop) && !args.isEmpty()) {
+                                Object needle = args.get(0).eval(env);
+                                for (Object el : list) {
+                                    if (Math.abs(toNum(el) - toNum(needle)) < 1e-9 || String.valueOf(el).equals(String.valueOf(needle))) {
+                                        return true;
+                                    }
+                                }
+                                return false;
+                            }
+                            return 0.0;
+                        };
+                    } else {
+                        expr = env -> {
+                            Object obj = target.eval(env);
+                            if ("length".equals(prop)) {
+                                if (obj instanceof List<?> list) return (double) list.size();
+                                if (obj instanceof String s) return (double) s.length();
+                            }
+                            return 0.0;
+                        };
+                    }
+                } else {
+                    break;
+                }
+            }
+            return expr;
         }
 
         private Expr parsePrimary() {
             Token t = peek();
+            if (match(TokenType.LBRACKET)) {
+                List<Expr> elements = new ArrayList<>();
+                if (peek().type() != TokenType.RBRACKET) {
+                    do {
+                        if (peek().type() == TokenType.RBRACKET) break; // trailing comma
+                        elements.add(parseExpr());
+                    } while (match(TokenType.COMMA));
+                }
+                expect(TokenType.RBRACKET);
+                return env -> {
+                    List<Object> list = new ArrayList<>(elements.size());
+                    for (Expr el : elements) list.add(el.eval(env));
+                    return list;
+                };
+            }
             if (match(TokenType.NUMBER)) {
                 double val = Double.parseDouble(t.text());
                 return env -> val;
