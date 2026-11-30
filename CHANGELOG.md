@@ -2,6 +2,10 @@
 
 All notable changes to **SmartBuilder** will be documented in this file.
 
+## [1.1.0] - 2026-11-30
+### Added
+- **Litematica / Forgematica `.litematic` Export**: Added an **Export .litematic (导出投影)** button in the 3D Ponder preview screen that exports the planned building directly to `<gameDir>/schematics/<title>_<timestamp>.litematic` using standard Litematica v6 bit-packed NBT format (zero external dependencies, full block states preserved).
+
 ## [1.0.0] - 2026-11-30
 First public release for Minecraft 1.21.1 (NeoForge).
 

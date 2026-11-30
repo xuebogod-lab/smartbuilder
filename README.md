@@ -32,10 +32,9 @@
 - **Lightweight Follow-Up Edits**: Each building gets a fixed `conversationId`. Only Turn 1 sends the full catalog & terrain context; subsequent detail edits send a lightweight diff prompt for faster responses and lower token usage.
 - **Built-in Demo Mode**: Click **Demo** to test the full 3D preview → diff blueprint → Blueprint Cannon workflow immediately without an API key.
 
-### 4. Diff Blueprint & Standalone Blueprint Cannon / 差异蓝图与独立蓝图大炮
-- Exports **only blocks inside the Inner Box that differ from the real world**, sorted bottom-to-top, into a **Smart Blueprint** item with material summary tooltips.
-- Place the blueprint into the **Blueprint Cannon**, supply materials in its 3×3 buffer or any **adjacent chest/barrel** (or toggle **Free Mode** in Creative), and fire!
-- Includes **Turbo Mode (高速模式)**: toggle **1 block per tick (20 blocks/sec)** right in the cannon GUI, with parabolic particle arcs.
+### 4. Diff Blueprint, Blueprint Cannon & Litematica Export / 差异蓝图、蓝图大炮与投影导出
+- **Blueprint Cannon (蓝图大炮)**: Exports **only blocks inside the Inner Box that differ from the real world**, sorted bottom-to-top, into a **Smart Blueprint** item with material summary tooltips. Place into the Blueprint Cannon, supply materials in its 3×3 buffer or any **adjacent chest/barrel** (or toggle **Free Mode** in Creative), and fire — with **1-tick/block Turbo Mode (高速模式)**!
+- **Litematica / Forgematica `.litematic` Export (投影文件导出)**: Click **Export .litematic (导出投影)** in the 3D preview window to export a standard `.litematic` schematic directly into `<gameDir>/schematics/`, ready to load immediately in Litematica / Forgematica with full block states preserved.
 
 ---
 

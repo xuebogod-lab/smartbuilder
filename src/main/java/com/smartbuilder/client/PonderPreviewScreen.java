@@ -7,6 +7,7 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.math.Axis;
 import com.smartbuilder.ai.BlueprintDslCompiler;
+import com.smartbuilder.ai.LitematicExporter;
 import com.smartbuilder.ai.ModpackBlockMatcher;
 import com.smartbuilder.ai.OpenAiArchitectClient;
 import com.smartbuilder.ai.SmartBuilderDebugLog;
@@ -87,6 +88,7 @@ public class PonderPreviewScreen extends Screen {
     private Button clearSessionButton;
     private Button settingsToggleButton;
     private Button createBlueprintButton;
+    private Button exportLitematicButton;
 
     // Viewport toolbar widgets
     private Button contextToggleButton;
@@ -199,6 +201,7 @@ public class PonderPreviewScreen extends Screen {
         if (paintButton != null) paintButton.active = !busy && session.currentShape != null;
         if (undoButton != null) undoButton.active = !busy && session.canUndo();
         if (createBlueprintButton != null) createBlueprintButton.active = !busy && currentDiffCount > 0;
+        if (exportLitematicButton != null) exportLitematicButton.active = !busy && currentDiffCount > 0;
         if (stageViewToggleButton != null) {
             stageViewToggleButton.setMessage(stageViewBtnLabel());
             stageViewToggleButton.active = session.currentShape != null && !session.currentPalette.isEmpty();
@@ -349,16 +352,22 @@ public class PonderPreviewScreen extends Screen {
                     updatePanelVisibility();
                 }).bounds(panelX + panelW - 6 - apiBtnW, panelY + 5, apiBtnW, 18).build());
 
-        // Right Panel bottom controls
+        // Right Panel bottom row: [生成大炮蓝图] and [导出投影] side by side
         int bottomY = panelY + panelH - 22;
+        int halfW = (panelW - 16) / 2;
+        int rightHalfW = panelW - 16 - halfW;
         createBlueprintButton = addRenderableWidget(Button.builder(
                 Component.translatable("screen.smartbuilder.ponder.create_blueprint"),
                 b -> createBlueprintAndClose()
-        ).bounds(panelX + 6, bottomY, panelW - 12, 18).build());
+        ).bounds(panelX + 6, bottomY, halfW, 18).build());
+
+        exportLitematicButton = addRenderableWidget(Button.builder(
+                Component.translatable("screen.smartbuilder.ponder.export_litematic"),
+                b -> exportLitematicSchematic()
+        ).bounds(panelX + 10 + halfW, bottomY, rightHalfW, 18).build());
 
         // Action row 2: [截取演示图] [演示]
         int row2Y = bottomY - 21;
-        int halfW = (panelW - 16) / 2;
         captureButton = addRenderableWidget(Button.builder(
                 captureBtnLabel(),
                 b -> toggleOrCaptureScreenshot()
@@ -367,7 +376,7 @@ public class PonderPreviewScreen extends Screen {
         demoButton = addRenderableWidget(Button.builder(
                 Component.translatable("screen.smartbuilder.ponder.demo"),
                 b -> loadDemoBuilding()
-        ).bounds(panelX + 10 + halfW, row2Y, panelW - 16 - halfW, 18).build());
+        ).bounds(panelX + 10 + halfW, row2Y, rightHalfW, 18).build());
 
         // Action row 1: [阶段1: 造型/修改] [阶段2: AI涂装]
         int row1Y = row2Y - 21;
@@ -447,6 +456,7 @@ public class PonderPreviewScreen extends Screen {
         captureButton.visible = !showingSettings;
         demoButton.visible = !showingSettings;
         createBlueprintButton.visible = !showingSettings;
+        exportLitematicButton.visible = !showingSettings;
         clearSessionButton.visible = !showingSettings;
         undoButton.visible = !showingSettings;
 
@@ -598,6 +608,31 @@ public class PonderPreviewScreen extends Screen {
         }
         PacketDistributor.sendToServer(new CreateBlueprintPayload(data));
         this.onClose();
+    }
+
+    private void exportLitematicSchematic() {
+        if (plannedInnerBlocks.isEmpty()) return;
+        try {
+            LitematicExporter.ExportResult result = LitematicExporter.exportToSchematicsFolder(
+                    session.currentTitle, innerBox, plannedInnerBlocks);
+            Component okMsg = Component.translatable("screen.smartbuilder.ponder.litematic_exported",
+                    result.filePath().getFileName().toString(), result.totalBlocks()).withStyle(ChatFormatting.GREEN);
+            session.chatLog.add(okMsg);
+            chatScrollLines = 0;
+
+            Minecraft mc = Minecraft.getInstance();
+            if (mc.player != null) {
+                mc.player.displayClientMessage(
+                        Component.literal("[SmartBuilder] ").withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD)
+                                .append(okMsg)
+                                .append(Component.literal(" (" + result.filePath() + ")").withStyle(ChatFormatting.GRAY)),
+                        false
+                );
+            }
+        } catch (Exception e) {
+            SmartBuilderDebugLog.logError("Failed to export .litematic", e);
+            session.chatLog.add(Component.literal("导出投影失败: " + e.getMessage()).withStyle(ChatFormatting.RED));
+        }
     }
 
     @Override
