@@ -487,6 +487,21 @@ public final class VoxelScriptEngine {
                 continue;
             }
 
+            // Three-char operators (JS strict equality === and !==)
+            if (i + 2 < n) {
+                String three = src.substring(i, i + 3);
+                if ("===".equals(three)) {
+                    out.add(new Token(TokenType.EQ, three));
+                    i += 3;
+                    continue;
+                }
+                if ("!==".equals(three)) {
+                    out.add(new Token(TokenType.NEQ, three));
+                    i += 3;
+                    continue;
+                }
+            }
+
             String two = i + 1 < n ? src.substring(i, i + 2) : "";
             TokenType twoTok = switch (two) {
                 case "==" -> TokenType.EQ;
