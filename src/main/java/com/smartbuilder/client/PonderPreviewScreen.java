@@ -312,23 +312,20 @@ public class PonderPreviewScreen extends Screen {
                     session.panY = 0.0f;
                 }).bounds(rx, barY1, 46, 18).build());
 
-        // Right Panel top row: Title on left + [API 配置] on right (zero overlap)
-        settingsToggleButton = addRenderableWidget(Button.builder(
-                Component.translatable("screen.smartbuilder.ponder.api_settings"),
-                b -> {
-                    showingSettings = !showingSettings;
-                    updatePanelVisibility();
-                }).bounds(panelX + panelW - 54, panelY + 4, 48, 16).build());
+        // Right Panel top row: [撤销] [清空] [API 配置] cleanly on one row (no blue title text)
+        int topGap = 3;
+        int apiBtnW = 50;
+        int remW = panelW - 12 - apiBtnW - topGap * 2;
+        int undoW = remW / 2;
+        int clearW = remW - undoW;
 
-        // Right Panel sub-toolbar: [撤销] and [清空] cleanly separated below title
-        int topHalfW = (panelW - 16) / 2;
         undoButton = addRenderableWidget(Button.builder(
                 Component.translatable("screen.smartbuilder.ponder.undo"),
                 b -> {
                     if (session.undo()) {
                         rebuildPreviewBlocksFromSession();
                     }
-                }).bounds(panelX + 6, panelY + 23, topHalfW, 16).build());
+                }).bounds(panelX + 6, panelY + 5, undoW, 18).build());
 
         clearSessionButton = addRenderableWidget(Button.builder(
                 Component.translatable("screen.smartbuilder.ponder.clear_all"),
@@ -338,7 +335,14 @@ public class PonderPreviewScreen extends Screen {
                     attachedScreenshotBase64 = null;
                     if (captureButton != null) captureButton.setMessage(captureBtnLabel());
                     rebuildPreviewBlocksFromSession();
-                }).bounds(panelX + 10 + topHalfW, panelY + 23, panelW - 16 - topHalfW, 16).build());
+                }).bounds(panelX + 6 + undoW + topGap, panelY + 5, clearW, 18).build());
+
+        settingsToggleButton = addRenderableWidget(Button.builder(
+                Component.translatable("screen.smartbuilder.ponder.api_settings"),
+                b -> {
+                    showingSettings = !showingSettings;
+                    updatePanelVisibility();
+                }).bounds(panelX + panelW - 6 - apiBtnW, panelY + 5, apiBtnW, 18).build());
 
         // Right Panel bottom controls
         int bottomY = panelY + panelH - 22;
@@ -543,9 +547,24 @@ public class PonderPreviewScreen extends Screen {
                 .withStyle(ChatFormatting.AQUA));
     }
 
+    private boolean lastLineWasStream = false;
+
     private void appendStepLog(String msg) {
-        Minecraft.getInstance().execute(() ->
-                session.chatLog.add(Component.literal(msg).withStyle(ChatFormatting.YELLOW)));
+        Minecraft.getInstance().execute(() -> {
+            if (msg.startsWith("[STREAM]")) {
+                String clean = msg.substring("[STREAM]".length());
+                Component line = Component.literal(clean).withStyle(ChatFormatting.YELLOW);
+                if (lastLineWasStream && !session.chatLog.isEmpty()) {
+                    session.chatLog.set(session.chatLog.size() - 1, line);
+                } else {
+                    session.chatLog.add(line);
+                    lastLineWasStream = true;
+                }
+            } else {
+                lastLineWasStream = false;
+                session.chatLog.add(Component.literal(msg).withStyle(ChatFormatting.YELLOW));
+            }
+        });
     }
 
     private void sendShapePromptToAi() {
@@ -748,7 +767,7 @@ public class PonderPreviewScreen extends Screen {
         // Viewport top overlay info + compass legend
         graphics.fill(vpX + 1, vpY + 1, vpX + vpW - 1, vpY + 22, 0xCC0B1018);
         Component vpHeader = Component.translatable("screen.smartbuilder.ponder.viewport_header",
-                session.currentTitle, currentDiffCount, session.layerSliceMaxY - outerBox.min().getY() + 1, outerBox.sizeY());
+                "SmartBuilder", currentDiffCount, session.layerSliceMaxY - outerBox.min().getY() + 1, outerBox.sizeY());
         graphics.drawString(this.font, vpHeader, vpX + 8, vpY + 7, 0xFFE6F1FF, false);
 
         // Compass legend for player & multimodal AI screenshot
@@ -760,14 +779,9 @@ public class PonderPreviewScreen extends Screen {
                 Component.translatable("screen.smartbuilder.ponder.mouse_hint"),
                 vpX + 8, vpY + vpH - 56, 0xFF9EB4CC, false);
 
-        // Right AI Panel frame
+        // Right AI Panel frame (top blue title removed for cleaner layout)
         graphics.fill(panelX, panelY, panelX + panelW, panelY + panelH, 0xF0171E2C);
         graphics.renderOutline(panelX, panelY, panelW, panelH, 0xFF3A506B);
-        graphics.drawString(this.font,
-                Component.translatable(showingSettings
-                        ? "screen.smartbuilder.ponder.settings_panel_title"
-                        : "screen.smartbuilder.ponder.ai_panel_title"),
-                panelX + 8, panelY + 9, 0xFF7CE8FF, false);
 
         if (showingSettings) {
             renderSettingsLabels(graphics);
@@ -795,7 +809,7 @@ public class PonderPreviewScreen extends Screen {
     }
 
     private void renderChatHistory(GuiGraphics graphics) {
-        int chatTop = panelY + 42;
+        int chatTop = panelY + 28;
         int chatBottom = panelY + panelH - 90;
         int maxWidth = panelW - 16;
 

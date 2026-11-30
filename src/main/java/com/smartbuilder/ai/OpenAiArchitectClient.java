@@ -422,12 +422,12 @@ public class OpenAiArchitectClient {
                             }
 
                             long now = System.currentTimeMillis();
-                            if (now - lastReportMs >= 3000) {
+                            if (now - lastReportMs >= 2000) {
                                 lastReportMs = now;
                                 if (contentBuilder.length() > 0) {
-                                    report(progressCallback, "正在接收建筑脚本... 已生成 " + contentBuilder.length() + " 字");
+                                    report(progressCallback, "[STREAM]正在接收建筑脚本... 已生成 " + contentBuilder.length() + " 字");
                                 } else if (reasoningBuilder.length() > 0) {
-                                    report(progressCallback, "AI 深度思考中... 已思考 " + reasoningBuilder.length() + " 字");
+                                    report(progressCallback, "[STREAM]AI 深度思考中... 已思考 " + reasoningBuilder.length() + " 字");
                                 }
                             }
                         } else if (!isSse) {
@@ -468,7 +468,7 @@ public class OpenAiArchitectClient {
                     conn.disconnect();
                 }
             }
-        }, IO_EXECUTOR).orTimeout(effectiveTimeoutSec + 30L, TimeUnit.SECONDS);
+        }, IO_EXECUTOR);
     }
 
     private static String readAllUtf8(@Nullable InputStream is) throws Exception {
