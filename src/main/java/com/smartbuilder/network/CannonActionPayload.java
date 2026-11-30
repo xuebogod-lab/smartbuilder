@@ -17,6 +17,7 @@ public record CannonActionPayload(BlockPos pos, int action) implements CustomPac
     public static final int ACTION_TOGGLE_RUNNING = 0;
     public static final int ACTION_RESET_PROGRESS = 1;
     public static final int ACTION_TOGGLE_CREATIVE_MODE = 2;
+    public static final int ACTION_TOGGLE_HIGH_SPEED = 3;
 
     public static final Type<CannonActionPayload> TYPE =
             new Type<>(ResourceLocation.fromNamespaceAndPath(SmartBuilderMod.MODID, "cannon_action"));
@@ -50,6 +51,7 @@ public record CannonActionPayload(BlockPos pos, int action) implements CustomPac
                             cannon.toggleFreeMode();
                         }
                     }
+                    case ACTION_TOGGLE_HIGH_SPEED -> cannon.toggleHighSpeedMode();
                 }
             }
         });

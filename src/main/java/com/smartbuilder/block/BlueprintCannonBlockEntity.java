@@ -72,6 +72,7 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
 
     private boolean running = false;
     private boolean freeMode = false;
+    private boolean highSpeedMode = false;
     private int currentIndex = 0;
     private int tickCooldown = 0;
     private int statusCode = STATUS_IDLE;
@@ -86,6 +87,7 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
                 case 2 -> getTotalChanges();
                 case 3 -> (freeMode || SmartBuilderConfig.COMMON.cannonFreeBuildMode.get()) ? 1 : 0;
                 case 4 -> statusCode;
+                case 5 -> highSpeedMode ? 1 : 0;
                 default -> 0;
             };
         }
@@ -97,12 +99,13 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
                 case 1 -> currentIndex = value;
                 case 3 -> freeMode = value != 0;
                 case 4 -> statusCode = value;
+                case 5 -> highSpeedMode = value != 0;
             }
         }
 
         @Override
         public int getCount() {
-            return 5;
+            return 6;
         }
     };
 
@@ -167,6 +170,15 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
         syncToClient();
     }
 
+    public void toggleHighSpeedMode() {
+        highSpeedMode = !highSpeedMode;
+        if (highSpeedMode) {
+            tickCooldown = 0;
+        }
+        setChanged();
+        syncToClient();
+    }
+
     public static void serverTick(Level level, BlockPos pos, BlockState state, BlueprintCannonBlockEntity be) {
         if (!be.running) {
             return;
@@ -183,7 +195,8 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
             be.tickCooldown--;
             return;
         }
-        be.tickCooldown = SmartBuilderConfig.COMMON.cannonTicksPerBlock.get();
+        // High-Speed Mode: 0 cooldown -> fires 1 block every single tick (20 blocks/sec)!
+        be.tickCooldown = be.highSpeedMode ? 0 : Math.max(0, SmartBuilderConfig.COMMON.cannonTicksPerBlock.get() - 1);
 
         // Skip blocks that already match target state
         while (be.currentIndex < bp.changes().size()) {
@@ -223,10 +236,13 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
                 be.syncToClient();
             }
 
-            // Play cannon fire sound & broadcast parabolic particle arc
-            level.playSound(null, pos, SoundEvents.GENERIC_EXPLODE.value(), SoundSource.BLOCKS, 0.25f, 1.8f);
-            level.playSound(null, targetPos, targetState.getSoundType(level, targetPos, null).getPlaceSound(),
-                    SoundSource.BLOCKS, 0.7f, 1.0f);
+            // Play cannon fire sound (throttled in high-speed mode to avoid ear fatigue) & broadcast particle arc
+            if (!be.highSpeedMode || (be.currentIndex % 3 == 0)) {
+                level.playSound(null, pos, SoundEvents.GENERIC_EXPLODE.value(), SoundSource.BLOCKS,
+                        be.highSpeedMode ? 0.14f : 0.25f, 1.8f);
+                level.playSound(null, targetPos, targetState.getSoundType(level, targetPos, null).getPlaceSound(),
+                        SoundSource.BLOCKS, 0.6f, 1.0f);
+            }
 
             if (level instanceof ServerLevel serverLevel) {
                 PacketDistributor.sendToPlayersTrackingChunk(
@@ -300,6 +316,7 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
         tag.put("Inventory", inventory.serializeNBT(registries));
         tag.putBoolean("Running", running);
         tag.putBoolean("FreeMode", freeMode);
+        tag.putBoolean("HighSpeedMode", highSpeedMode);
         tag.putInt("CurrentIndex", currentIndex);
         tag.putInt("StatusCode", statusCode);
         tag.putString("MissingMaterial", missingMaterialName);
@@ -313,6 +330,7 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
         }
         running = tag.getBoolean("Running");
         freeMode = tag.getBoolean("FreeMode");
+        highSpeedMode = tag.getBoolean("HighSpeedMode");
         currentIndex = tag.getInt("CurrentIndex");
         statusCode = tag.getInt("StatusCode");
         missingMaterialName = tag.getString("MissingMaterial");

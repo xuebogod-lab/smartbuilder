@@ -93,6 +93,8 @@
   "screen.smartbuilder.cannon.start": "启动",
   "screen.smartbuilder.cannon.pause": "暂停",
   "screen.smartbuilder.cannon.reset": "重置",
+  "screen.smartbuilder.cannon.speed_on": "高速: 开",
+  "screen.smartbuilder.cannon.speed_off": "高速: 关",
   "screen.smartbuilder.cannon.free_on": "免费: 开",
   "screen.smartbuilder.cannon.free_off": "免费: 关",
   "screen.smartbuilder.cannon.supply": "供料槽 / 贴邻箱子",

@@ -93,6 +93,8 @@
   "screen.smartbuilder.cannon.start": "Start",
   "screen.smartbuilder.cannon.pause": "Pause",
   "screen.smartbuilder.cannon.reset": "Reset",
+  "screen.smartbuilder.cannon.speed_on": "Turbo: ON",
+  "screen.smartbuilder.cannon.speed_off": "Turbo: OFF",
   "screen.smartbuilder.cannon.free_on": "Free: ON",
   "screen.smartbuilder.cannon.free_off": "Free: OFF",
   "screen.smartbuilder.cannon.supply": "Supply / Adjacent Chest",

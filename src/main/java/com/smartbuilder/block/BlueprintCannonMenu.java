@@ -22,7 +22,7 @@ public class BlueprintCannonMenu extends AbstractContainerMenu {
 
     // Client constructor
     public BlueprintCannonMenu(int containerId, Inventory playerInv, FriendlyByteBuf extraData) {
-        this(containerId, playerInv, getBlockEntity(playerInv, extraData), new SimpleContainerData(5));
+        this(containerId, playerInv, getBlockEntity(playerInv, extraData), new SimpleContainerData(6));
     }
 
     // Server constructor
@@ -89,6 +89,10 @@ public class BlueprintCannonMenu extends AbstractContainerMenu {
 
     public int getStatusCode() {
         return data.get(4);
+    }
+
+    public boolean isHighSpeedMode() {
+        return data.get(5) != 0;
     }
 
     @Override

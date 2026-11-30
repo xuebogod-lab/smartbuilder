@@ -13,6 +13,7 @@ public class BlueprintCannonScreen extends AbstractContainerScreen<BlueprintCann
 
     private Button startStopButton;
     private Button resetButton;
+    private Button highSpeedButton;
     private Button freeModeButton;
 
     public BlueprintCannonScreen(BlueprintCannonMenu menu, Inventory playerInventory, Component title) {
@@ -45,6 +46,14 @@ public class BlueprintCannonScreen extends AbstractContainerScreen<BlueprintCann
                 ))
         ).bounds(x + 63, y + 52, 46, 18).build());
 
+        highSpeedButton = addRenderableWidget(Button.builder(
+                Component.translatable("screen.smartbuilder.cannon.speed_off"),
+                b -> PacketDistributor.sendToServer(new CannonActionPayload(
+                        menu.blockEntity.getBlockPos(),
+                        CannonActionPayload.ACTION_TOGGLE_HIGH_SPEED
+                ))
+        ).bounds(x + 50, y + 18, 60, 15).build());
+
         if (Minecraft.getInstance().player != null && Minecraft.getInstance().player.isCreative()) {
             freeModeButton = addRenderableWidget(Button.builder(
                     Component.translatable("screen.smartbuilder.cannon.free_off"),
@@ -52,7 +61,7 @@ public class BlueprintCannonScreen extends AbstractContainerScreen<BlueprintCann
                             menu.blockEntity.getBlockPos(),
                             CannonActionPayload.ACTION_TOGGLE_CREATIVE_MODE
                     ))
-            ).bounds(x + 50, y + 25, 60, 18).build());
+            ).bounds(x + 50, y + 35, 60, 15).build());
         }
     }
 
@@ -64,6 +73,13 @@ public class BlueprintCannonScreen extends AbstractContainerScreen<BlueprintCann
                     menu.isRunning()
                             ? "screen.smartbuilder.cannon.pause"
                             : "screen.smartbuilder.cannon.start"
+            ));
+        }
+        if (highSpeedButton != null) {
+            highSpeedButton.setMessage(Component.translatable(
+                    menu.isHighSpeedMode()
+                            ? "screen.smartbuilder.cannon.speed_on"
+                            : "screen.smartbuilder.cannon.speed_off"
             ));
         }
         if (freeModeButton != null) {
