@@ -89,7 +89,7 @@ public class OpenAiArchitectClient {
                   4. slab(x, y, z, tag, half)                        -> Half-slab (half: "bottom"|"top" for curved roofs, window sills, ledges)
                   5. wall(x, y, z, tag)                              -> Slender stone wall / balustrade / chimney cap
                   6. fence(x, y, z, tag)                             -> Wooden railing / post
-                  7. trapdoor(x, y, z, tag, facing, open, half)      -> Shutter / planter wrap (open: true|false, half: "bottom"|"top")
+                  7. trapdoor(x, y, z, tag, facing, open, half)      -> Shutter / planter wrap (IMPORTANT: in Minecraft, open=true stands VERTICAL upright for shutters/planters placed 1 block OUTSIDE the wall; open=false lies FLAT horizontal for shelves/ceilings!)
                   8. door(x, y, z, tag, facing)                      -> 2-block tall door
                   9. glass(x, y, z, tag)                             -> Full glass block
                   10. pane(x, y, z, tag)                             -> Thin recessed glass pane

@@ -1,17 +1,20 @@
 package com.smartbuilder.ai;
 
 import com.smartbuilder.ai.VoxelScriptEngine.BlockShape;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.CarpetBlock;
 import net.minecraft.world.level.block.ChainBlock;
 import net.minecraft.world.level.block.DoorBlock;
+import net.minecraft.world.level.block.EntityBlock;
 import net.minecraft.world.level.block.FenceBlock;
 import net.minecraft.world.level.block.FlowerPotBlock;
 import net.minecraft.world.level.block.IronBarsBlock;
@@ -129,20 +132,48 @@ public final class ModpackBlockMatcher {
     }
 
     private static boolean isExcludedBlock(Block block, ResourceLocation id) {
+        // Reject all machines, containers, workstations, spawners, etc. (EntityBlock)
+        if (block instanceof EntityBlock) {
+            return true;
+        }
         String p = id.getPath();
         if (p.contains("air") || p.contains("command") || p.contains("structure") || p.contains("jigsaw")
                 || p.contains("barrier") || p.contains("spawner") || p.contains("tnt") || p.contains("bed")
                 || p.contains("shulker") || p.contains("infested") || p.contains("ore") || p.contains("piston")
                 || p.contains("hopper") || p.contains("chest") || p.contains("furnace") || p.contains("button")
                 || p.contains("pressure_plate") || p.contains("sign") || p.contains("banner") || p.contains("coral")
-                || p.contains("ice") || p.contains("sand") || p.contains("gravel") || p.contains("powder")
-                || p.contains("anvil") || p.contains("sculk") || p.contains("portal") || p.contains("fire")
-                || p.contains("water") || p.contains("lava") || p.contains("cake") || p.contains("rail")
-                || p.contains("candle") || p.contains("head") || p.contains("skull") || p.contains("sapling")
-                || p.contains("waxed_") || p.contains("glazed_terracotta") || p.contains("farmland")
-                || p.contains("dirt_path") || p.contains("sponge") || p.contains("dropper")
-                || p.contains("dispenser") || p.contains("observer") || p.contains("repeater")
-                || p.contains("comparator") || p.contains("redstone") || p.contains("blueprint_cannon")) {
+                || p.contains("ice") || p.contains("sand") && !p.contains("sandstone") || p.contains("gravel")
+                || p.contains("powder") || p.contains("anvil") || p.contains("sculk") || p.contains("portal")
+                || p.contains("fire") || p.contains("water") || p.contains("lava") || p.contains("cake")
+                || p.contains("rail") || p.contains("candle") || p.contains("head") || p.contains("skull")
+                || p.contains("sapling") || p.contains("waxed_") || p.contains("glazed_terracotta")
+                || p.contains("farmland") || p.contains("dirt_path") || p.contains("sponge")
+                || p.contains("dropper") || p.contains("dispenser") || p.contains("observer")
+                || p.contains("repeater") || p.contains("comparator") || p.contains("redstone")
+                || p.contains("blueprint_cannon")
+                // Exclude non-architectural workstations, utility blocks, crops, organic & raw blocks
+                || p.contains("crafter") || p.contains("smoker") || p.contains("stonecutter")
+                || p.contains("grindstone") || p.contains("lodestone") || p.contains("smithing")
+                || p.contains("cartography") || p.contains("fletching") || p.contains("crafting_table")
+                || p.contains("loom") || p.contains("composter") || p.contains("cauldron")
+                || p.contains("note_block") || p.contains("jukebox") || p.contains("target")
+                || p.contains("barrel") || p.contains("beehive") || p.contains("bee_nest")
+                || p.contains("lectern") || p.contains("bookshelf") || p.contains("respawn_anchor")
+                || p.contains("enchanting") || p.contains("brewing") || p.contains("beacon")
+                || p.contains("vault") || p.contains("trial") || p.contains("sniffer")
+                || p.contains("pumpkin") || p.contains("melon") || p.contains("hay_block")
+                || p.contains("bone_block") || p.contains("slime") || p.contains("honey")
+                || p.contains("mycelium") || p.contains("podzol") || p.contains("grass_block")
+                || p.equals("dirt") || p.contains("coarse_dirt") || p.contains("rooted_dirt")
+                || p.equals("mud") || p.equals("clay") || p.contains("snow_block")
+                || p.contains("magma") || p.contains("soul_sand") || p.contains("soul_soil")
+                || p.contains("netherrack") || p.contains("end_stone") || p.contains("glowstone")
+                || p.contains("shroomlight") || p.contains("froglight") || p.contains("mushroom")
+                || p.contains("wart") || p.contains("kelp") || p.contains("moss_block")
+                || p.contains("dripstone") || p.contains("amethyst") || p.contains("obsidian")
+                || p.contains("bedrock") || p.contains("reinforced_deepslate") || p.contains("ancient_debris")
+                || p.contains("raw_") || p.contains("coal_block") || p.contains("diamond_block")
+                || p.contains("emerald_block") || p.contains("lapis_block") || p.contains("netherite_block")) {
             return true;
         }
         return !block.defaultBlockState().getFluidState().isEmpty();
@@ -167,7 +198,8 @@ public final class ModpackBlockMatcher {
         if (state.is(BlockTags.LOGS) || (block instanceof RotatedPillarBlock && (p.contains("log") || p.contains("pillar") || p.contains("wood") || p.contains("stem")))) {
             return BlockShape.PILLAR;
         }
-        if (state.canOcclude()) {
+        // Only accept true full solid 1x1x1 cubes for BlockShape.BLOCK
+        if (state.canOcclude() && Block.isShapeFullBlock(state.getCollisionShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO))) {
             return BlockShape.BLOCK;
         }
         return null;
