@@ -12,6 +12,7 @@ import com.smartbuilder.item.BuilderWandItem;
 import com.smartbuilder.network.CannonActionPayload;
 import com.smartbuilder.network.CannonProjectilePayload;
 import com.smartbuilder.network.CreateBlueprintPayload;
+import com.smartbuilder.network.ToggleWandStylePayload;
 import net.minecraft.core.component.DataComponentType;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
@@ -146,6 +147,11 @@ public class SmartBuilderMod {
                 CannonActionPayload.STREAM_CODEC,
                 CannonActionPayload::handleOnServer
         );
+        registrar.playToServer(
+                ToggleWandStylePayload.TYPE,
+                ToggleWandStylePayload.STREAM_CODEC,
+                ToggleWandStylePayload::handleOnServer
+        );
         registrar.playToClient(
                 CannonProjectilePayload.TYPE,
                 CannonProjectilePayload.STREAM_CODEC,
@@ -165,7 +171,11 @@ public class SmartBuilderMod {
         if (event.getItemStack().getItem() instanceof BuilderWandItem wand) {
             event.setCanceled(true);
             if (!event.getLevel().isClientSide()) {
-                wand.setCorner1(event.getEntity(), event.getItemStack(), event.getPos());
+                if (event.getEntity().isShiftKeyDown()) {
+                    wand.toggleSoloMode(event.getEntity(), event.getItemStack());
+                } else {
+                    wand.setCorner1(event.getEntity(), event.getItemStack(), event.getPos());
+                }
             }
         }
     }

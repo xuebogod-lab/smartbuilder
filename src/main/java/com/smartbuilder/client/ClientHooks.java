@@ -7,7 +7,7 @@ public final class ClientHooks {
 
     private ClientHooks() {}
 
-    public static void openPonderPreviewScreen(SelectionBox outerBox, SelectionBox innerBox) {
-        Minecraft.getInstance().setScreen(new PonderPreviewScreen(outerBox, innerBox));
+    public static void openPonderPreviewScreen(SelectionBox outerBox, SelectionBox innerBox, boolean soloMode) {
+        Minecraft.getInstance().setScreen(new PonderPreviewScreen(outerBox, innerBox, soloMode));
     }
 }

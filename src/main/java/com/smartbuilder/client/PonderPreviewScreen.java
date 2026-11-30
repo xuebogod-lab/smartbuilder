@@ -104,13 +104,13 @@ public class PonderPreviewScreen extends Screen {
     private EditBox modelInput;
     private Button saveSettingsButton;
 
-    public PonderPreviewScreen(SelectionBox outerBox, SelectionBox innerBox) {
+    public PonderPreviewScreen(SelectionBox outerBox, SelectionBox innerBox, boolean soloMode) {
         super(Component.translatable("screen.smartbuilder.ponder.title"));
         this.outerBox = outerBox;
         this.innerBox = innerBox;
 
         Level level = Minecraft.getInstance().level;
-        this.session = PonderSessionState.getOrCreate(outerBox, innerBox, level);
+        this.session = PonderSessionState.getOrCreate(outerBox, innerBox, soloMode, level);
         if (level != null) {
             snapshotRealWorld(level);
         }
@@ -251,6 +251,9 @@ public class PonderPreviewScreen extends Screen {
                     b.setMessage(contextBtnLabel());
                     rebuildRenderCache();
                 }).bounds(bx, barY2, b4W, 18).build());
+        if (session.soloMode) {
+            contextToggleButton.active = false;
+        }
         bx += b4W + btnGap;
 
         diffToggleButton = addRenderableWidget(Button.builder(

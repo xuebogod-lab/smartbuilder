@@ -40,6 +40,7 @@ public class PonderSessionState {
 
     public final SelectionBox outerBox;
     public final SelectionBox innerBox;
+    public final boolean soloMode;
     public final WorldContextExtractor.ExtractedContext extractedContext;
     public final OpenAiArchitectClient aiClient;
 
@@ -69,29 +70,32 @@ public class PonderSessionState {
     public boolean diffOnlyMode = false;
     public int layerSliceMaxY;
 
-    private PonderSessionState(SelectionBox outerBox, SelectionBox innerBox, @Nullable Level level) {
+    private PonderSessionState(SelectionBox outerBox, SelectionBox innerBox, boolean soloMode, @Nullable Level level) {
         this.outerBox = outerBox;
         this.innerBox = innerBox;
+        this.soloMode = soloMode;
+        this.showOuterContext = !soloMode;
         this.layerSliceMaxY = outerBox.max().getY();
-        if (level != null) {
+        if (!soloMode && level != null) {
             this.extractedContext = WorldContextExtractor.extract(level, outerBox, innerBox);
         } else {
             this.extractedContext = new WorldContextExtractor.ExtractedContext("{}", 0, 0, 0, false);
         }
-        this.aiClient = new OpenAiArchitectClient(innerBox, extractedContext.jsonSummary());
-        SmartBuilderDebugLog.logInfo("New Ponder session started. Outer="
+        this.aiClient = new OpenAiArchitectClient(innerBox, soloMode, extractedContext.jsonSummary());
+        SmartBuilderDebugLog.logInfo("New Ponder session started (" + (soloMode ? "SOLO" : "DUAL") + "). Outer="
                 + outerBox.sizeX() + "x" + outerBox.sizeY() + "x" + outerBox.sizeZ()
                 + ", Inner=" + innerBox.sizeX() + "x" + innerBox.sizeY() + "x" + innerBox.sizeZ());
         addWelcomeMessages();
     }
 
-    public static PonderSessionState getOrCreate(SelectionBox outerBox, SelectionBox innerBox, @Nullable Level level) {
+    public static PonderSessionState getOrCreate(SelectionBox outerBox, SelectionBox innerBox, boolean soloMode, @Nullable Level level) {
         if (activeSession != null
+                && activeSession.soloMode == soloMode
                 && activeSession.outerBox.equals(outerBox)
                 && activeSession.innerBox.equals(innerBox)) {
             return activeSession;
         }
-        activeSession = new PonderSessionState(outerBox, innerBox, level);
+        activeSession = new PonderSessionState(outerBox, innerBox, soloMode, level);
         return activeSession;
     }
 
@@ -294,9 +298,14 @@ public class PonderSessionState {
     }
 
     private void addWelcomeMessages() {
-        chatLog.add(Component.translatable("screen.smartbuilder.ponder.welcome",
-                outerBox.sizeX(), outerBox.sizeY(), outerBox.sizeZ(),
-                innerBox.sizeX(), innerBox.sizeY(), innerBox.sizeZ()).withStyle(ChatFormatting.AQUA));
+        if (soloMode) {
+            chatLog.add(Component.translatable("screen.smartbuilder.ponder.welcome_solo",
+                    innerBox.sizeX(), innerBox.sizeY(), innerBox.sizeZ()).withStyle(ChatFormatting.GOLD));
+        } else {
+            chatLog.add(Component.translatable("screen.smartbuilder.ponder.welcome",
+                    outerBox.sizeX(), outerBox.sizeY(), outerBox.sizeZ(),
+                    innerBox.sizeX(), innerBox.sizeY(), innerBox.sizeZ()).withStyle(ChatFormatting.AQUA));
+        }
         chatLog.add(Component.translatable("screen.smartbuilder.ponder.welcome_hint").withStyle(ChatFormatting.GRAY));
         chatLog.add(Component.literal("调试日志: " + SmartBuilderDebugLog.getLogFilePath().toString())
                 .withStyle(ChatFormatting.DARK_GRAY));

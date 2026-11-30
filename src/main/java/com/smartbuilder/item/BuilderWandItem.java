@@ -46,10 +46,22 @@ public class BuilderWandItem extends Item {
         WandSelectionData updated = current.withPos1(pos);
         setSelection(stack, updated);
 
-        Component modeName = modeComponent(updated.mode());
+        Component modeName = activeSelectionLabel(updated);
         player.displayClientMessage(
                 Component.translatable("message.smartbuilder.wand.set_pos1",
                         modeName, pos.getX(), pos.getY(), pos.getZ()),
+                true
+        );
+    }
+
+    public void toggleSoloMode(Player player, ItemStack stack) {
+        WandSelectionData updated = getSelection(stack).withToggledSoloMode();
+        setSelection(stack, updated);
+        Component styleName = updated.soloMode()
+                ? Component.translatable("mode.smartbuilder.solo").withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)
+                : Component.translatable("mode.smartbuilder.dual").withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD);
+        player.displayClientMessage(
+                Component.translatable("message.smartbuilder.wand.style_switched", styleName),
                 true
         );
     }
@@ -76,7 +88,7 @@ public class BuilderWandItem extends Item {
             WandSelectionData updated = current.withPos2(pos);
             setSelection(stack, updated);
 
-            Component modeName = modeComponent(updated.mode());
+            Component modeName = activeSelectionLabel(updated);
             player.displayClientMessage(
                     Component.translatable("message.smartbuilder.wand.set_pos2",
                             modeName, pos.getX(), pos.getY(), pos.getZ()),
@@ -90,7 +102,7 @@ public class BuilderWandItem extends Item {
     public InteractionResultHolder<ItemStack> use(Level level, Player player, InteractionHand hand) {
         ItemStack stack = player.getItemInHand(hand);
 
-        // Shift + Right-Click in air toggles mode
+        // Shift + Right-Click in air toggles outer/inner mode (in Dual mode)
         if (player.isShiftKeyDown()) {
             if (!level.isClientSide()) {
                 toggleMode(player, stack);
@@ -103,7 +115,9 @@ public class BuilderWandItem extends Item {
         if (!data.isReadyForAi()) {
             if (level.isClientSide()) {
                 player.displayClientMessage(
-                        Component.translatable("message.smartbuilder.wand.incomplete_selection")
+                        Component.translatable(data.soloMode()
+                                        ? "message.smartbuilder.wand.incomplete_solo"
+                                        : "message.smartbuilder.wand.incomplete_selection")
                                 .withStyle(ChatFormatting.YELLOW),
                         true
                 );
@@ -111,10 +125,10 @@ public class BuilderWandItem extends Item {
             return InteractionResultHolder.fail(stack);
         }
 
-        SelectionBox outer = data.getOuterBox().orElseThrow();
         SelectionBox inner = data.getInnerBox().orElseThrow();
+        SelectionBox outer = data.soloMode() ? inner : data.getOuterBox().orElseThrow();
 
-        if (!outer.containsBox(inner)) {
+        if (!data.soloMode() && !outer.containsBox(inner)) {
             if (level.isClientSide()) {
                 player.displayClientMessage(
                         Component.translatable("message.smartbuilder.wand.inner_outside_outer")
@@ -125,7 +139,7 @@ public class BuilderWandItem extends Item {
             return InteractionResultHolder.fail(stack);
         }
 
-        if (outer.volume() > SmartBuilderConfig.COMMON.maxOuterVolume.get()) {
+        if (!data.soloMode() && outer.volume() > SmartBuilderConfig.COMMON.maxOuterVolume.get()) {
             if (level.isClientSide()) {
                 player.displayClientMessage(
                         Component.translatable("message.smartbuilder.wand.outer_too_large",
@@ -150,18 +164,34 @@ public class BuilderWandItem extends Item {
         }
 
         if (level.isClientSide()) {
-            ClientHooks.openPonderPreviewScreen(outer, inner);
+            ClientHooks.openPonderPreviewScreen(outer, inner, data.soloMode());
         }
         return InteractionResultHolder.sidedSuccess(stack, level.isClientSide());
     }
 
     private void toggleMode(Player player, ItemStack stack) {
-        WandSelectionData updated = getSelection(stack).withToggledMode();
+        WandSelectionData current = getSelection(stack);
+        if (current.soloMode()) {
+            player.displayClientMessage(
+                    Component.translatable("message.smartbuilder.wand.solo_no_outer")
+                            .withStyle(ChatFormatting.GOLD),
+                    true
+            );
+            return;
+        }
+        WandSelectionData updated = current.withToggledMode();
         setSelection(stack, updated);
         player.displayClientMessage(
                 Component.translatable("message.smartbuilder.wand.mode_switched", modeComponent(updated.mode())),
                 true
         );
+    }
+
+    public static Component activeSelectionLabel(WandSelectionData data) {
+        if (data.soloMode()) {
+            return Component.translatable("mode.smartbuilder.solo").withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD);
+        }
+        return modeComponent(data.mode());
     }
 
     public static Component modeComponent(WandSelectionData.Mode mode) {
@@ -174,8 +204,10 @@ public class BuilderWandItem extends Item {
     @Override
     public void appendHoverText(ItemStack stack, TooltipContext context, List<Component> tooltip, TooltipFlag flag) {
         WandSelectionData data = getSelection(stack);
-        tooltip.add(Component.translatable("tooltip.smartbuilder.wand.mode", modeComponent(data.mode()))
+        tooltip.add(Component.translatable("tooltip.smartbuilder.wand.mode", activeSelectionLabel(data))
                 .withStyle(ChatFormatting.GRAY));
+        tooltip.add(Component.translatable("tooltip.smartbuilder.wand.controls_style")
+                .withStyle(ChatFormatting.DARK_GRAY));
         tooltip.add(Component.translatable("tooltip.smartbuilder.wand.controls_mode")
                 .withStyle(ChatFormatting.DARK_GRAY));
         tooltip.add(Component.translatable("tooltip.smartbuilder.wand.controls_select")
@@ -183,11 +215,13 @@ public class BuilderWandItem extends Item {
         tooltip.add(Component.translatable("tooltip.smartbuilder.wand.controls_open")
                 .withStyle(ChatFormatting.DARK_GRAY));
 
-        data.getOuterBox().ifPresent(box -> tooltip.add(
-                Component.translatable("tooltip.smartbuilder.wand.outer_box",
-                                box.sizeX(), box.sizeY(), box.sizeZ())
-                        .withStyle(ChatFormatting.AQUA)
-        ));
+        if (!data.soloMode()) {
+            data.getOuterBox().ifPresent(box -> tooltip.add(
+                    Component.translatable("tooltip.smartbuilder.wand.outer_box",
+                                    box.sizeX(), box.sizeY(), box.sizeZ())
+                            .withStyle(ChatFormatting.AQUA)
+            ));
+        }
         data.getInnerBox().ifPresent(box -> tooltip.add(
                 Component.translatable("tooltip.smartbuilder.wand.inner_box",
                                 box.sizeX(), box.sizeY(), box.sizeZ())

@@ -54,6 +54,7 @@ public class OpenAiArchitectClient {
 
     private final List<ChatMessage> history = new ArrayList<>();
     private final SelectionBox innerBox;
+    private final boolean soloMode;
     private final String worldContextJson;
     private String conversationId;
     @Nullable
@@ -65,8 +66,9 @@ public class OpenAiArchitectClient {
         return t;
     });
 
-    public OpenAiArchitectClient(SelectionBox innerBox, String worldContextJson) {
+    public OpenAiArchitectClient(SelectionBox innerBox, boolean soloMode, String worldContextJson) {
         this.innerBox = innerBox;
+        this.soloMode = soloMode;
         this.worldContextJson = worldContextJson;
         this.conversationId = newConversationId();
         this.history.add(new ChatMessage("system", buildShapeSystemPrompt()));
@@ -81,21 +83,28 @@ public class OpenAiArchitectClient {
     }
 
     private String buildShapeSystemPrompt() {
+        String contextSection = soloMode
+                ? "BUILD MODE: STANDALONE INNER-BOX ONLY (ignore surrounding environment; build freely on flat base y=0 inside the inner box!)."
+                : "World Context JSON (ground heights already ignore trees/leaves):\n" + worldContextJson;
+
+        String groundingRule = soloMode
+                ? "2. Build cleanly starting at base y=0 inside the box with complete walls, floor, roof, and exterior/interior details."
+                : "2. NEVER float! Always use pillarDown(...) or groundY(x, z) so foundations and stilts root cleanly into slopes and waterbeds.";
+
         return """
                 You are a master Minecraft 3D voxel architect (Stage 1: Pure Geometry Whitebox Sculpting).
-                Do NOT name specific Minecraft or mod blocks! Instead, build using Minecraft's 16 UNIVERSAL BLOCK GEOMETRY TYPES and assign a semantic part tag (e.g. "foundation", "wall", "frame", "roof", "shutter", "terrace", "chimney") to each piece. Stage 2 will paint every part with colors and textures!
+                Do NOT name specific Minecraft or mod blocks! Instead, build using Minecraft's 17 UNIVERSAL BLOCK GEOMETRY TYPES and assign a semantic part tag (e.g. "foundation", "wall", "frame", "roof", "shutter", "terrace", "chimney") to each piece. Stage 2 will paint every part with colors and textures!
                 
                 INNER BOX BOUNDS: X in [0, %d], Y in [0, %d], Z in [0, %d].
                 Constants in script: SX = %d, SY = %d, SZ = %d.
                 
-                World Context JSON (ground heights already ignore trees/leaves):
                 %s
                 
                 UNIVERSAL BLOCK GEOMETRY CATALOG (VoxelScript API):
-                - Terrain queries (LIVE real terrain!):
+                - Terrain queries:
                   * groundY(x, z) -> local Y of true solid ground at (x, z)
                   * isWater(x, z) -> 1 if water column, 0 otherwise
-                - 16 Architectural Block Geometry Functions:
+                - 17 Architectural Block Geometry Functions:
                   1. set(x, y, z, tag) / box(x1,y1,z1,x2,y2,z2,tag)  -> Full cube block
                   2. pillar(x, y, z, tag, axis)                      -> Log/column pillar (axis: "x"|"y"|"z")
                   3. stairs(x, y, z, tag, facing, half)              -> Stair block (facing: "north"|"south"|"east"|"west", half: "bottom"|"top" for upside-down eaves/arches!)
@@ -113,8 +122,8 @@ public class OpenAiArchitectClient {
                   15. chain(x, y, z)                                 -> Vertical hanging chain
                   16. carpet(x, y, z, tag)                           -> Floor rug / thin trim
                   17. decor(x, y, z, kind, facing)                   -> Functional & decorative furniture! Allowed kind values: "campfire", "soul_campfire", "stonecutter", "composter", "barrel", "chest", "crafting_table", "furnace", "smoker", "blast_furnace", "bookshelf", "anvil", "grindstone", "smithing_table", "loom", "cartography_table", "lectern", "cauldron", "brewing_stand", "hay_bale", "jukebox", "enchanting_table", "bell", "scaffolding"
-                - Helpers: clear(x1,y1,z1,x2,y2,z2), pillarDown(x,startY,z,tag) (extends down to real groundY!)
-                - JS-like syntax: let/var, for/while, if/else, ? :, sin, cos, abs, floor, ceil, round, sqrt, pow, min, max, clamp, noise(x, z).
+                - Helpers: clear(x1,y1,z1,x2,y2,z2), pillarDown(x,startY,z,tag)
+                - JS-like syntax: let/var, arrays [], .length, for/for-of/while, if/else, function, ? :, sin, cos, abs, floor, ceil, round, sqrt, pow, min, max, clamp, noise(x, z).
                 
                 Respond ONLY with a valid JSON object (no markdown fences):
                 {
@@ -124,14 +133,15 @@ public class OpenAiArchitectClient {
                 }
                 
                 ARCHITECTURAL EXCELLENCE RULES:
-                1. Rich geometric detail! Combine full blocks with pillar framing, overhanging roofs using stairs + upside-down stairs ("top") + slabs, recessed glass panes with trapdoor shutters & slab flower sills + flower pots, stone wall balustrades, hanging lanterns on chains, and foliage/ivy accents.
-                2. NEVER float! Always use pillarDown(...) or groundY(x, z) so foundations and stilts root cleanly into slopes and waterbeds.
-                3. Clear intersecting foliage inside the building envelope with clear(...) before building.
+                1. Rich geometric detail! Combine full blocks with pillar framing, overhanging roofs using stairs + upside-down stairs ("top") + slabs, recessed glass panes with trapdoor shutters & slab flower sills + flower pots, stone wall balustrades, hanging lanterns on chains, decor furniture, and foliage/ivy accents.
+                %s
+                3. Clear intersecting blocks inside the building envelope with clear(...) before building.
                 4. When the user requests edits (or attaches a 3D screenshot), return the COMPLETE updated VoxelScript.
                 """.formatted(
                 innerBox.sizeX() - 1, innerBox.sizeY() - 1, innerBox.sizeZ() - 1,
                 innerBox.sizeX(), innerBox.sizeY(), innerBox.sizeZ(),
-                worldContextJson
+                contextSection,
+                groundingRule
         );
     }
 

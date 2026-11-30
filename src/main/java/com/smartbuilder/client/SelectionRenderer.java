@@ -48,12 +48,16 @@ public final class SelectionRenderer {
     }
 
     private static void renderWandSelection(RenderLevelStageEvent event, WandSelectionData data) {
-        // Outer box (Cyan / Blue)
-        if (data.getOuterBox().isPresent()) {
-            renderBox(event, data.getOuterBox().get(), 0.2f, 0.85f, 1.0f, 0.95f);
-        } else {
-            data.outerPos1().ifPresent(p -> renderSingleBlock(event, p, 0.2f, 0.85f, 1.0f, 0.95f));
-            data.outerPos2().ifPresent(p -> renderSingleBlock(event, p, 0.2f, 0.85f, 1.0f, 0.95f));
+        // Outer box (Cyan / Blue) — only shown in Dual Environment Mode
+        if (!data.soloMode()) {
+            if (data.getOuterBox().isPresent()) {
+                renderBox(event, data.getOuterBox().get(), 0.2f, 0.85f, 1.0f, 0.95f);
+            } else {
+                data.outerPos1().ifPresent(p -> renderSingleBlock(event, p, 0.2f, 0.85f, 1.0f, 0.95f));
+                data.outerPos2().ifPresent(p -> renderSingleBlock(event, p, 0.2f, 0.85f, 1.0f, 0.95f));
+            }
+            data.outerPos1().ifPresent(p -> renderSingleBlock(event, p, 0.0f, 0.6f, 1.0f, 0.85f));
+            data.outerPos2().ifPresent(p -> renderSingleBlock(event, p, 0.4f, 0.95f, 1.0f, 0.85f));
         }
 
         // Inner box (Bright Green)
@@ -64,9 +68,6 @@ public final class SelectionRenderer {
             data.innerPos2().ifPresent(p -> renderSingleBlock(event, p, 0.25f, 1.0f, 0.35f, 0.98f));
         }
 
-        // Corner markers
-        data.outerPos1().ifPresent(p -> renderSingleBlock(event, p, 0.0f, 0.6f, 1.0f, 0.85f));
-        data.outerPos2().ifPresent(p -> renderSingleBlock(event, p, 0.4f, 0.95f, 1.0f, 0.85f));
         data.innerPos1().ifPresent(p -> renderSingleBlock(event, p, 0.1f, 0.9f, 0.2f, 0.9f));
         data.innerPos2().ifPresent(p -> renderSingleBlock(event, p, 0.6f, 1.0f, 0.3f, 0.9f));
     }

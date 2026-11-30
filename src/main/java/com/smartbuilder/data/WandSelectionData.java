@@ -11,6 +11,7 @@ import java.util.Optional;
 
 public record WandSelectionData(
         Mode mode,
+        boolean soloMode,
         Optional<BlockPos> outerPos1,
         Optional<BlockPos> outerPos2,
         Optional<BlockPos> innerPos1,
@@ -45,6 +46,7 @@ public record WandSelectionData(
 
     public static final WandSelectionData EMPTY = new WandSelectionData(
             Mode.OUTER,
+            false,
             Optional.empty(),
             Optional.empty(),
             Optional.empty(),
@@ -53,6 +55,7 @@ public record WandSelectionData(
 
     public static final Codec<WandSelectionData> CODEC = RecordCodecBuilder.create(instance -> instance.group(
             Mode.CODEC.optionalFieldOf("mode", Mode.OUTER).forGetter(WandSelectionData::mode),
+            Codec.BOOL.optionalFieldOf("solo_mode", false).forGetter(WandSelectionData::soloMode),
             BlockPos.CODEC.optionalFieldOf("outer_pos1").forGetter(WandSelectionData::outerPos1),
             BlockPos.CODEC.optionalFieldOf("outer_pos2").forGetter(WandSelectionData::outerPos2),
             BlockPos.CODEC.optionalFieldOf("inner_pos1").forGetter(WandSelectionData::innerPos1),
@@ -61,6 +64,7 @@ public record WandSelectionData(
 
     public static final StreamCodec<ByteBuf, WandSelectionData> STREAM_CODEC = StreamCodec.composite(
             Mode.STREAM_CODEC, WandSelectionData::mode,
+            ByteBufCodecs.BOOL, WandSelectionData::soloMode,
             ByteBufCodecs.optional(BlockPos.STREAM_CODEC), WandSelectionData::outerPos1,
             ByteBufCodecs.optional(BlockPos.STREAM_CODEC), WandSelectionData::outerPos2,
             ByteBufCodecs.optional(BlockPos.STREAM_CODEC), WandSelectionData::innerPos1,
@@ -69,22 +73,28 @@ public record WandSelectionData(
     );
 
     public WandSelectionData withToggledMode() {
-        return new WandSelectionData(mode.toggle(), outerPos1, outerPos2, innerPos1, innerPos2);
+        return new WandSelectionData(mode.toggle(), soloMode, outerPos1, outerPos2, innerPos1, innerPos2);
+    }
+
+    public WandSelectionData withToggledSoloMode() {
+        boolean nextSolo = !soloMode;
+        Mode nextMode = nextSolo ? Mode.INNER : mode;
+        return new WandSelectionData(nextMode, nextSolo, outerPos1, outerPos2, innerPos1, innerPos2);
     }
 
     public WandSelectionData withPos1(BlockPos pos) {
-        if (mode == Mode.OUTER) {
-            return new WandSelectionData(mode, Optional.of(pos.immutable()), outerPos2, innerPos1, innerPos2);
+        if (!soloMode && mode == Mode.OUTER) {
+            return new WandSelectionData(mode, soloMode, Optional.of(pos.immutable()), outerPos2, innerPos1, innerPos2);
         } else {
-            return new WandSelectionData(mode, outerPos1, outerPos2, Optional.of(pos.immutable()), innerPos2);
+            return new WandSelectionData(mode, soloMode, outerPos1, outerPos2, Optional.of(pos.immutable()), innerPos2);
         }
     }
 
     public WandSelectionData withPos2(BlockPos pos) {
-        if (mode == Mode.OUTER) {
-            return new WandSelectionData(mode, outerPos1, Optional.of(pos.immutable()), innerPos1, innerPos2);
+        if (!soloMode && mode == Mode.OUTER) {
+            return new WandSelectionData(mode, soloMode, outerPos1, Optional.of(pos.immutable()), innerPos1, innerPos2);
         } else {
-            return new WandSelectionData(mode, outerPos1, outerPos2, innerPos1, Optional.of(pos.immutable()));
+            return new WandSelectionData(mode, soloMode, outerPos1, outerPos2, innerPos1, Optional.of(pos.immutable()));
         }
     }
 
@@ -103,6 +113,9 @@ public record WandSelectionData(
     }
 
     public boolean isReadyForAi() {
+        if (soloMode) {
+            return getInnerBox().isPresent();
+        }
         return getOuterBox().isPresent() && getInnerBox().isPresent();
     }
 }
