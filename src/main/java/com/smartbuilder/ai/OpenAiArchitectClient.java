@@ -352,7 +352,7 @@ public class OpenAiArchitectClient {
 
         byte[] bodyBytes = payload.toString().getBytes(StandardCharsets.UTF_8);
 
-        int effectiveTimeoutSec = Math.max(timeoutSec, 180);
+        int effectiveTimeoutSec = Math.max(15, timeoutSec);
 
         return CompletableFuture.supplyAsync(() -> {
             HttpURLConnection conn = null;
