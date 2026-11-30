@@ -83,7 +83,6 @@ public class PonderPreviewScreen extends Screen {
     private Button sendShapeButton;
     private Button paintButton;
     private Button captureButton;
-    private Button demoButton;
     private Button undoButton;
     private Button clearSessionButton;
     private Button settingsToggleButton;
@@ -366,17 +365,12 @@ public class PonderPreviewScreen extends Screen {
                 b -> exportLitematicSchematic()
         ).bounds(panelX + 10 + halfW, bottomY, rightHalfW, 18).build());
 
-        // Action row 2: [截取演示图] [演示]
+        // Action row 2: full-width [截取演示图] button
         int row2Y = bottomY - 21;
         captureButton = addRenderableWidget(Button.builder(
                 captureBtnLabel(),
                 b -> toggleOrCaptureScreenshot()
-        ).bounds(panelX + 6, row2Y, halfW, 18).build());
-
-        demoButton = addRenderableWidget(Button.builder(
-                Component.translatable("screen.smartbuilder.ponder.demo"),
-                b -> loadDemoBuilding()
-        ).bounds(panelX + 10 + halfW, row2Y, rightHalfW, 18).build());
+        ).bounds(panelX + 6, row2Y, panelW - 12, 18).build());
 
         // Action row 1: [阶段1: 造型/修改] [阶段2: AI涂装]
         int row1Y = row2Y - 21;
@@ -454,7 +448,6 @@ public class PonderPreviewScreen extends Screen {
         sendShapeButton.visible = !showingSettings;
         paintButton.visible = !showingSettings;
         captureButton.visible = !showingSettings;
-        demoButton.visible = !showingSettings;
         createBlueprintButton.visible = !showingSettings;
         exportLitematicButton.visible = !showingSettings;
         clearSessionButton.visible = !showingSettings;
@@ -549,24 +542,6 @@ public class PonderPreviewScreen extends Screen {
         } catch (Exception e) {
             session.chatLog.add(Component.literal("Screenshot error: " + e.getMessage()).withStyle(ChatFormatting.RED));
         }
-    }
-
-    private void loadDemoBuilding() {
-        session.pushUndoSnapshot();
-        BlueprintDslCompiler.DemoBundle demo = BlueprintDslCompiler.buildDemoStructure(
-                Minecraft.getInstance().level,
-                innerBox,
-                session.extractedContext.suggestedGroundYLocal()
-        );
-        session.currentTitle = demo.title();
-        session.currentShape = demo.shapeResult();
-        session.currentPalette = demo.defaultPalette();
-        session.whiteboxMode = false;
-        rebuildPreviewBlocksFromSession();
-
-        session.chatLog.add(Component.literal("[" + demo.title() + "] " + demo.summary()).withStyle(ChatFormatting.GREEN));
-        session.chatLog.add(Component.translatable("screen.smartbuilder.ponder.diff_ready", currentDiffCount)
-                .withStyle(ChatFormatting.AQUA));
     }
 
     private void sendShapePromptToAi() {

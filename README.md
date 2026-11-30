@@ -44,7 +44,6 @@
 - **Multimodal 3D Screenshot**: One-click **Capture 3D** crops the live 3D viewport and attaches it (`image_url`) for vision-capable models (GPT-4o, Gemini, Qwen-VL, etc.).
 - **Background Generation**: Submit a prompt and press `ESC` to keep playing! Live SSE streaming progress displays on your ActionBar, milestone notifications appear in game chat, and a chime plays upon completion.
 - **Persistent Session & Undo**: Closing the GUI preserves your 3D preview, scrollable chat history, fixed per-building `conversationId`, lightweight follow-up edits, and a 20-step Undo stack.
-- **Built-in Demo**: Click **Demo** to test the entire 3D preview → export workflow immediately without configuring an API key.
 
 ### 4. Standalone Blueprint Cannon & `.litematic` Export
 - **Diff Blueprint & Blueprint Cannon**: Exports only inner-box blocks that differ from the real world, sorted bottom-to-top, into a **Smart Blueprint** item. Insert it into the **Blueprint Cannon**, supply blocks via its 3×3 buffer or any **adjacent chest/barrel** (or toggle **Free Mode** in Creative), and fire — complete with parabolic particle arcs and **1-tick/block Turbo Mode (20 blocks/sec)**.
