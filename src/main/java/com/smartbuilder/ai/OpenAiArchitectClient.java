@@ -9,16 +9,20 @@ import com.smartbuilder.data.SelectionBox;
 import net.minecraft.world.level.Level;
 import org.jetbrains.annotations.Nullable;
 
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
 import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.time.Duration;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 /**
@@ -49,9 +53,11 @@ public class OpenAiArchitectClient {
     private final SelectionBox innerBox;
     private final String worldContextJson;
 
-    private static final HttpClient HTTP_CLIENT = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(15))
-            .build();
+    private static final ExecutorService IO_EXECUTOR = Executors.newCachedThreadPool(r -> {
+        Thread t = new Thread(r, "SmartBuilder-AI-Worker");
+        t.setDaemon(true);
+        return t;
+    });
 
     public OpenAiArchitectClient(SelectionBox innerBox, String worldContextJson) {
         this.innerBox = innerBox;
@@ -164,7 +170,7 @@ public class OpenAiArchitectClient {
         report(progressCallback, "[1/4] 正在发送造型请求给 AI（模型: " + SmartBuilderConfig.CLIENT.modelName.get().trim() + "）...");
         long startMs = System.currentTimeMillis();
 
-        return sendChatCompletion(snapshot, textContent, screenshotBase64)
+        return sendChatCompletion(snapshot, textContent, screenshotBase64, progressCallback)
                 .thenApply(assistantContent -> {
                     long elapsedMs = System.currentTimeMillis() - startMs;
                     SmartBuilderDebugLog.logSection("STAGE 1 RAW AI RESPONSE (" + elapsedMs + " ms)", assistantContent);
@@ -246,7 +252,7 @@ public class OpenAiArchitectClient {
         report(progressCallback, "[1/3] 正在发送涂装请求给 AI（共 " + tagShapes.size() + " 个建筑部位）...");
         long startMs = System.currentTimeMillis();
 
-        return sendChatCompletion(paintMsgs, userText.toString(), screenshotBase64)
+        return sendChatCompletion(paintMsgs, userText.toString(), screenshotBase64, progressCallback)
                 .thenApply(assistantContent -> {
                     long elapsedMs = System.currentTimeMillis() - startMs;
                     SmartBuilderDebugLog.logSection("STAGE 2 RAW AI RESPONSE (" + elapsedMs + " ms)", assistantContent);
@@ -292,7 +298,8 @@ public class OpenAiArchitectClient {
     private CompletableFuture<String> sendChatCompletion(
             List<ChatMessage> priorMessages,
             String userText,
-            @Nullable String screenshotBase64
+            @Nullable String screenshotBase64,
+            @Nullable Consumer<String> progressCallback
     ) {
         String endpoint = SmartBuilderConfig.CLIENT.apiEndpoint.get().trim();
         String apiKey = SmartBuilderConfig.CLIENT.apiKey.get().trim();
@@ -340,32 +347,69 @@ public class OpenAiArchitectClient {
         messagesArr.add(userMsgObj);
         payload.add("messages", messagesArr);
 
-        HttpRequest.Builder reqBuilder = HttpRequest.newBuilder()
-                .uri(URI.create(endpoint))
-                .timeout(Duration.ofSeconds(timeoutSec))
-                .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(payload.toString()));
+        byte[] bodyBytes = payload.toString().getBytes(StandardCharsets.UTF_8);
 
-        if (!apiKey.isEmpty()) {
-            reqBuilder.header("Authorization", "Bearer " + apiKey);
+        return CompletableFuture.supplyAsync(() -> {
+            HttpURLConnection conn = null;
+            try {
+                SmartBuilderDebugLog.logInfo("Opening HTTP/1.1 connection to " + endpoint + " (payload " + bodyBytes.length + " bytes)");
+                conn = (HttpURLConnection) URI.create(endpoint).toURL().openConnection();
+                conn.setRequestMethod("POST");
+                conn.setConnectTimeout(15_000);
+                conn.setReadTimeout(timeoutSec * 1000);
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+                conn.setRequestProperty("Accept", "application/json");
+                if (!apiKey.isEmpty()) {
+                    conn.setRequestProperty("Authorization", "Bearer " + apiKey);
+                }
+
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(bodyBytes);
+                    os.flush();
+                }
+
+                int status = conn.getResponseCode();
+                SmartBuilderDebugLog.logInfo("Received HTTP status: " + status);
+
+                InputStream is = (status >= 200 && status < 300) ? conn.getInputStream() : conn.getErrorStream();
+                String respBody = readAllUtf8(is);
+
+                if (status < 200 || status >= 300) {
+                    SmartBuilderDebugLog.logSection("HTTP ERROR " + status, respBody);
+                    throw new RuntimeException("HTTP " + status + ": " + truncate(respBody, 240));
+                }
+
+                JsonObject body = JsonParser.parseString(respBody).getAsJsonObject();
+                JsonArray choices = body.getAsJsonArray("choices");
+                if (choices == null || choices.isEmpty()) {
+                    SmartBuilderDebugLog.logSection("EMPTY AI CHOICES", respBody);
+                    throw new RuntimeException("AI returned empty choices");
+                }
+                return choices.get(0).getAsJsonObject()
+                        .getAsJsonObject("message")
+                        .get("content").getAsString();
+            } catch (Throwable t) {
+                SmartBuilderDebugLog.logError("HTTP request failed", t);
+                throw (t instanceof RuntimeException re) ? re : new RuntimeException(t.getMessage(), t);
+            } finally {
+                if (conn != null) {
+                    conn.disconnect();
+                }
+            }
+        }, IO_EXECUTOR).orTimeout(timeoutSec + 10L, TimeUnit.SECONDS);
+    }
+
+    private static String readAllUtf8(@Nullable InputStream is) throws Exception {
+        if (is == null) return "";
+        try (InputStream in = is; ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                bos.write(buf, 0, n);
+            }
+            return bos.toString(StandardCharsets.UTF_8);
         }
-
-        return HTTP_CLIENT.sendAsync(reqBuilder.build(), HttpResponse.BodyHandlers.ofString())
-                .thenApply(response -> {
-                    if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                        SmartBuilderDebugLog.logSection("HTTP ERROR " + response.statusCode(), response.body());
-                        throw new RuntimeException("HTTP " + response.statusCode() + ": " + truncate(response.body(), 240));
-                    }
-                    JsonObject body = JsonParser.parseString(response.body()).getAsJsonObject();
-                    JsonArray choices = body.getAsJsonArray("choices");
-                    if (choices == null || choices.isEmpty()) {
-                        SmartBuilderDebugLog.logSection("EMPTY AI CHOICES", response.body());
-                        throw new RuntimeException("AI returned empty choices");
-                    }
-                    return choices.get(0).getAsJsonObject()
-                            .getAsJsonObject("message")
-                            .get("content").getAsString();
-                });
     }
 
     public void resetHistory() {

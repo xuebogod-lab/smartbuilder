@@ -234,10 +234,13 @@ public class PonderPreviewScreen extends Screen {
         panelW = this.width - panelX - margin;
         panelH = vpH;
 
-        // Viewport bottom toolbar (2 compact rows if narrow, or 1 clean row)
+        // Viewport bottom toolbar: dynamically fit all 4 buttons strictly inside vpW
         int barY2 = vpY + vpH - 22;
-        int barY1 = vpY + vpH - 44;
+        int barY1 = vpY + vpH - 43;
 
+        int innerVpW = vpW - 12;
+        int btnGap = 3;
+        int b4W = (innerVpW - btnGap * 3) / 4;
         int bx = vpX + 6;
         contextToggleButton = addRenderableWidget(Button.builder(
                 contextBtnLabel(),
@@ -245,8 +248,8 @@ public class PonderPreviewScreen extends Screen {
                     session.showOuterContext = !session.showOuterContext;
                     b.setMessage(contextBtnLabel());
                     rebuildRenderCache();
-                }).bounds(bx, barY2, 66, 18).build());
-        bx += 69;
+                }).bounds(bx, barY2, b4W, 18).build());
+        bx += b4W + btnGap;
 
         diffToggleButton = addRenderableWidget(Button.builder(
                 diffBtnLabel(),
@@ -254,23 +257,24 @@ public class PonderPreviewScreen extends Screen {
                     session.diffOnlyMode = !session.diffOnlyMode;
                     b.setMessage(diffBtnLabel());
                     rebuildRenderCache();
-                }).bounds(bx, barY2, 64, 18).build());
-        bx += 67;
+                }).bounds(bx, barY2, b4W, 18).build());
+        bx += b4W + btnGap;
 
         stageViewToggleButton = addRenderableWidget(Button.builder(
                 stageViewBtnLabel(),
                 b -> {
                     session.whiteboxMode = !session.whiteboxMode;
                     rebuildPreviewBlocksFromSession();
-                }).bounds(bx, barY2, 54, 18).build());
-        bx += 57;
+                }).bounds(bx, barY2, b4W, 18).build());
+        bx += b4W + btnGap;
 
+        int lastW = (vpX + vpW - 6) - bx;
         scopeToggleButton = addRenderableWidget(Button.builder(
                 scopeBtnLabel(),
                 b -> {
                     session.paletteScope = session.paletteScope.next();
                     rebuildPreviewBlocksFromSession();
-                }).bounds(bx, barY2, 66, 18).build());
+                }).bounds(bx, barY2, lastW, 18).build());
 
         // Row above bottom bar: slice & reset view
         int rx = vpX + 6;
@@ -308,30 +312,33 @@ public class PonderPreviewScreen extends Screen {
                     session.panY = 0.0f;
                 }).bounds(rx, barY1, 46, 18).build());
 
-        // Right Panel top buttons: [撤销] [清空] [API 配置]
+        // Right Panel top row: Title on left + [API 配置] on right (zero overlap)
         settingsToggleButton = addRenderableWidget(Button.builder(
                 Component.translatable("screen.smartbuilder.ponder.api_settings"),
                 b -> {
                     showingSettings = !showingSettings;
                     updatePanelVisibility();
-                }).bounds(panelX + panelW - 50, panelY + 4, 46, 18).build());
+                }).bounds(panelX + panelW - 54, panelY + 4, 48, 16).build());
 
-        clearSessionButton = addRenderableWidget(Button.builder(
-                Component.translatable("screen.smartbuilder.ponder.clear_all"),
-                b -> {
-                    session.clearAll();
-                    attachedScreenshotBase64 = null;
-                    if (captureButton != null) captureButton.setMessage(captureBtnLabel());
-                    rebuildPreviewBlocksFromSession();
-                }).bounds(panelX + panelW - 84, panelY + 4, 32, 18).build());
-
+        // Right Panel sub-toolbar: [撤销] and [清空] cleanly separated below title
+        int topHalfW = (panelW - 16) / 2;
         undoButton = addRenderableWidget(Button.builder(
                 Component.translatable("screen.smartbuilder.ponder.undo"),
                 b -> {
                     if (session.undo()) {
                         rebuildPreviewBlocksFromSession();
                     }
-                }).bounds(panelX + panelW - 118, panelY + 4, 32, 18).build());
+                }).bounds(panelX + 6, panelY + 23, topHalfW, 16).build());
+
+        clearSessionButton = addRenderableWidget(Button.builder(
+                Component.translatable("screen.smartbuilder.ponder.clear_all"),
+                b -> {
+                    isThinking = false;
+                    session.clearAll();
+                    attachedScreenshotBase64 = null;
+                    if (captureButton != null) captureButton.setMessage(captureBtnLabel());
+                    rebuildPreviewBlocksFromSession();
+                }).bounds(panelX + 10 + topHalfW, panelY + 23, panelW - 16 - topHalfW, 16).build());
 
         // Right Panel bottom controls
         int bottomY = panelY + panelH - 22;
@@ -788,8 +795,8 @@ public class PonderPreviewScreen extends Screen {
     }
 
     private void renderChatHistory(GuiGraphics graphics) {
-        int chatTop = panelY + 28;
-        int chatBottom = panelY + panelH - 92;
+        int chatTop = panelY + 42;
+        int chatBottom = panelY + panelH - 90;
         int maxWidth = panelW - 16;
 
         graphics.fill(panelX + 5, chatTop, panelX + panelW - 5, chatBottom, 0x880B1018);
