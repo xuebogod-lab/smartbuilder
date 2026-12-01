@@ -376,8 +376,15 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
 
     @Override
     public CompoundTag getUpdateTag(HolderLookup.Provider registries) {
+        // Only sync lightweight UI/status metadata to clients on chunk load!
+        // Never serialize the full Inventory (which may hold large Blueprint items) into chunk packets,
+        // avoiding Minecraft's 2MB NbtAccounter network packet limit.
         CompoundTag tag = new CompoundTag();
-        saveAdditional(tag, registries);
+        tag.putBoolean("Running", running);
+        tag.putBoolean("HighSpeedMode", highSpeedMode);
+        tag.putInt("CurrentIndex", currentIndex);
+        tag.putInt("StatusCode", statusCode);
+        tag.putString("MissingMaterial", missingMaterialName);
         return tag;
     }
 
