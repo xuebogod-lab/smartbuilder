@@ -141,12 +141,12 @@ public class MasterArchitectMachineScreen extends Screen {
         }
     }
 
-    private int east() { return parseNonNeg(eastInput, MasterArchitectMachineBlockEntity.MAX_FACE_EXTENT); }
-    private int west() { return parseNonNeg(westInput, MasterArchitectMachineBlockEntity.MAX_FACE_EXTENT); }
-    private int up() { return parseNonNeg(upInput, MasterArchitectMachineBlockEntity.MAX_FACE_EXTENT); }
-    private int down() { return parseNonNeg(downInput, MasterArchitectMachineBlockEntity.MAX_FACE_EXTENT); }
-    private int south() { return parseNonNeg(southInput, MasterArchitectMachineBlockEntity.MAX_FACE_EXTENT); }
-    private int north() { return parseNonNeg(northInput, MasterArchitectMachineBlockEntity.MAX_FACE_EXTENT); }
+    private int east() { return parseNonNeg(eastInput, MasterArchitectMachineBlockEntity.getMaxFaceExtent()); }
+    private int west() { return parseNonNeg(westInput, MasterArchitectMachineBlockEntity.getMaxFaceExtent()); }
+    private int up() { return parseNonNeg(upInput, MasterArchitectMachineBlockEntity.getMaxFaceExtent()); }
+    private int down() { return parseNonNeg(downInput, MasterArchitectMachineBlockEntity.getMaxFaceExtent()); }
+    private int south() { return parseNonNeg(southInput, MasterArchitectMachineBlockEntity.getMaxFaceExtent()); }
+    private int north() { return parseNonNeg(northInput, MasterArchitectMachineBlockEntity.getMaxFaceExtent()); }
     private int outerMargin() { return parseNonNeg(outerMarginInput, MasterArchitectMachineBlockEntity.MAX_OUTER_MARGIN); }
 
     private void saveToServer() {

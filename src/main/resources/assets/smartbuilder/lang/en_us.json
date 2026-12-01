@@ -24,9 +24,7 @@
   "message.smartbuilder.wand.inner_too_large": "Inner box volume too large (%d > limit %d).",
   "message.smartbuilder.blueprint.created": "Created diff blueprint '%s' (%d changed blocks). Place it in a Blueprint Cannon!",
 
-  "tooltip.smartbuilder.master_machine.tier": "★ Nether Star Tier · Master Architect Agent",
-  "tooltip.smartbuilder.master_machine.desc": "Place on the ground as origin; configure 6 outward face distances to build with Rhino ES6 + ArchLib Agent!",
-  "tooltip.smartbuilder.master_machine.usage": "Features live world wireframe preview, 6-stage pipeline & auto voxel diagnostics",
+  "tooltip.smartbuilder.master_machine.lore": "Imbued with the power of a Nether Star, this architect machine wields far greater capabilities.",
   "tooltip.smartbuilder.creative_cannon.tier": "★ Creative Exclusive · Free Ultra-Fast Printer",
   "tooltip.smartbuilder.creative_cannon.desc": "Consumes zero materials; prints %d blocks/tick (configurable)",
   "tooltip.smartbuilder.wand.mode": "Mode: %s",
@@ -148,6 +146,7 @@
   "smartbuilder.configuration.general": "Selection & Blueprint Cannon",
   "smartbuilder.configuration.maxOuterVolume": "Standard Wand Max Outer Volume",
   "smartbuilder.configuration.maxInnerVolume": "Standard Wand Max Inner Volume",
+  "smartbuilder.configuration.masterMachineMaxFaceRange": "Master Machine Max Face Range",
   "smartbuilder.configuration.masterMaxOuterVolume": "Master Machine Max Outer Volume",
   "smartbuilder.configuration.masterMaxInnerVolume": "Master Machine Max Inner Volume",
   "smartbuilder.configuration.cannonTicksPerBlock": "Standard Cannon Ticks Per Block",

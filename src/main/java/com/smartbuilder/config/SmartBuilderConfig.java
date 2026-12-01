@@ -63,6 +63,7 @@ public class SmartBuilderConfig {
     public static class Common {
         public final ModConfigSpec.IntValue maxOuterVolume;
         public final ModConfigSpec.IntValue maxInnerVolume;
+        public final ModConfigSpec.IntValue masterMachineMaxFaceRange;
         public final ModConfigSpec.IntValue masterMaxOuterVolume;
         public final ModConfigSpec.IntValue masterMaxInnerVolume;
         public final ModConfigSpec.IntValue cannonTicksPerBlock;
@@ -80,13 +81,17 @@ public class SmartBuilderConfig {
                     .comment("Maximum allowed volume (blocks) for the inner build selection box (Standard Wand)")
                     .defineInRange("maxInnerVolume", 65536, 8, 524288);
 
+            masterMachineMaxFaceRange = builder
+                    .comment("Maximum outward expansion distance (blocks) per face for the Master Architect Machine (range 8-512)")
+                    .defineInRange("masterMachineMaxFaceRange", 128, 8, 512);
+
             masterMaxOuterVolume = builder
                     .comment("Maximum allowed volume (blocks) for the outer context box (Master Architect Machine)")
-                    .defineInRange("masterMaxOuterVolume", 1048576, 64, 4194304);
+                    .defineInRange("masterMaxOuterVolume", 1048576, 64, 16777216);
 
             masterMaxInnerVolume = builder
                     .comment("Maximum allowed volume (blocks) for the inner build box (Master Architect Machine)")
-                    .defineInRange("masterMaxInnerVolume", 524288, 8, 2097152);
+                    .defineInRange("masterMaxInnerVolume", 524288, 8, 16777216);
 
             cannonTicksPerBlock = builder
                     .comment("How many game ticks between each block fired by the Standard Blueprint Cannon (20 ticks = 1 second)")

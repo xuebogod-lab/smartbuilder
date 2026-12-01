@@ -24,9 +24,7 @@
   "message.smartbuilder.wand.inner_too_large": "内圈体积过大（%d > 上限 %d），请适当缩小选区。",
   "message.smartbuilder.blueprint.created": "已生成差异蓝图「%s」（共 %d 个变动方块），可放入蓝图大炮自动建造！",
 
-  "tooltip.smartbuilder.master_machine.tier": "★ 下界之星级 · 大师建筑 Agent",
-  "tooltip.smartbuilder.master_machine.desc": "放置在地面作为原点，右键配置六个方向扩展距离，启动 Rhino ES6 + ArchLib 大师 Agent 建造！",
-  "tooltip.smartbuilder.master_machine.usage": "支持实时世界线框预览、6阶段营造与本地体素自动体检修复",
+  "tooltip.smartbuilder.master_machine.lore": "吸取了下界之星的力量，建筑机器拥有更强大的能力。",
   "tooltip.smartbuilder.creative_cannon.tier": "★ 创造专属 · 免材料极速打印",
   "tooltip.smartbuilder.creative_cannon.desc": "无需消耗任何方块，每 tick 打印 %d 格（可在配置文件中调整）",
   "tooltip.smartbuilder.wand.mode": "当前模式：%s",
@@ -148,6 +146,7 @@
   "smartbuilder.configuration.general": "选区与蓝图大炮设置",
   "smartbuilder.configuration.maxOuterVolume": "普通权杖外圈最大体积",
   "smartbuilder.configuration.maxInnerVolume": "普通权杖内圈最大体积",
+  "smartbuilder.configuration.masterMachineMaxFaceRange": "大师建筑机器单向最大扩展范围",
   "smartbuilder.configuration.masterMaxOuterVolume": "大师机器外圈最大体积",
   "smartbuilder.configuration.masterMaxInnerVolume": "大师机器内圈最大体积",
   "smartbuilder.configuration.cannonTicksPerBlock": "普通蓝图大炮发射间隔（Tick）",

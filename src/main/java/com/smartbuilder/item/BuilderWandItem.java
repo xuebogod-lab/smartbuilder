@@ -204,28 +204,13 @@ public class BuilderWandItem extends Item {
     @Override
     public void appendHoverText(ItemStack stack, TooltipContext context, List<Component> tooltip, TooltipFlag flag) {
         WandSelectionData data = getSelection(stack);
-        tooltip.add(Component.translatable("tooltip.smartbuilder.wand.mode", activeSelectionLabel(data))
-                .withStyle(ChatFormatting.GRAY));
-        tooltip.add(Component.translatable("tooltip.smartbuilder.wand.controls_style")
-                .withStyle(ChatFormatting.DARK_GRAY));
-        tooltip.add(Component.translatable("tooltip.smartbuilder.wand.controls_mode")
-                .withStyle(ChatFormatting.DARK_GRAY));
-        tooltip.add(Component.translatable("tooltip.smartbuilder.wand.controls_select")
-                .withStyle(ChatFormatting.DARK_GRAY));
-        tooltip.add(Component.translatable("tooltip.smartbuilder.wand.controls_open")
-                .withStyle(ChatFormatting.DARK_GRAY));
-
-        if (!data.soloMode()) {
-            data.getOuterBox().ifPresent(box -> tooltip.add(
-                    Component.translatable("tooltip.smartbuilder.wand.outer_box",
-                                    box.sizeX(), box.sizeY(), box.sizeZ())
-                            .withStyle(ChatFormatting.AQUA)
-            ));
+        if (data.soloMode()) {
+            tooltip.add(Component.translatable("mode.smartbuilder.solo")
+                    .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD));
+        } else {
+            tooltip.add(Component.translatable("mode.smartbuilder.dual")
+                    .withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD));
+            tooltip.add(modeComponent(data.mode()));
         }
-        data.getInnerBox().ifPresent(box -> tooltip.add(
-                Component.translatable("tooltip.smartbuilder.wand.inner_box",
-                                box.sizeX(), box.sizeY(), box.sizeZ())
-                        .withStyle(ChatFormatting.GREEN)
-        ));
     }
 }

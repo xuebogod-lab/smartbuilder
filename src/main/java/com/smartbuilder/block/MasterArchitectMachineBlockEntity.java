@@ -1,6 +1,7 @@
 package com.smartbuilder.block;
 
 import com.smartbuilder.SmartBuilderMod;
+import com.smartbuilder.config.SmartBuilderConfig;
 import com.smartbuilder.data.SelectionBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
@@ -18,8 +19,15 @@ import org.jetbrains.annotations.Nullable;
  */
 public class MasterArchitectMachineBlockEntity extends BlockEntity {
 
-    public static final int MAX_FACE_EXTENT = 256;
     public static final int MAX_OUTER_MARGIN = 32;
+
+    public static int getMaxFaceExtent() {
+        try {
+            return SmartBuilderConfig.COMMON.masterMachineMaxFaceRange.get();
+        } catch (IllegalStateException e) {
+            return 128;
+        }
+    }
 
     private int eastPosX = 16;
     private int westNegX = 16;
@@ -73,12 +81,13 @@ public class MasterArchitectMachineBlockEntity extends BlockEntity {
             int east, int west, int up, int down, int south, int north,
             int outerMargin, boolean soloMode, boolean showBounds
     ) {
-        this.eastPosX = clamp(east, 0, MAX_FACE_EXTENT);
-        this.westNegX = clamp(west, 0, MAX_FACE_EXTENT);
-        this.upPosY = clamp(up, 0, MAX_FACE_EXTENT);
-        this.downNegY = clamp(down, 0, MAX_FACE_EXTENT);
-        this.southPosZ = clamp(south, 0, MAX_FACE_EXTENT);
-        this.northNegZ = clamp(north, 0, MAX_FACE_EXTENT);
+        int maxFace = getMaxFaceExtent();
+        this.eastPosX = clamp(east, 0, maxFace);
+        this.westNegX = clamp(west, 0, maxFace);
+        this.upPosY = clamp(up, 0, maxFace);
+        this.downNegY = clamp(down, 0, maxFace);
+        this.southPosZ = clamp(south, 0, maxFace);
+        this.northNegZ = clamp(north, 0, maxFace);
         this.outerMargin = clamp(outerMargin, 0, MAX_OUTER_MARGIN);
         this.soloMode = soloMode;
         this.showBounds = showBounds;
@@ -109,12 +118,13 @@ public class MasterArchitectMachineBlockEntity extends BlockEntity {
     @Override
     protected void loadAdditional(CompoundTag tag, HolderLookup.Provider registries) {
         super.loadAdditional(tag, registries);
-        if (tag.contains("EastPosX")) eastPosX = clamp(tag.getInt("EastPosX"), 0, MAX_FACE_EXTENT);
-        if (tag.contains("WestNegX")) westNegX = clamp(tag.getInt("WestNegX"), 0, MAX_FACE_EXTENT);
-        if (tag.contains("UpPosY")) upPosY = clamp(tag.getInt("UpPosY"), 0, MAX_FACE_EXTENT);
-        if (tag.contains("DownNegY")) downNegY = clamp(tag.getInt("DownNegY"), 0, MAX_FACE_EXTENT);
-        if (tag.contains("SouthPosZ")) southPosZ = clamp(tag.getInt("SouthPosZ"), 0, MAX_FACE_EXTENT);
-        if (tag.contains("NorthNegZ")) northNegZ = clamp(tag.getInt("NorthNegZ"), 0, MAX_FACE_EXTENT);
+        int maxFace = getMaxFaceExtent();
+        if (tag.contains("EastPosX")) eastPosX = clamp(tag.getInt("EastPosX"), 0, maxFace);
+        if (tag.contains("WestNegX")) westNegX = clamp(tag.getInt("WestNegX"), 0, maxFace);
+        if (tag.contains("UpPosY")) upPosY = clamp(tag.getInt("UpPosY"), 0, maxFace);
+        if (tag.contains("DownNegY")) downNegY = clamp(tag.getInt("DownNegY"), 0, maxFace);
+        if (tag.contains("SouthPosZ")) southPosZ = clamp(tag.getInt("SouthPosZ"), 0, maxFace);
+        if (tag.contains("NorthNegZ")) northNegZ = clamp(tag.getInt("NorthNegZ"), 0, maxFace);
         if (tag.contains("OuterMargin")) outerMargin = clamp(tag.getInt("OuterMargin"), 0, MAX_OUTER_MARGIN);
         if (tag.contains("SoloMode")) soloMode = tag.getBoolean("SoloMode");
         if (tag.contains("ShowBounds")) showBounds = tag.getBoolean("ShowBounds");

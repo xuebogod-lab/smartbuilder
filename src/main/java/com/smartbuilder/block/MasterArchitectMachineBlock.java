@@ -62,11 +62,7 @@ public class MasterArchitectMachineBlock extends BaseEntityBlock {
 
     @Override
     public void appendHoverText(ItemStack stack, Item.TooltipContext context, List<Component> tooltip, TooltipFlag flag) {
-        tooltip.add(Component.translatable("tooltip.smartbuilder.master_machine.tier")
-                .withStyle(ChatFormatting.LIGHT_PURPLE, ChatFormatting.BOLD));
-        tooltip.add(Component.translatable("tooltip.smartbuilder.master_machine.desc")
-                .withStyle(ChatFormatting.GOLD));
-        tooltip.add(Component.translatable("tooltip.smartbuilder.master_machine.usage")
-                .withStyle(ChatFormatting.GRAY));
+        tooltip.add(Component.translatable("tooltip.smartbuilder.master_machine.lore")
+                .withStyle(ChatFormatting.LIGHT_PURPLE));
     }
 }
