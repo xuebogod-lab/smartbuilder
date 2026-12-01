@@ -27,18 +27,6 @@ public class BuilderWandItem extends Item {
         super(properties);
     }
 
-    public boolean isMasterWand() {
-        return false;
-    }
-
-    protected int getMaxOuterVolume() {
-        return SmartBuilderConfig.COMMON.maxOuterVolume.get();
-    }
-
-    protected int getMaxInnerVolume() {
-        return SmartBuilderConfig.COMMON.maxInnerVolume.get();
-    }
-
     public static WandSelectionData getSelection(ItemStack stack) {
         return stack.getOrDefault(SmartBuilderMod.WAND_SELECTION.get(), WandSelectionData.EMPTY);
     }
@@ -151,11 +139,11 @@ public class BuilderWandItem extends Item {
             return InteractionResultHolder.fail(stack);
         }
 
-        if (!data.soloMode() && outer.volume() > getMaxOuterVolume()) {
+        if (!data.soloMode() && outer.volume() > SmartBuilderConfig.COMMON.maxOuterVolume.get()) {
             if (level.isClientSide()) {
                 player.displayClientMessage(
                         Component.translatable("message.smartbuilder.wand.outer_too_large",
-                                outer.volume(), getMaxOuterVolume())
+                                outer.volume(), SmartBuilderConfig.COMMON.maxOuterVolume.get())
                                 .withStyle(ChatFormatting.RED),
                         true
                 );
@@ -163,11 +151,11 @@ public class BuilderWandItem extends Item {
             return InteractionResultHolder.fail(stack);
         }
 
-        if (inner.volume() > getMaxInnerVolume()) {
+        if (inner.volume() > SmartBuilderConfig.COMMON.maxInnerVolume.get()) {
             if (level.isClientSide()) {
                 player.displayClientMessage(
                         Component.translatable("message.smartbuilder.wand.inner_too_large",
-                                inner.volume(), getMaxInnerVolume())
+                                inner.volume(), SmartBuilderConfig.COMMON.maxInnerVolume.get())
                                 .withStyle(ChatFormatting.RED),
                         true
                 );
@@ -176,7 +164,7 @@ public class BuilderWandItem extends Item {
         }
 
         if (level.isClientSide()) {
-            ClientHooks.openPonderPreviewScreen(outer, inner, data.soloMode(), isMasterWand());
+            ClientHooks.openPonderPreviewScreen(outer, inner, data.soloMode(), false);
         }
         return InteractionResultHolder.sidedSuccess(stack, level.isClientSide());
     }

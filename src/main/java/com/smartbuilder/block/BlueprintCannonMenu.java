@@ -83,7 +83,7 @@ public class BlueprintCannonMenu extends AbstractContainerMenu {
         return data.get(2);
     }
 
-    public boolean isFreeMode() {
+    public boolean isCreativeCannon() {
         return data.get(3) != 0;
     }
 
@@ -130,6 +130,7 @@ public class BlueprintCannonMenu extends AbstractContainerMenu {
 
     @Override
     public boolean stillValid(Player player) {
-        return stillValid(this.access, player, SmartBuilderMod.BLUEPRINT_CANNON_BLOCK.get());
+        return stillValid(this.access, player, SmartBuilderMod.BLUEPRINT_CANNON_BLOCK.get())
+                || stillValid(this.access, player, SmartBuilderMod.CREATIVE_BLUEPRINT_CANNON_BLOCK.get());
     }
 }

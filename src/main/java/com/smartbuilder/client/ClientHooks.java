@@ -1,5 +1,6 @@
 package com.smartbuilder.client;
 
+import com.smartbuilder.block.MasterArchitectMachineBlockEntity;
 import com.smartbuilder.data.SelectionBox;
 import net.minecraft.client.Minecraft;
 
@@ -9,5 +10,9 @@ public final class ClientHooks {
 
     public static void openPonderPreviewScreen(SelectionBox outerBox, SelectionBox innerBox, boolean soloMode, boolean masterMode) {
         Minecraft.getInstance().setScreen(new PonderPreviewScreen(outerBox, innerBox, soloMode, masterMode));
+    }
+
+    public static void openMasterMachineScreen(MasterArchitectMachineBlockEntity machine) {
+        Minecraft.getInstance().setScreen(new MasterArchitectMachineScreen(machine));
     }
 }

@@ -1,0 +1,7 @@
+{
+  "variants": {
+    "": {
+      "model": "smartbuilder:block/master_architect_machine"
+    }
+  }
+}

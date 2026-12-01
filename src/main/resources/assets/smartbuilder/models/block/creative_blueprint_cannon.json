@@ -1,0 +1,47 @@
+{
+  "parent": "minecraft:block/block",
+  "textures": {
+    "base": "smartbuilder:block/creative_cannon_base",
+    "barrel": "smartbuilder:block/creative_cannon_barrel",
+    "particle": "smartbuilder:block/creative_cannon_base"
+  },
+  "elements": [
+    {
+      "from": [1, 0, 1],
+      "to": [15, 5, 15],
+      "faces": {
+        "north": {"texture": "#base"},
+        "east": {"texture": "#base"},
+        "south": {"texture": "#base"},
+        "west": {"texture": "#base"},
+        "up": {"texture": "#base"},
+        "down": {"texture": "#base"}
+      }
+    },
+    {
+      "from": [4, 5, 4],
+      "to": [12, 9, 12],
+      "faces": {
+        "north": {"texture": "#base"},
+        "east": {"texture": "#base"},
+        "south": {"texture": "#base"},
+        "west": {"texture": "#base"},
+        "up": {"texture": "#base"},
+        "down": {"texture": "#base"}
+      }
+    },
+    {
+      "from": [5, 7, 5],
+      "to": [11, 16, 11],
+      "rotation": {"origin": [8, 8, 8], "axis": "x", "angle": -22.5},
+      "faces": {
+        "north": {"texture": "#barrel"},
+        "east": {"texture": "#barrel"},
+        "south": {"texture": "#barrel"},
+        "west": {"texture": "#barrel"},
+        "up": {"texture": "#barrel"},
+        "down": {"texture": "#barrel"}
+      }
+    }
+  ]
+}

@@ -1,10 +1,10 @@
 {
   "type": "minecraft:crafting_shaped",
-  "category": "equipment",
+  "category": "misc",
   "pattern": [
     "GNG",
     "AWA",
-    "OBO"
+    "OCO"
   ],
   "key": {
     "N": {
@@ -22,12 +22,12 @@
     "O": {
       "item": "minecraft:crying_obsidian"
     },
-    "B": {
-      "item": "minecraft:blaze_rod"
+    "C": {
+      "item": "minecraft:iron_block"
     }
   },
   "result": {
-    "id": "smartbuilder:master_builder_wand",
+    "id": "smartbuilder:master_architect_machine",
     "count": 1
   }
 }

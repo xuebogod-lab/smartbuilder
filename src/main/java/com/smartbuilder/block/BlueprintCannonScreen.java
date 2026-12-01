@@ -1,7 +1,7 @@
 package com.smartbuilder.block;
 
+import com.smartbuilder.config.SmartBuilderConfig;
 import com.smartbuilder.network.CannonActionPayload;
-import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
@@ -14,7 +14,6 @@ public class BlueprintCannonScreen extends AbstractContainerScreen<BlueprintCann
     private Button startStopButton;
     private Button resetButton;
     private Button highSpeedButton;
-    private Button freeModeButton;
 
     public BlueprintCannonScreen(BlueprintCannonMenu menu, Inventory playerInventory, Component title) {
         super(menu, playerInventory, title);
@@ -46,22 +45,14 @@ public class BlueprintCannonScreen extends AbstractContainerScreen<BlueprintCann
                 ))
         ).bounds(x + 63, y + 52, 46, 18).build());
 
-        highSpeedButton = addRenderableWidget(Button.builder(
-                Component.translatable("screen.smartbuilder.cannon.speed_off"),
-                b -> PacketDistributor.sendToServer(new CannonActionPayload(
-                        menu.blockEntity.getBlockPos(),
-                        CannonActionPayload.ACTION_TOGGLE_HIGH_SPEED
-                ))
-        ).bounds(x + 50, y + 18, 60, 15).build());
-
-        if (Minecraft.getInstance().player != null && Minecraft.getInstance().player.isCreative()) {
-            freeModeButton = addRenderableWidget(Button.builder(
-                    Component.translatable("screen.smartbuilder.cannon.free_off"),
+        if (!menu.isCreativeCannon()) {
+            highSpeedButton = addRenderableWidget(Button.builder(
+                    Component.translatable("screen.smartbuilder.cannon.speed_off"),
                     b -> PacketDistributor.sendToServer(new CannonActionPayload(
                             menu.blockEntity.getBlockPos(),
-                            CannonActionPayload.ACTION_TOGGLE_CREATIVE_MODE
+                            CannonActionPayload.ACTION_TOGGLE_HIGH_SPEED
                     ))
-            ).bounds(x + 50, y + 35, 60, 15).build());
+            ).bounds(x + 50, y + 25, 60, 18).build());
         }
     }
 
@@ -82,13 +73,6 @@ public class BlueprintCannonScreen extends AbstractContainerScreen<BlueprintCann
                             : "screen.smartbuilder.cannon.speed_off"
             ));
         }
-        if (freeModeButton != null) {
-            freeModeButton.setMessage(Component.translatable(
-                    menu.isFreeMode()
-                            ? "screen.smartbuilder.cannon.free_on"
-                            : "screen.smartbuilder.cannon.free_off"
-            ));
-        }
     }
 
     @Override
@@ -96,9 +80,10 @@ public class BlueprintCannonScreen extends AbstractContainerScreen<BlueprintCann
         int x = this.leftPos;
         int y = this.topPos;
 
-        // Main panel (brass & slate industrial look)
-        graphics.fill(x, y, x + imageWidth, y + imageHeight, 0xFF232934);
-        graphics.renderOutline(x, y, imageWidth, imageHeight, 0xFFB8924A);
+        boolean creative = menu.isCreativeCannon();
+        // Main panel (brass/slate for standard, obsidian/purple-gold for creative cannon)
+        graphics.fill(x, y, x + imageWidth, y + imageHeight, creative ? 0xFF1E182B : 0xFF232934);
+        graphics.renderOutline(x, y, imageWidth, imageHeight, creative ? 0xFFB87BFF : 0xFFB8924A);
 
         // Blueprint slot highlight
         drawSlotBox(graphics, x + 25, y + 25, 0xFF3E6B99);
@@ -147,8 +132,17 @@ public class BlueprintCannonScreen extends AbstractContainerScreen<BlueprintCann
 
     @Override
     protected void renderLabels(GuiGraphics graphics, int mouseX, int mouseY) {
-        graphics.drawString(this.font, this.title, 8, 6, 0xFFF2D08B, false);
-        graphics.drawString(this.font, Component.translatable("screen.smartbuilder.cannon.supply"), 116, 7, 0xFFB0BDD0, false);
+        boolean creative = menu.isCreativeCannon();
+        graphics.drawString(this.font, this.title, 8, 6, creative ? 0xFFE2B8FF : 0xFFF2D08B, false);
+        graphics.drawString(this.font, Component.translatable(creative
+                ? "screen.smartbuilder.cannon.creative_no_supply"
+                : "screen.smartbuilder.cannon.supply"), 116, 7, creative ? 0xFFD9A6FF : 0xFFB0BDD0, false);
+
+        if (creative) {
+            int rate = SmartBuilderConfig.COMMON.creativeCannonBlocksPerTick.get();
+            graphics.drawString(this.font, Component.translatable("screen.smartbuilder.cannon.creative_badge"), 49, 22, 0xFFF5D76E, false);
+            graphics.drawString(this.font, Component.translatable("screen.smartbuilder.cannon.creative_rate", rate), 49, 34, 0xFF8BE9FD, false);
+        }
 
         int total = menu.getTotalChanges();
         int done = menu.getCurrentIndex();

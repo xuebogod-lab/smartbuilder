@@ -71,7 +71,6 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
     };
 
     private boolean running = false;
-    private boolean freeMode = false;
     private boolean highSpeedMode = false;
     private int currentIndex = 0;
     private int tickCooldown = 0;
@@ -85,7 +84,7 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
                 case 0 -> running ? 1 : 0;
                 case 1 -> currentIndex;
                 case 2 -> getTotalChanges();
-                case 3 -> (freeMode || SmartBuilderConfig.COMMON.cannonFreeBuildMode.get()) ? 1 : 0;
+                case 3 -> isCreativeCannon() ? 1 : 0;
                 case 4 -> statusCode;
                 case 5 -> highSpeedMode ? 1 : 0;
                 default -> 0;
@@ -97,7 +96,6 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
             switch (index) {
                 case 0 -> running = value != 0;
                 case 1 -> currentIndex = value;
-                case 3 -> freeMode = value != 0;
                 case 4 -> statusCode = value;
                 case 5 -> highSpeedMode = value != 0;
             }
@@ -111,6 +109,10 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
 
     public BlueprintCannonBlockEntity(BlockPos pos, BlockState blockState) {
         super(SmartBuilderMod.BLUEPRINT_CANNON_BE.get(), pos, blockState);
+    }
+
+    public boolean isCreativeCannon() {
+        return getBlockState().is(SmartBuilderMod.CREATIVE_BLUEPRINT_CANNON_BLOCK.get());
     }
 
     public ItemStackHandler getInventory() {
@@ -164,12 +166,6 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
         syncToClient();
     }
 
-    public void toggleFreeMode() {
-        freeMode = !freeMode;
-        setChanged();
-        syncToClient();
-    }
-
     public void toggleHighSpeedMode() {
         highSpeedMode = !highSpeedMode;
         if (highSpeedMode) {
@@ -191,69 +187,113 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
             return;
         }
 
-        if (be.tickCooldown > 0) {
-            be.tickCooldown--;
-            return;
-        }
-        // High-Speed Mode: 0 cooldown -> fires 1 block every single tick (20 blocks/sec)!
-        be.tickCooldown = be.highSpeedMode ? 0 : Math.max(0, SmartBuilderConfig.COMMON.cannonTicksPerBlock.get() - 1);
+        boolean creative = be.isCreativeCannon();
+        if (creative) {
+            int batchLimit = Math.max(1, SmartBuilderConfig.COMMON.creativeCannonBlocksPerTick.get());
+            int placedThisTick = 0;
+            BlockPos lastPlacedPos = null;
+            BlockState lastPlacedState = null;
 
-        // Skip blocks that already match target state
-        while (be.currentIndex < bp.changes().size()) {
-            BlueprintData.BlockChange change = bp.changes().get(be.currentIndex);
-            BlockPos targetPos = change.worldPos(bp.origin());
-            BlockState targetState = BlockStateUtil.parseOrAir(change.blockState());
-            BlockState existing = level.getBlockState(targetPos);
+            while (placedThisTick < batchLimit && be.currentIndex < bp.changes().size()) {
+                BlueprintData.BlockChange change = bp.changes().get(be.currentIndex);
+                BlockPos targetPos = change.worldPos(bp.origin());
+                BlockState targetState = BlockStateUtil.parseOrAir(change.blockState());
+                BlockState existing = level.getBlockState(targetPos);
 
-            if (existing.equals(targetState)) {
+                if (existing.equals(targetState)) {
+                    be.currentIndex++;
+                    continue;
+                }
+
+                // Creative Cannon: always free, prints up to batchLimit blocks per tick!
+                level.setBlock(targetPos, targetState, 3);
                 be.currentIndex++;
-                continue;
+                placedThisTick++;
+                lastPlacedPos = targetPos;
+                lastPlacedState = targetState;
             }
 
-            // Check material requirement (air/clear requires no item)
-            boolean isFree = be.freeMode || SmartBuilderConfig.COMMON.cannonFreeBuildMode.get();
-            if (!isFree && !targetState.isAir()) {
-                Item requiredItem = targetState.getBlock().asItem();
-                if (requiredItem != Items.AIR) {
-                    if (!be.consumeRequiredItem(level, pos, requiredItem)) {
-                        be.statusCode = STATUS_MISSING_MATERIAL;
-                        String itemName = targetState.getBlock().getName().getString();
-                        if (!itemName.equals(be.missingMaterialName)) {
-                            be.missingMaterialName = itemName;
-                            be.syncToClient();
-                        }
-                        return;
+            if (placedThisTick > 0 && lastPlacedPos != null) {
+                be.statusCode = STATUS_BUILDING;
+                be.missingMaterialName = "";
+                if (level.getGameTime() % 4 == 0) {
+                    level.playSound(null, pos, SoundEvents.AMETHYST_BLOCK_CHIME, SoundSource.BLOCKS, 0.35f, 1.4f);
+                    if (lastPlacedState != null) {
+                        level.playSound(null, lastPlacedPos, lastPlacedState.getSoundType(level, lastPlacedPos, null).getPlaceSound(),
+                                SoundSource.BLOCKS, 0.45f, 1.1f);
                     }
                 }
+                if (level instanceof ServerLevel serverLevel) {
+                    PacketDistributor.sendToPlayersTrackingChunk(
+                            serverLevel,
+                            serverLevel.getChunkAt(pos).getPos(),
+                            new CannonProjectilePayload(pos, lastPlacedPos)
+                    );
+                }
+                be.setChanged();
             }
-
-            // Fire the block!
-            level.setBlock(targetPos, targetState, 3);
-            be.currentIndex++;
-            be.statusCode = STATUS_BUILDING;
-            if (!be.missingMaterialName.isEmpty()) {
-                be.missingMaterialName = "";
-                be.syncToClient();
+        } else {
+            if (be.tickCooldown > 0) {
+                be.tickCooldown--;
+                return;
             }
+            // Standard Blueprint Cannon: strictly survival (consumes required materials)
+            be.tickCooldown = be.highSpeedMode ? 0 : Math.max(0, SmartBuilderConfig.COMMON.cannonTicksPerBlock.get() - 1);
 
-            // Play cannon fire sound (throttled in high-speed mode to avoid ear fatigue) & broadcast particle arc
-            if (!be.highSpeedMode || (be.currentIndex % 3 == 0)) {
-                level.playSound(null, pos, SoundEvents.GENERIC_EXPLODE.value(), SoundSource.BLOCKS,
-                        be.highSpeedMode ? 0.14f : 0.25f, 1.8f);
-                level.playSound(null, targetPos, targetState.getSoundType(level, targetPos, null).getPlaceSound(),
-                        SoundSource.BLOCKS, 0.6f, 1.0f);
+            while (be.currentIndex < bp.changes().size()) {
+                BlueprintData.BlockChange change = bp.changes().get(be.currentIndex);
+                BlockPos targetPos = change.worldPos(bp.origin());
+                BlockState targetState = BlockStateUtil.parseOrAir(change.blockState());
+                BlockState existing = level.getBlockState(targetPos);
+
+                if (existing.equals(targetState)) {
+                    be.currentIndex++;
+                    continue;
+                }
+
+                // Require material (air/clear requires no item)
+                if (!targetState.isAir()) {
+                    Item requiredItem = targetState.getBlock().asItem();
+                    if (requiredItem != Items.AIR) {
+                        if (!be.consumeRequiredItem(level, pos, requiredItem)) {
+                            be.statusCode = STATUS_MISSING_MATERIAL;
+                            String itemName = targetState.getBlock().getName().getString();
+                            if (!itemName.equals(be.missingMaterialName)) {
+                                be.missingMaterialName = itemName;
+                                be.syncToClient();
+                            }
+                            return;
+                        }
+                    }
+                }
+
+                // Fire the block!
+                level.setBlock(targetPos, targetState, 3);
+                be.currentIndex++;
+                be.statusCode = STATUS_BUILDING;
+                if (!be.missingMaterialName.isEmpty()) {
+                    be.missingMaterialName = "";
+                    be.syncToClient();
+                }
+
+                if (!be.highSpeedMode || (be.currentIndex % 3 == 0)) {
+                    level.playSound(null, pos, SoundEvents.GENERIC_EXPLODE.value(), SoundSource.BLOCKS,
+                            be.highSpeedMode ? 0.14f : 0.25f, 1.8f);
+                    level.playSound(null, targetPos, targetState.getSoundType(level, targetPos, null).getPlaceSound(),
+                            SoundSource.BLOCKS, 0.6f, 1.0f);
+                }
+
+                if (level instanceof ServerLevel serverLevel) {
+                    PacketDistributor.sendToPlayersTrackingChunk(
+                            serverLevel,
+                            serverLevel.getChunkAt(pos).getPos(),
+                            new CannonProjectilePayload(pos, targetPos)
+                    );
+                }
+
+                be.setChanged();
+                break;
             }
-
-            if (level instanceof ServerLevel serverLevel) {
-                PacketDistributor.sendToPlayersTrackingChunk(
-                        serverLevel,
-                        serverLevel.getChunkAt(pos).getPos(),
-                        new CannonProjectilePayload(pos, targetPos)
-                );
-            }
-
-            be.setChanged();
-            break;
         }
 
         if (be.currentIndex >= bp.changes().size()) {
@@ -315,7 +355,6 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
         super.saveAdditional(tag, registries);
         tag.put("Inventory", inventory.serializeNBT(registries));
         tag.putBoolean("Running", running);
-        tag.putBoolean("FreeMode", freeMode);
         tag.putBoolean("HighSpeedMode", highSpeedMode);
         tag.putInt("CurrentIndex", currentIndex);
         tag.putInt("StatusCode", statusCode);
@@ -329,7 +368,6 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
             inventory.deserializeNBT(registries, tag.getCompound("Inventory"));
         }
         running = tag.getBoolean("Running");
-        freeMode = tag.getBoolean("FreeMode");
         highSpeedMode = tag.getBoolean("HighSpeedMode");
         currentIndex = tag.getInt("CurrentIndex");
         statusCode = tag.getInt("StatusCode");
@@ -351,7 +389,9 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
 
     @Override
     public Component getDisplayName() {
-        return Component.translatable("block.smartbuilder.blueprint_cannon");
+        return Component.translatable(isCreativeCannon()
+                ? "block.smartbuilder.creative_blueprint_cannon"
+                : "block.smartbuilder.blueprint_cannon");
     }
 
     @Nullable

@@ -16,7 +16,6 @@ public record CannonActionPayload(BlockPos pos, int action) implements CustomPac
 
     public static final int ACTION_TOGGLE_RUNNING = 0;
     public static final int ACTION_RESET_PROGRESS = 1;
-    public static final int ACTION_TOGGLE_CREATIVE_MODE = 2;
     public static final int ACTION_TOGGLE_HIGH_SPEED = 3;
 
     public static final Type<CannonActionPayload> TYPE =
@@ -46,12 +45,11 @@ public record CannonActionPayload(BlockPos pos, int action) implements CustomPac
                 switch (payload.action()) {
                     case ACTION_TOGGLE_RUNNING -> cannon.toggleRunning();
                     case ACTION_RESET_PROGRESS -> cannon.resetProgress();
-                    case ACTION_TOGGLE_CREATIVE_MODE -> {
-                        if (player.isCreative()) {
-                            cannon.toggleFreeMode();
+                    case ACTION_TOGGLE_HIGH_SPEED -> {
+                        if (!cannon.isCreativeCannon()) {
+                            cannon.toggleHighSpeedMode();
                         }
                     }
-                    case ACTION_TOGGLE_HIGH_SPEED -> cannon.toggleHighSpeedMode();
                 }
             }
         });

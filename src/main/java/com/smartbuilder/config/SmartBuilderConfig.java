@@ -66,7 +66,7 @@ public class SmartBuilderConfig {
         public final ModConfigSpec.IntValue masterMaxOuterVolume;
         public final ModConfigSpec.IntValue masterMaxInnerVolume;
         public final ModConfigSpec.IntValue cannonTicksPerBlock;
-        public final ModConfigSpec.BooleanValue cannonFreeBuildMode;
+        public final ModConfigSpec.IntValue creativeCannonBlocksPerTick;
 
         public Common(ModConfigSpec.Builder builder) {
             builder.comment("SmartBuilder Selection & Blueprint Cannon Settings")
@@ -81,20 +81,20 @@ public class SmartBuilderConfig {
                     .defineInRange("maxInnerVolume", 65536, 8, 524288);
 
             masterMaxOuterVolume = builder
-                    .comment("Maximum allowed volume (blocks) for the outer context selection box (Master Builder Wand)")
+                    .comment("Maximum allowed volume (blocks) for the outer context box (Master Architect Machine)")
                     .defineInRange("masterMaxOuterVolume", 1048576, 64, 4194304);
 
             masterMaxInnerVolume = builder
-                    .comment("Maximum allowed volume (blocks) for the inner build selection box (Master Builder Wand)")
+                    .comment("Maximum allowed volume (blocks) for the inner build box (Master Architect Machine)")
                     .defineInRange("masterMaxInnerVolume", 524288, 8, 2097152);
 
             cannonTicksPerBlock = builder
-                    .comment("How many game ticks between each block fired by the Blueprint Cannon (20 ticks = 1 second)")
+                    .comment("How many game ticks between each block fired by the Standard Blueprint Cannon (20 ticks = 1 second)")
                     .defineInRange("cannonTicksPerBlock", 4, 1, 40);
 
-            cannonFreeBuildMode = builder
-                    .comment("If true, the Blueprint Cannon builds without consuming block items (like Creative mode)")
-                    .define("cannonFreeBuildMode", false);
+            creativeCannonBlocksPerTick = builder
+                    .comment("How many blocks the Creative Blueprint Cannon prints per game tick (default 50 = 1000 blocks/sec, range 1-500)")
+                    .defineInRange("creativeCannonBlocksPerTick", 50, 1, 500);
 
             builder.pop();
         }

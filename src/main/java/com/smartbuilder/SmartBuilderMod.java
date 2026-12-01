@@ -4,15 +4,18 @@ import com.mojang.logging.LogUtils;
 import com.smartbuilder.block.BlueprintCannonBlock;
 import com.smartbuilder.block.BlueprintCannonBlockEntity;
 import com.smartbuilder.block.BlueprintCannonMenu;
+import com.smartbuilder.block.CreativeBlueprintCannonBlock;
+import com.smartbuilder.block.MasterArchitectMachineBlock;
+import com.smartbuilder.block.MasterArchitectMachineBlockEntity;
 import com.smartbuilder.config.SmartBuilderConfig;
 import com.smartbuilder.data.BlueprintData;
 import com.smartbuilder.data.WandSelectionData;
 import com.smartbuilder.item.BlueprintItem;
 import com.smartbuilder.item.BuilderWandItem;
-import com.smartbuilder.item.MasterBuilderWandItem;
 import com.smartbuilder.network.CannonActionPayload;
 import com.smartbuilder.network.CannonProjectilePayload;
 import com.smartbuilder.network.CreateBlueprintPayload;
+import com.smartbuilder.network.SaveMasterMachinePayload;
 import com.smartbuilder.network.ToggleWandStylePayload;
 import net.minecraft.core.component.DataComponentType;
 import net.minecraft.core.registries.Registries;
@@ -80,15 +83,30 @@ public class SmartBuilderMod {
                     .noOcclusion())
     );
 
+    public static final DeferredBlock<Block> CREATIVE_BLUEPRINT_CANNON_BLOCK = BLOCKS.register(
+            "creative_blueprint_cannon",
+            () -> new CreativeBlueprintCannonBlock(BlockBehaviour.Properties.of()
+                    .mapColor(MapColor.COLOR_PURPLE)
+                    .strength(-1.0F, 3600000.0F)
+                    .sound(SoundType.AMETHYST)
+                    .lightLevel(state -> 8)
+                    .noOcclusion())
+    );
+
+    public static final DeferredBlock<Block> MASTER_ARCHITECT_MACHINE_BLOCK = BLOCKS.register(
+            "master_architect_machine",
+            () -> new MasterArchitectMachineBlock(BlockBehaviour.Properties.of()
+                    .mapColor(MapColor.COLOR_PURPLE)
+                    .strength(4.0F, 12.0F)
+                    .sound(SoundType.AMETHYST)
+                    .lightLevel(state -> 12)
+                    .noOcclusion())
+    );
+
     // Items
     public static final DeferredItem<Item> BUILDER_WAND = ITEMS.register(
             "builder_wand",
             () -> new BuilderWandItem(new Item.Properties().stacksTo(1))
-    );
-
-    public static final DeferredItem<Item> MASTER_BUILDER_WAND = ITEMS.register(
-            "master_builder_wand",
-            () -> new MasterBuilderWandItem(new Item.Properties().stacksTo(1).rarity(Rarity.EPIC))
     );
 
     public static final DeferredItem<Item> BLUEPRINT = ITEMS.register(
@@ -101,10 +119,31 @@ public class SmartBuilderMod {
             BLUEPRINT_CANNON_BLOCK
     );
 
+    public static final DeferredItem<BlockItem> CREATIVE_BLUEPRINT_CANNON_ITEM = ITEMS.register(
+            "creative_blueprint_cannon",
+            () -> new BlockItem(CREATIVE_BLUEPRINT_CANNON_BLOCK.get(), new Item.Properties().rarity(Rarity.EPIC))
+    );
+
+    public static final DeferredItem<BlockItem> MASTER_ARCHITECT_MACHINE_ITEM = ITEMS.register(
+            "master_architect_machine",
+            () -> new BlockItem(MASTER_ARCHITECT_MACHINE_BLOCK.get(), new Item.Properties().rarity(Rarity.EPIC))
+    );
+
     // Block Entities
     public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<BlueprintCannonBlockEntity>> BLUEPRINT_CANNON_BE =
             BLOCK_ENTITIES.register("blueprint_cannon", () ->
-                    BlockEntityType.Builder.of(BlueprintCannonBlockEntity::new, BLUEPRINT_CANNON_BLOCK.get()).build(null));
+                    BlockEntityType.Builder.of(
+                            BlueprintCannonBlockEntity::new,
+                            BLUEPRINT_CANNON_BLOCK.get(),
+                            CREATIVE_BLUEPRINT_CANNON_BLOCK.get()
+                    ).build(null));
+
+    public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<MasterArchitectMachineBlockEntity>> MASTER_ARCHITECT_MACHINE_BE =
+            BLOCK_ENTITIES.register("master_architect_machine", () ->
+                    BlockEntityType.Builder.of(
+                            MasterArchitectMachineBlockEntity::new,
+                            MASTER_ARCHITECT_MACHINE_BLOCK.get()
+                    ).build(null));
 
     // Menus
     public static final DeferredHolder<MenuType<?>, MenuType<BlueprintCannonMenu>> BLUEPRINT_CANNON_MENU =
@@ -119,8 +158,9 @@ public class SmartBuilderMod {
                     .icon(() -> BUILDER_WAND.get().getDefaultInstance())
                     .displayItems((params, output) -> {
                         output.accept(BUILDER_WAND.get());
-                        output.accept(MASTER_BUILDER_WAND.get());
+                        output.accept(MASTER_ARCHITECT_MACHINE_ITEM.get());
                         output.accept(BLUEPRINT_CANNON_ITEM.get());
+                        output.accept(CREATIVE_BLUEPRINT_CANNON_ITEM.get());
                         output.accept(BLUEPRINT.get());
                     })
                     .build()
@@ -159,6 +199,11 @@ public class SmartBuilderMod {
                 ToggleWandStylePayload.TYPE,
                 ToggleWandStylePayload.STREAM_CODEC,
                 ToggleWandStylePayload::handleOnServer
+        );
+        registrar.playToServer(
+                SaveMasterMachinePayload.TYPE,
+                SaveMasterMachinePayload.STREAM_CODEC,
+                SaveMasterMachinePayload::handleOnServer
         );
         registrar.playToClient(
                 CannonProjectilePayload.TYPE,

@@ -37,8 +37,8 @@ public final class SelectionRenderer {
             held = player.getOffhandItem();
         }
 
-        if (held.getItem() instanceof BuilderWandItem wand) {
-            renderWandSelection(event, BuilderWandItem.getSelection(held), wand.isMasterWand());
+        if (held.getItem() instanceof BuilderWandItem) {
+            renderWandSelection(event, BuilderWandItem.getSelection(held));
         } else if (held.getItem() instanceof BlueprintItem) {
             BlueprintData bp = BlueprintItem.getBlueprint(held);
             if (!bp.changes().isEmpty()) {
@@ -47,36 +47,29 @@ public final class SelectionRenderer {
         }
     }
 
-    private static void renderWandSelection(RenderLevelStageEvent event, WandSelectionData data, boolean masterMode) {
-        // Outer box (Cyan for Standard Wand, Magenta-Purple for Master Wand)
-        float or = masterMode ? 0.85f : 0.2f;
-        float og = masterMode ? 0.35f : 0.85f;
-        float ob = 1.0f;
-        // Inner box (Bright Green for Standard Wand, Radiant Gold for Master Wand)
-        float ir = masterMode ? 1.0f : 0.25f;
-        float ig = masterMode ? 0.82f : 1.0f;
-        float ib = masterMode ? 0.18f : 0.35f;
-
+    private static void renderWandSelection(RenderLevelStageEvent event, WandSelectionData data) {
+        // Outer box (Cyan / Blue) — only shown in Dual Environment Mode
         if (!data.soloMode()) {
             if (data.getOuterBox().isPresent()) {
-                renderBox(event, data.getOuterBox().get(), or, og, ob, 0.95f);
+                renderBox(event, data.getOuterBox().get(), 0.2f, 0.85f, 1.0f, 0.95f);
             } else {
-                data.outerPos1().ifPresent(p -> renderSingleBlock(event, p, or, og, ob, 0.95f));
-                data.outerPos2().ifPresent(p -> renderSingleBlock(event, p, or, og, ob, 0.95f));
+                data.outerPos1().ifPresent(p -> renderSingleBlock(event, p, 0.2f, 0.85f, 1.0f, 0.95f));
+                data.outerPos2().ifPresent(p -> renderSingleBlock(event, p, 0.2f, 0.85f, 1.0f, 0.95f));
             }
-            data.outerPos1().ifPresent(p -> renderSingleBlock(event, p, or * 0.8f, og * 0.8f, ob, 0.85f));
-            data.outerPos2().ifPresent(p -> renderSingleBlock(event, p, or, og, ob, 0.85f));
+            data.outerPos1().ifPresent(p -> renderSingleBlock(event, p, 0.0f, 0.6f, 1.0f, 0.85f));
+            data.outerPos2().ifPresent(p -> renderSingleBlock(event, p, 0.4f, 0.95f, 1.0f, 0.85f));
         }
 
+        // Inner box (Bright Green)
         if (data.getInnerBox().isPresent()) {
-            renderBox(event, data.getInnerBox().get(), ir, ig, ib, 0.98f);
+            renderBox(event, data.getInnerBox().get(), 0.25f, 1.0f, 0.35f, 0.98f);
         } else {
-            data.innerPos1().ifPresent(p -> renderSingleBlock(event, p, ir, ig, ib, 0.98f));
-            data.innerPos2().ifPresent(p -> renderSingleBlock(event, p, ir, ig, ib, 0.98f));
+            data.innerPos1().ifPresent(p -> renderSingleBlock(event, p, 0.25f, 1.0f, 0.35f, 0.98f));
+            data.innerPos2().ifPresent(p -> renderSingleBlock(event, p, 0.25f, 1.0f, 0.35f, 0.98f));
         }
 
-        data.innerPos1().ifPresent(p -> renderSingleBlock(event, p, ir * 0.8f, ig * 0.9f, ib, 0.9f));
-        data.innerPos2().ifPresent(p -> renderSingleBlock(event, p, ir, ig, ib * 0.8f, 0.9f));
+        data.innerPos1().ifPresent(p -> renderSingleBlock(event, p, 0.1f, 0.9f, 0.2f, 0.9f));
+        data.innerPos2().ifPresent(p -> renderSingleBlock(event, p, 0.6f, 1.0f, 0.3f, 0.9f));
     }
 
     private static void renderSingleBlock(RenderLevelStageEvent event, BlockPos pos, float r, float g, float b, float a) {
