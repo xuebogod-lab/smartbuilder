@@ -180,11 +180,12 @@ public class MasterArchitectMachineScreen extends Screen {
     }
 
     @Override
-    public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-        this.renderBackground(graphics, mouseX, mouseY, partialTick);
+    public void renderBackground(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+        this.renderBlurredBackground(partialTick);
+        graphics.fill(0, 0, this.width, this.height, 0x990D0B14);
 
         // Panel body (Obsidian + Purple/Gold Nether Star trim)
-        graphics.fill(leftPos, topPos, leftPos + PANEL_W, topPos + PANEL_H, 0xF0181524);
+        graphics.fill(leftPos, topPos, leftPos + PANEL_W, topPos + PANEL_H, 0xF5181524);
         graphics.renderOutline(leftPos, topPos, PANEL_W, PANEL_H, 0xFFB87BFF);
         graphics.fill(leftPos + 1, topPos + 1, leftPos + PANEL_W - 1, topPos + 24, 0xFF281D3D);
 
@@ -218,7 +219,7 @@ public class MasterArchitectMachineScreen extends Screen {
         int maxOuter = SmartBuilderConfig.COMMON.masterMaxOuterVolume.get();
 
         int infoY = topPos + 156;
-        graphics.fill(leftPos + 12, infoY, leftPos + PANEL_W - 12, infoY + 52, 0xAA100E18);
+        graphics.fill(leftPos + 12, infoY, leftPos + PANEL_W - 12, infoY + 52, 0xCC100E18);
         graphics.renderOutline(leftPos + 12, infoY, PANEL_W - 24, 52, 0xFF4B3D68);
 
         int innerColor = inner.volume() > maxInner ? 0xFFFF6060 : 0xFFF5D76E;
@@ -242,7 +243,10 @@ public class MasterArchitectMachineScreen extends Screen {
                     Component.translatable("screen.smartbuilder.master_machine.axis_hint"),
                     leftPos + 18, infoY + 38, 0xFF8C86A0, false);
         }
+    }
 
+    @Override
+    public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         super.render(graphics, mouseX, mouseY, partialTick);
     }
 
