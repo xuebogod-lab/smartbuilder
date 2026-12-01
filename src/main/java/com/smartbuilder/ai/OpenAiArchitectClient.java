@@ -55,6 +55,7 @@ public class OpenAiArchitectClient {
     private final List<ChatMessage> history = new ArrayList<>();
     private final SelectionBox innerBox;
     private final boolean soloMode;
+    private final boolean masterMode;
     private final String worldContextJson;
     private String conversationId;
     @Nullable
@@ -66,12 +67,15 @@ public class OpenAiArchitectClient {
         return t;
     });
 
-    public OpenAiArchitectClient(SelectionBox innerBox, boolean soloMode, String worldContextJson) {
+    public OpenAiArchitectClient(SelectionBox innerBox, boolean soloMode, boolean masterMode, String worldContextJson) {
         this.innerBox = innerBox;
         this.soloMode = soloMode;
+        this.masterMode = masterMode;
         this.worldContextJson = worldContextJson;
         this.conversationId = newConversationId();
-        this.history.add(new ChatMessage("system", buildShapeSystemPrompt()));
+        this.history.add(new ChatMessage("system", masterMode
+                ? MasterArchitectAgent.buildMasterSystemPrompt(innerBox, soloMode, worldContextJson)
+                : buildShapeSystemPrompt()));
     }
 
     private static String newConversationId() {
@@ -190,7 +194,9 @@ public class OpenAiArchitectClient {
             isFollowUp = (this.latestShapeJson != null && this.history.size() > 1);
             if (isFollowUp) {
                 // Subsequent detail edits: do NOT resend the huge initial catalog & terrain dump!
-                messagesToSend.add(new ChatMessage("system", buildFollowUpSystemPrompt()));
+                messagesToSend.add(new ChatMessage("system", masterMode
+                        ? MasterArchitectAgent.buildMasterFollowUpSystemPrompt(conversationId, innerBox)
+                        : buildFollowUpSystemPrompt()));
                 messagesToSend.add(new ChatMessage("assistant", this.latestShapeJson));
             } else {
                 // First turn for this building: send full geometry/decor catalog & terrain context
@@ -201,6 +207,26 @@ public class OpenAiArchitectClient {
         String textContent = screenshotBase64 != null && !screenshotBase64.isEmpty()
                 ? userPrompt + "\n[Attached is a 3D Ponder viewport screenshot showing the cyan outer terrain box, green inner build box, and RGB compass axes. Match the slope, water, and surroundings!]"
                 : userPrompt;
+
+        if (masterMode) {
+            SmartBuilderDebugLog.logSection("MASTER AGENT REQUEST (" + (isFollowUp ? "FOLLOW-UP" : "INITIAL") + ")",
+                    "ConversationId: " + conversationId
+                            + "\nModel: " + SmartBuilderConfig.CLIENT.modelName.get().trim()
+                            + "\nInnerBox: " + innerBox.sizeX() + "x" + innerBox.sizeY() + "x" + innerBox.sizeZ()
+                            + "\nPrompt: " + userPrompt);
+            return MasterArchitectAgent.runAgentLoop(this, messagesToSend, textContent, screenshotBase64, innerBox, level, progressCallback)
+                    .thenApply(plan -> {
+                        String savedReply = "===META===\n{\"title\":\"" + plan.title().replace("\"", "'")
+                                + "\",\"summary\":\"" + plan.summary().replace("\"", "'")
+                                + "\"}\n===CODE===\n```js\n" + plan.script() + "\n```";
+                        synchronized (this.history) {
+                            this.history.add(new ChatMessage("user", userPrompt));
+                            this.history.add(new ChatMessage("assistant", savedReply));
+                            this.latestShapeJson = savedReply;
+                        }
+                        return plan;
+                    });
+        }
 
         SmartBuilderDebugLog.logSection("STAGE 1 SHAPE REQUEST (" + (isFollowUp ? "FOLLOW-UP EDIT" : "INITIAL") + ")",
                 "ConversationId: " + conversationId
@@ -347,6 +373,15 @@ public class OpenAiArchitectClient {
                 }
             }
         }
+    }
+
+    CompletableFuture<String> sendRawCompletion(
+            List<ChatMessage> priorMessages,
+            String userText,
+            @Nullable String screenshotBase64,
+            @Nullable Consumer<String> progressCallback
+    ) {
+        return sendChatCompletion(priorMessages, userText, screenshotBase64, progressCallback);
     }
 
     private CompletableFuture<String> sendChatCompletion(
@@ -541,7 +576,9 @@ public class OpenAiArchitectClient {
             this.history.clear();
             this.latestShapeJson = null;
             this.conversationId = newConversationId();
-            this.history.add(new ChatMessage("system", buildShapeSystemPrompt()));
+            this.history.add(new ChatMessage("system", masterMode
+                    ? MasterArchitectAgent.buildMasterSystemPrompt(innerBox, soloMode, worldContextJson)
+                    : buildShapeSystemPrompt()));
         }
     }
 

@@ -9,6 +9,7 @@ import com.smartbuilder.data.BlueprintData;
 import com.smartbuilder.data.WandSelectionData;
 import com.smartbuilder.item.BlueprintItem;
 import com.smartbuilder.item.BuilderWandItem;
+import com.smartbuilder.item.MasterBuilderWandItem;
 import com.smartbuilder.network.CannonActionPayload;
 import com.smartbuilder.network.CannonProjectilePayload;
 import com.smartbuilder.network.CreateBlueprintPayload;
@@ -20,6 +21,7 @@ import net.minecraft.world.inventory.MenuType;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.CreativeModeTab;
 import net.minecraft.world.item.Item;
+import net.minecraft.world.item.Rarity;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.SoundType;
 import net.minecraft.world.level.block.entity.BlockEntityType;
@@ -84,6 +86,11 @@ public class SmartBuilderMod {
             () -> new BuilderWandItem(new Item.Properties().stacksTo(1))
     );
 
+    public static final DeferredItem<Item> MASTER_BUILDER_WAND = ITEMS.register(
+            "master_builder_wand",
+            () -> new MasterBuilderWandItem(new Item.Properties().stacksTo(1).rarity(Rarity.EPIC))
+    );
+
     public static final DeferredItem<Item> BLUEPRINT = ITEMS.register(
             "blueprint",
             () -> new BlueprintItem(new Item.Properties().stacksTo(1))
@@ -112,6 +119,7 @@ public class SmartBuilderMod {
                     .icon(() -> BUILDER_WAND.get().getDefaultInstance())
                     .displayItems((params, output) -> {
                         output.accept(BUILDER_WAND.get());
+                        output.accept(MASTER_BUILDER_WAND.get());
                         output.accept(BLUEPRINT_CANNON_ITEM.get());
                         output.accept(BLUEPRINT.get());
                     })

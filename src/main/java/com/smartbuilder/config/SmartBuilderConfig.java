@@ -26,6 +26,7 @@ public class SmartBuilderConfig {
         public final ModConfigSpec.ConfigValue<String> modelName;
         public final ModConfigSpec.DoubleValue temperature;
         public final ModConfigSpec.IntValue requestTimeoutSeconds;
+        public final ModConfigSpec.IntValue masterAgentMaxRefinements;
 
         public Client(ModConfigSpec.Builder builder) {
             builder.comment("SmartBuilder AI Client Settings (OpenAI-compatible Chat Completions API)")
@@ -51,6 +52,10 @@ public class SmartBuilderConfig {
                     .comment("HTTP request timeout in seconds (default 1200 = 20 minutes, range 15-3600)")
                     .defineInRange("requestTimeoutSeconds", 1200, 15, 3600);
 
+            masterAgentMaxRefinements = builder
+                    .comment("Maximum automatic self-critique & repair passes for the Master Builder Wand Agent (0 = single pass, 1-2 = auto-inspect & polish)")
+                    .defineInRange("masterAgentMaxRefinements", 1, 0, 2);
+
             builder.pop();
         }
     }
@@ -58,6 +63,8 @@ public class SmartBuilderConfig {
     public static class Common {
         public final ModConfigSpec.IntValue maxOuterVolume;
         public final ModConfigSpec.IntValue maxInnerVolume;
+        public final ModConfigSpec.IntValue masterMaxOuterVolume;
+        public final ModConfigSpec.IntValue masterMaxInnerVolume;
         public final ModConfigSpec.IntValue cannonTicksPerBlock;
         public final ModConfigSpec.BooleanValue cannonFreeBuildMode;
 
@@ -66,12 +73,20 @@ public class SmartBuilderConfig {
                     .push("general");
 
             maxOuterVolume = builder
-                    .comment("Maximum allowed volume (blocks) for the outer context selection box")
+                    .comment("Maximum allowed volume (blocks) for the outer context selection box (Standard Wand)")
                     .defineInRange("maxOuterVolume", 262144, 64, 2097152);
 
             maxInnerVolume = builder
-                    .comment("Maximum allowed volume (blocks) for the inner build selection box")
+                    .comment("Maximum allowed volume (blocks) for the inner build selection box (Standard Wand)")
                     .defineInRange("maxInnerVolume", 65536, 8, 524288);
+
+            masterMaxOuterVolume = builder
+                    .comment("Maximum allowed volume (blocks) for the outer context selection box (Master Builder Wand)")
+                    .defineInRange("masterMaxOuterVolume", 1048576, 64, 4194304);
+
+            masterMaxInnerVolume = builder
+                    .comment("Maximum allowed volume (blocks) for the inner build selection box (Master Builder Wand)")
+                    .defineInRange("masterMaxInnerVolume", 524288, 8, 2097152);
 
             cannonTicksPerBlock = builder
                     .comment("How many game ticks between each block fired by the Blueprint Cannon (20 ticks = 1 second)")

@@ -105,13 +105,15 @@ public class PonderPreviewScreen extends Screen {
     private EditBox modelInput;
     private Button saveSettingsButton;
 
-    public PonderPreviewScreen(SelectionBox outerBox, SelectionBox innerBox, boolean soloMode) {
-        super(Component.translatable("screen.smartbuilder.ponder.title"));
+    public PonderPreviewScreen(SelectionBox outerBox, SelectionBox innerBox, boolean soloMode, boolean masterMode) {
+        super(Component.translatable(masterMode
+                ? "screen.smartbuilder.ponder.title_master"
+                : "screen.smartbuilder.ponder.title"));
         this.outerBox = outerBox;
         this.innerBox = innerBox;
 
         Level level = Minecraft.getInstance().level;
-        this.session = PonderSessionState.getOrCreate(outerBox, innerBox, soloMode, level);
+        this.session = PonderSessionState.getOrCreate(outerBox, innerBox, soloMode, masterMode, level);
         if (level != null) {
             snapshotRealWorld(level);
         }

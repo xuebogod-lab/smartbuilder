@@ -168,6 +168,8 @@ public final class BlueprintDslCompiler {
                 case CHAIN -> Blocks.CHAIN;
                 case CARPET -> Blocks.WHITE_CARPET;
                 case DECOR -> ModpackBlockMatcher.resolveDecorBlock(tv.partTag());
+                case WATER -> Blocks.WATER;
+                case GLOW -> Blocks.SEA_LANTERN;
             };
             BlockState state = ModpackBlockMatcher.resolveVoxelState(
                     List.of(whiteBlock), false, pos.getX(), pos.getY(), pos.getZ(), tv);

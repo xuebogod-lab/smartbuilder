@@ -1,6 +1,7 @@
 {
   "itemGroup.smartbuilder": "SmartBuilder 智能建筑",
   "item.smartbuilder.builder_wand": "智能建筑权杖",
+  "item.smartbuilder.master_builder_wand": "大师建筑权杖",
   "item.smartbuilder.blueprint": "智能建筑蓝图",
   "item.smartbuilder.blueprint.named": "蓝图：%s",
   "block.smartbuilder.blueprint_cannon": "蓝图大炮",
@@ -22,6 +23,8 @@
   "message.smartbuilder.wand.inner_too_large": "内圈体积过大（%d > 上限 %d），请适当缩小选区。",
   "message.smartbuilder.blueprint.created": "已生成差异蓝图「%s」（共 %d 个变动方块），可放入蓝图大炮自动建造！",
 
+  "tooltip.smartbuilder.master_wand.tier": "★ 下界之星级 · 大师建筑 Agent",
+  "tooltip.smartbuilder.master_wand.desc": "启用 Rhino ES6 沙箱 + 建筑标准库 + 6 阶段建模 + 本地体素体检与自动精修 + 超大选区上限",
   "tooltip.smartbuilder.wand.mode": "当前模式：%s",
   "tooltip.smartbuilder.wand.controls_style": "Shift + 左键：切换双圈环境 / 单独建筑模式",
   "tooltip.smartbuilder.wand.controls_mode": "Shift + 右键：切换外圈 / 内圈选点",
@@ -40,6 +43,8 @@
   "tooltip.smartbuilder.blueprint.cannon_hint": "放入「蓝图大炮」即可自动建造",
 
   "screen.smartbuilder.ponder.title": "SmartBuilder 3D 建筑思索预览",
+  "screen.smartbuilder.ponder.title_master": "SmartBuilder 大师建筑 Agent 3D 预览",
+  "screen.smartbuilder.ponder.welcome_master": "★ 已启用大师建筑 Agent（ES6 JS + ArchLib 标准库 + 6阶段营造 + 自动体素体检修复）",
   "screen.smartbuilder.ponder.viewport_header": "%s | 差异方块：%d | 切片层：%d/%d",
   "screen.smartbuilder.ponder.compass_legend": "轴向：红+X(东)  黄+Y(上)  蓝+Z(南)",
   "screen.smartbuilder.ponder.mouse_hint": "左键拖拽旋转 | 右键拖拽平移 | 滚轮缩放",
@@ -114,9 +119,12 @@
   "smartbuilder.configuration.modelName": "模型名称",
   "smartbuilder.configuration.temperature": "生成温度 (Temperature)",
   "smartbuilder.configuration.requestTimeoutSeconds": "请求超时时间（秒）",
+  "smartbuilder.configuration.masterAgentMaxRefinements": "大师 Agent 自动体检精修轮数",
   "smartbuilder.configuration.general": "选区与蓝图大炮设置",
-  "smartbuilder.configuration.maxOuterVolume": "外圈最大方块体积",
-  "smartbuilder.configuration.maxInnerVolume": "内圈最大方块体积",
+  "smartbuilder.configuration.maxOuterVolume": "普通权杖外圈最大体积",
+  "smartbuilder.configuration.maxInnerVolume": "普通权杖内圈最大体积",
+  "smartbuilder.configuration.masterMaxOuterVolume": "大师权杖外圈最大体积",
+  "smartbuilder.configuration.masterMaxInnerVolume": "大师权杖内圈最大体积",
   "smartbuilder.configuration.cannonTicksPerBlock": "蓝图大炮发射间隔（Tick）",
   "smartbuilder.configuration.cannonFreeBuildMode": "蓝图大炮全局免费建造"
 }

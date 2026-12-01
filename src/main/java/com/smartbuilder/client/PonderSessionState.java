@@ -41,6 +41,7 @@ public class PonderSessionState {
     public final SelectionBox outerBox;
     public final SelectionBox innerBox;
     public final boolean soloMode;
+    public final boolean masterMode;
     public final WorldContextExtractor.ExtractedContext extractedContext;
     public final OpenAiArchitectClient aiClient;
 
@@ -70,10 +71,11 @@ public class PonderSessionState {
     public boolean diffOnlyMode = false;
     public int layerSliceMaxY;
 
-    private PonderSessionState(SelectionBox outerBox, SelectionBox innerBox, boolean soloMode, @Nullable Level level) {
+    private PonderSessionState(SelectionBox outerBox, SelectionBox innerBox, boolean soloMode, boolean masterMode, @Nullable Level level) {
         this.outerBox = outerBox;
         this.innerBox = innerBox;
         this.soloMode = soloMode;
+        this.masterMode = masterMode;
         this.showOuterContext = !soloMode;
         this.layerSliceMaxY = outerBox.max().getY();
         if (!soloMode && level != null) {
@@ -81,21 +83,23 @@ public class PonderSessionState {
         } else {
             this.extractedContext = new WorldContextExtractor.ExtractedContext("{}", 0, 0, 0, false);
         }
-        this.aiClient = new OpenAiArchitectClient(innerBox, soloMode, extractedContext.jsonSummary());
-        SmartBuilderDebugLog.logInfo("New Ponder session started (" + (soloMode ? "SOLO" : "DUAL") + "). Outer="
+        this.aiClient = new OpenAiArchitectClient(innerBox, soloMode, masterMode, extractedContext.jsonSummary());
+        SmartBuilderDebugLog.logInfo("New Ponder session started (" + (masterMode ? "MASTER-AGENT/" : "LITE/")
+                + (soloMode ? "SOLO" : "DUAL") + "). Outer="
                 + outerBox.sizeX() + "x" + outerBox.sizeY() + "x" + outerBox.sizeZ()
                 + ", Inner=" + innerBox.sizeX() + "x" + innerBox.sizeY() + "x" + innerBox.sizeZ());
         addWelcomeMessages();
     }
 
-    public static PonderSessionState getOrCreate(SelectionBox outerBox, SelectionBox innerBox, boolean soloMode, @Nullable Level level) {
+    public static PonderSessionState getOrCreate(SelectionBox outerBox, SelectionBox innerBox, boolean soloMode, boolean masterMode, @Nullable Level level) {
         if (activeSession != null
                 && activeSession.soloMode == soloMode
+                && activeSession.masterMode == masterMode
                 && activeSession.outerBox.equals(outerBox)
                 && activeSession.innerBox.equals(innerBox)) {
             return activeSession;
         }
-        activeSession = new PonderSessionState(outerBox, innerBox, soloMode, level);
+        activeSession = new PonderSessionState(outerBox, innerBox, soloMode, masterMode, level);
         return activeSession;
     }
 
@@ -298,6 +302,10 @@ public class PonderSessionState {
     }
 
     private void addWelcomeMessages() {
+        if (masterMode) {
+            chatLog.add(Component.translatable("screen.smartbuilder.ponder.welcome_master")
+                    .withStyle(ChatFormatting.LIGHT_PURPLE, ChatFormatting.BOLD));
+        }
         if (soloMode) {
             chatLog.add(Component.translatable("screen.smartbuilder.ponder.welcome_solo",
                     innerBox.sizeX(), innerBox.sizeY(), innerBox.sizeZ()).withStyle(ChatFormatting.GOLD));

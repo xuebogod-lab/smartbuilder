@@ -1,6 +1,7 @@
 {
   "itemGroup.smartbuilder": "SmartBuilder",
   "item.smartbuilder.builder_wand": "Smart Builder Wand",
+  "item.smartbuilder.master_builder_wand": "Master Builder Wand",
   "item.smartbuilder.blueprint": "Smart Blueprint",
   "item.smartbuilder.blueprint.named": "Blueprint: %s",
   "block.smartbuilder.blueprint_cannon": "Blueprint Cannon",
@@ -22,6 +23,8 @@
   "message.smartbuilder.wand.inner_too_large": "Inner box volume too large (%d > limit %d).",
   "message.smartbuilder.blueprint.created": "Created diff blueprint '%s' (%d changed blocks). Place it in a Blueprint Cannon!",
 
+  "tooltip.smartbuilder.master_wand.tier": "★ Nether Star Tier · Master Architect Agent",
+  "tooltip.smartbuilder.master_wand.desc": "Unlocks Rhino ES6 JS + ArchLib + 6-Stage Pipeline + Auto Voxel Diagnostics & Refine + Huge Volume Limits",
   "tooltip.smartbuilder.wand.mode": "Mode: %s",
   "tooltip.smartbuilder.wand.controls_style": "Shift + Left-Click: Toggle Dual / Solo Build Mode",
   "tooltip.smartbuilder.wand.controls_mode": "Shift + Right-Click: Toggle Outer / Inner Corner",
@@ -40,6 +43,8 @@
   "tooltip.smartbuilder.blueprint.cannon_hint": "Insert into a Blueprint Cannon to auto-build",
 
   "screen.smartbuilder.ponder.title": "SmartBuilder 3D Ponder Preview",
+  "screen.smartbuilder.ponder.title_master": "SmartBuilder Master Architect Agent Preview",
+  "screen.smartbuilder.ponder.welcome_master": "★ Master Architect Agent Active (ES6 JS + ArchLib + 6-Stage Pipeline + Auto Diagnostics & Repair)",
   "screen.smartbuilder.ponder.viewport_header": "%s | Diff: %d | Layer: %d/%d",
   "screen.smartbuilder.ponder.compass_legend": "Axes: Red +X(E)  Yellow +Y(Up)  Blue +Z(S)",
   "screen.smartbuilder.ponder.mouse_hint": "Left-Drag: Orbit | Right-Drag: Pan | Scroll: Zoom",
@@ -114,9 +119,12 @@
   "smartbuilder.configuration.modelName": "Model Name",
   "smartbuilder.configuration.temperature": "Temperature",
   "smartbuilder.configuration.requestTimeoutSeconds": "Request Timeout (Seconds)",
+  "smartbuilder.configuration.masterAgentMaxRefinements": "Master Agent Auto-Refine Passes",
   "smartbuilder.configuration.general": "Selection & Blueprint Cannon",
-  "smartbuilder.configuration.maxOuterVolume": "Max Outer Box Volume",
-  "smartbuilder.configuration.maxInnerVolume": "Max Inner Box Volume",
+  "smartbuilder.configuration.maxOuterVolume": "Standard Wand Max Outer Volume",
+  "smartbuilder.configuration.maxInnerVolume": "Standard Wand Max Inner Volume",
+  "smartbuilder.configuration.masterMaxOuterVolume": "Master Wand Max Outer Volume",
+  "smartbuilder.configuration.masterMaxInnerVolume": "Master Wand Max Inner Volume",
   "smartbuilder.configuration.cannonTicksPerBlock": "Cannon Ticks Per Block",
   "smartbuilder.configuration.cannonFreeBuildMode": "Global Free Build Mode"
 }

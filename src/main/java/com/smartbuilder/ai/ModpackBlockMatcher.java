@@ -243,6 +243,13 @@ public final class ModpackBlockMatcher {
         // Universal single-purpose shapes
         if (shape == BlockShape.TORCH) return List.of(Blocks.TORCH);
         if (shape == BlockShape.CHAIN) return List.of(Blocks.CHAIN);
+        if (shape == BlockShape.WATER) return List.of(Blocks.WATER);
+        if (shape == BlockShape.GLOW) {
+            int[] rgb = parseHexRgb(hexColor);
+            if (rgb[2] > rgb[0] + 20) return List.of(Blocks.SEA_LANTERN);
+            if (rgb[0] > rgb[2] + 40) return List.of(Blocks.SHROOMLIGHT, Blocks.GLOWSTONE);
+            return List.of(Blocks.OCHRE_FROGLIGHT, Blocks.SHROOMLIGHT);
+        }
         if (shape == BlockShape.FLOWER_POT) {
             return List.of(Blocks.POTTED_POPPY, Blocks.POTTED_FERN, Blocks.POTTED_BLUE_ORCHID, Blocks.POTTED_DANDELION);
         }
@@ -398,6 +405,8 @@ public final class ModpackBlockMatcher {
             case CHAIN -> Blocks.CHAIN;
             case CARPET -> Blocks.WHITE_CARPET;
             case DECOR -> Blocks.BARREL;
+            case WATER -> Blocks.WATER;
+            case GLOW -> Blocks.SHROOMLIGHT;
         };
     }
 

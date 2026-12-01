@@ -41,7 +41,9 @@ public final class VoxelScriptEngine {
         LEAVES,
         CHAIN,
         CARPET,
-        DECOR
+        DECOR,
+        WATER,
+        GLOW
     }
 
     public record TaggedVoxel(
