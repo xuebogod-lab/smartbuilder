@@ -67,13 +67,6 @@
 
 可在游戏菜单 **「模组 → SmartBuilder → 配置」** 或 3D 预览窗右上角 **「API 配置」** 中直接填写，支持任意 OpenAI 兼容接口：
 
-| 服务商 | API 接口地址 | 推荐模型示例 |
-| :--- | :--- | :--- |
-| **DeepSeek** | `https://api.deepseek.com/v1/chat/completions` | `deepseek-chat` / `deepseek-reasoner` |
-| **OpenAI** | `https://api.openai.com/v1/chat/completions` | `gpt-4o-mini` / `gpt-4o` |
-| **本地 Ollama** | `http://localhost:11434/v1/chat/completions` | `qwen2.5-coder:14b`（API Key 可留空） |
-| **Gemini（OpenAI 兼容）** | `https://generativelanguage.googleapis.com/v1beta/openai/chat/completions` | `gemini-2.0-flash` |
-
 - 配置文件路径：`<游戏运行目录>/config/smartbuilder-client.toml` 与 `smartbuilder-common.toml`
 - 调试日志路径：`<游戏运行目录>/logs/smartbuilder-debug.log`
 - 导出投影路径：`<游戏运行目录>/schematics/*.litematic`

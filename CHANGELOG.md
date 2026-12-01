@@ -2,6 +2,12 @@
 
 All notable changes to **SmartBuilder** will be documented in this file.
 
+## [1.1.3] - 2026-12-01
+### Fixed & Hardened
+- **Robust JSON Extraction**: Replaced naive `lastIndexOf('}')` with a string-aware brace-depth extractor so stray trailing `}` characters or extra text after the JSON object no longer trigger `MalformedJsonException`.
+- **Multi-Variable `let` Declarations**: Added support for comma-separated declarations (`let a = 1, b = 2, c = 3;`) in `VoxelScriptEngine`.
+- **Decor Shorthand Fallback**: Direct furniture calls (e.g. `chest(...)`, `barrel(...)`, `furnace(...)`, `crafting_table(...)`) are now automatically routed to `BlockShape.DECOR` during follow-up edits.
+
 ## [1.1.2] - 2026-11-30
 ### Changed
 - Simplified palette matching into two clear modes: **Survival (生存)** for easy-to-obtain Overworld survival materials and **All Blocks (全材料)** for all Vanilla building blocks.

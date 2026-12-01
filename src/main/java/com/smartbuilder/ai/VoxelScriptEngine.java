@@ -380,6 +380,14 @@ public final class VoxelScriptEngine {
                     return ((h & 0x7FFFFFFF) % 1000) / 1000.0;
                 }
                 default -> {
+                    // Gracefully route direct shorthand decor calls (e.g. chest(x,y,z,"north"), furnace(...))
+                    if (ModpackBlockMatcher.isKnownDecorKind(name)) {
+                        int x = toInt(args, 0), y = toInt(args, 1), z = toInt(args, 2);
+                        Direction dir = args.size() > 3 ? parseDirection(toStr(args, 3, "north")) : Direction.NORTH;
+                        putVoxel(x, y, z, BlockShape.DECOR, "decor:" + name.toLowerCase(Locale.ROOT),
+                                dir != null ? dir : Direction.NORTH, null, false, false);
+                        return 0.0;
+                    }
                     UserFunction fn = userFunctions.get(name);
                     if (fn != null) {
                         Map<String, Object> saved = new HashMap<>();
@@ -769,9 +777,18 @@ public final class VoxelScriptEngine {
 
         private Stmt parseSimpleStmt() {
             if (match(TokenType.LET)) {
-                String name = advance().text();
-                Expr val = match(TokenType.ASSIGN) ? parseExpr() : env -> 0.0;
-                return env -> env.setVar(name, val.eval(env));
+                List<Stmt> decls = new ArrayList<>();
+                do {
+                    String name = advance().text();
+                    Expr val = match(TokenType.ASSIGN) ? parseExpr() : env -> 0.0;
+                    decls.add(env -> env.setVar(name, val.eval(env)));
+                } while (match(TokenType.COMMA));
+                if (decls.size() == 1) {
+                    return decls.get(0);
+                }
+                return env -> {
+                    for (Stmt d : decls) d.exec(env);
+                };
             }
             if (match(TokenType.PLUS_PLUS) && peek().type() == TokenType.IDENT) {
                 String name = advance().text();

@@ -39,17 +39,54 @@ public final class BlueprintDslCompiler {
             Map<String, PaletteEntry> defaultPalette
     ) {}
 
+    /**
+     * Robustly extracts the first balanced JSON object from raw AI output,
+     * properly respecting string literals and escape sequences so stray trailing '}'
+     * or extra commentary after the JSON never breaks Gson parsing.
+     */
     public static String extractJsonObject(String raw) {
         if (raw == null) {
             throw new IllegalArgumentException("Empty AI response");
         }
         String trimmed = raw.trim();
-        int firstBrace = trimmed.indexOf('{');
-        int lastBrace = trimmed.lastIndexOf('}');
-        if (firstBrace >= 0 && lastBrace > firstBrace) {
-            return trimmed.substring(firstBrace, lastBrace + 1);
+        int start = trimmed.indexOf('{');
+        if (start < 0) {
+            throw new IllegalArgumentException("No JSON object found in AI response");
         }
-        throw new IllegalArgumentException("No JSON object found in AI response");
+
+        int depth = 0;
+        boolean inString = false;
+        boolean escaped = false;
+        for (int i = start; i < trimmed.length(); i++) {
+            char c = trimmed.charAt(i);
+            if (inString) {
+                if (escaped) {
+                    escaped = false;
+                } else if (c == '\\') {
+                    escaped = true;
+                } else if (c == '"') {
+                    inString = false;
+                }
+            } else {
+                if (c == '"') {
+                    inString = true;
+                } else if (c == '{') {
+                    depth++;
+                } else if (c == '}') {
+                    depth--;
+                    if (depth == 0) {
+                        return trimmed.substring(start, i + 1);
+                    }
+                }
+            }
+        }
+
+        // Fallback if truncated without balanced closing brace
+        int lastBrace = trimmed.lastIndexOf('}');
+        if (lastBrace > start) {
+            return trimmed.substring(start, lastBrace + 1);
+        }
+        throw new IllegalArgumentException("Unterminated JSON object in AI response");
     }
 
     public static Map<String, PaletteEntry> parsePaintPalette(JsonObject paletteObj) {

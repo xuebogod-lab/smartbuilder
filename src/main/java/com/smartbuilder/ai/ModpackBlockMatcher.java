@@ -401,6 +401,18 @@ public final class ModpackBlockMatcher {
         };
     }
 
+    public static boolean isKnownDecorKind(String name) {
+        if (name == null || name.isBlank()) return false;
+        return switch (name.trim().toLowerCase(Locale.ROOT)) {
+            case "campfire", "soul_campfire", "stonecutter", "composter", "barrel", "chest",
+                    "crafting_table", "workbench", "furnace", "smoker", "blast_furnace",
+                    "bookshelf", "anvil", "grindstone", "smithing_table", "loom",
+                    "cartography_table", "lectern", "cauldron", "brewing_stand",
+                    "hay_bale", "hay_block", "jukebox", "enchanting_table", "bell", "scaffolding" -> true;
+            default -> false;
+        };
+    }
+
     public static Block resolveDecorBlock(String partTag) {
         String kind = partTag != null && partTag.startsWith("decor:")
                 ? partTag.substring("decor:".length()).trim().toLowerCase(Locale.ROOT)
