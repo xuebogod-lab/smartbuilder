@@ -90,6 +90,7 @@ public final class MasterArchitectAgent {
                 - %s
                 - Keep ALL coordinates strictly inside [0, SX-1], [0, SY-1], [0, SZ-1].
                 - Write RICH, SUBSTANTIAL, MODULAR JavaScript (150-450+ lines is encouraged for complex builds!).
+                - JS Compatibility: use standard `var`/`let` and simple indexed `for (var i = 0; i < arr.length; i++)` loops; avoid `for (const [a,b] of ...)` destructuring, optional chaining `?.`, and spread `{...obj}`.
                 
                 OUTPUT FORMAT (STRICT — NO JSON-ESCAPED CODE!):
                 ===META===
@@ -189,7 +190,8 @@ public final class MasterArchitectAgent {
             @Nullable Consumer<String> progressCallback
     ) {
         int maxRefinements = Math.max(0, Math.min(2, SmartBuilderConfig.CLIENT.masterAgentMaxRefinements.get()));
-        return executePass(client, baseMessages, userText, screenshotBase64, innerBox, level, progressCallback, 0, maxRefinements);
+        // Allow up to 2 automatic syntax/runtime self-heal retries on top of architectural polish passes
+        return executePass(client, baseMessages, userText, screenshotBase64, innerBox, level, progressCallback, 0, maxRefinements, 0);
     }
 
     private static CompletableFuture<OpenAiArchitectClient.ShapePlan> executePass(
@@ -200,23 +202,26 @@ public final class MasterArchitectAgent {
             SelectionBox innerBox,
             @Nullable Level level,
             @Nullable Consumer<String> progressCallback,
-            int passIndex,
-            int maxRefinements
+            int polishIndex,
+            int maxRefinements,
+            int errorRetries
     ) {
-        String passLabel = passIndex == 0
+        String passLabel = (polishIndex == 0 && errorRetries == 0)
                 ? "[大师Agent 1/" + (maxRefinements + 1) + "] 宏观规划与 6 阶段模块化建模中..."
-                : "[大师Agent " + (passIndex + 1) + "/" + (maxRefinements + 1) + "] 正在根据体检报告自主修复与精雕细节...";
+                : (errorRetries > 0
+                        ? "[大师Agent 自动修复 " + errorRetries + "/2] 正在修复脚本错误..."
+                        : "[大师Agent " + (polishIndex + 1) + "/" + (maxRefinements + 1) + "] 正在根据体检报告自主精雕细节...");
         if (progressCallback != null) progressCallback.accept(passLabel);
 
-        return client.sendRawCompletion(messages, userText, passIndex == 0 ? screenshotBase64 : null, progressCallback)
+        return client.sendRawCompletion(messages, userText, (polishIndex == 0 && errorRetries == 0) ? screenshotBase64 : null, progressCallback)
                 .thenCompose(rawAssistant -> {
-                    SmartBuilderDebugLog.logSection("MASTER AGENT PASS " + passIndex + " RAW OUTPUT", rawAssistant);
+                    SmartBuilderDebugLog.logSection("MASTER AGENT PASS (polish=" + polishIndex + ", errRetry=" + errorRetries + ") RAW OUTPUT", rawAssistant);
 
                     ParsedAgentOutput parsed;
                     try {
                         parsed = parseDelimitedOutput(rawAssistant);
                     } catch (Throwable parseErr) {
-                        if (passIndex < maxRefinements) {
+                        if (errorRetries < 2) {
                             if (progressCallback != null) {
                                 progressCallback.accept("[大师Agent] 输出格式异常，正在自动重试修正: " + parseErr.getMessage());
                             }
@@ -225,45 +230,47 @@ public final class MasterArchitectAgent {
                             nextMsgs.add(new OpenAiArchitectClient.ChatMessage("assistant", rawAssistant));
                             String retryPrompt = "Your previous response could not be parsed (" + parseErr.getMessage()
                                     + "). Output strictly using ===META===, ===CODE=== and a ```js ... ``` block.";
-                            return executePass(client, nextMsgs, retryPrompt, null, innerBox, level, progressCallback, passIndex + 1, maxRefinements);
+                            return executePass(client, nextMsgs, retryPrompt, null, innerBox, level, progressCallback, polishIndex, maxRefinements, errorRetries + 1);
                         }
                         return CompletableFuture.failedFuture(parseErr);
                     }
 
-                    SmartBuilderDebugLog.logSection("MASTER AGENT PASS " + passIndex + " JS CODE (" + parsed.code().length() + " chars)", parsed.code());
+                    SmartBuilderDebugLog.logSection("MASTER AGENT JS CODE (" + parsed.code().length() + " chars)", parsed.code());
                     if (progressCallback != null) {
-                        progressCallback.accept("[大师Agent] 正在 Rhino ES6 沙箱中执行架构脚本（" + parsed.code().length() + " 字符）...");
+                        progressCallback.accept("[大师Agent] 正在 Rhino JS 沙箱中执行架构脚本（" + parsed.code().length() + " 字符）...");
                     }
 
                     VoxelScriptEngine.ScriptResult result;
                     try {
                         result = RhinoArchitectEngine.execute(parsed.code(), innerBox, level);
                     } catch (Throwable jsErr) {
-                        SmartBuilderDebugLog.logError("Master Agent Rhino JS runtime error on pass " + passIndex, jsErr);
-                        if (passIndex < maxRefinements) {
+                        SmartBuilderDebugLog.logError("Master Agent Rhino JS runtime error (polish=" + polishIndex + ", errRetry=" + errorRetries + ")", jsErr);
+                        if (errorRetries < 2) {
                             if (progressCallback != null) {
                                 progressCallback.accept("[大师Agent] 脚本运行出错，正在自动修复 Bug: " + jsErr.getMessage());
                             }
                             List<OpenAiArchitectClient.ChatMessage> nextMsgs = new ArrayList<>(messages);
                             nextMsgs.add(new OpenAiArchitectClient.ChatMessage("user", userText));
                             nextMsgs.add(new OpenAiArchitectClient.ChatMessage("assistant", rawAssistant));
-                            String fixPrompt = "Your JavaScript threw a runtime error during execution:\n"
+                            String snippet = extractErrorContext(parsed.code(), jsErr.getMessage());
+                            String fixPrompt = "Your JavaScript threw a Rhino error during execution:\n"
                                     + jsErr.getMessage()
-                                    + "\nFix the bug and return the COMPLETE corrected ===META=== and ===CODE=== ```js``` script.";
-                            return executePass(client, nextMsgs, fixPrompt, null, innerBox, level, progressCallback, passIndex + 1, maxRefinements);
+                                    + (snippet.isEmpty() ? "" : "\nOffending code context:\n" + snippet)
+                                    + "\nFix the bug (use simple `var` and standard indexed `for (var i = 0; ...)` loops, no `const` redeclarations or `for-of` destructuring) and return the COMPLETE corrected ===META=== and ===CODE=== ```js``` script.";
+                            return executePass(client, nextMsgs, fixPrompt, null, innerBox, level, progressCallback, polishIndex, maxRefinements, errorRetries + 1);
                         }
                         return CompletableFuture.failedFuture(new RuntimeException("Rhino JS error: " + jsErr.getMessage(), jsErr));
                     }
 
                     // Run local automated voxel diagnostics!
                     VoxelDiagnostics.Report report = VoxelDiagnostics.analyze(result, innerBox);
-                    SmartBuilderDebugLog.logSection("MASTER AGENT PASS " + passIndex + " DIAGNOSTICS", report.toAgentPromptReport());
+                    SmartBuilderDebugLog.logSection("MASTER AGENT DIAGNOSTICS (polish=" + polishIndex + ")", report.toAgentPromptReport());
                     if (progressCallback != null) {
                         progressCallback.accept("[大师Agent] " + report.toChineseHudSummary());
                     }
 
                     // Decide whether to trigger autonomous self-critique & refinement pass
-                    if (passIndex < maxRefinements && (report.hasMajorIssues() || result.voxels().isEmpty())) {
+                    if (polishIndex < maxRefinements && (report.hasMajorIssues() || result.voxels().isEmpty())) {
                         if (progressCallback != null) {
                             progressCallback.accept("[大师Agent] 检测到 " + report.issues().size() + " 项可优化问题，启动自动精修循环...");
                         }
@@ -273,7 +280,7 @@ public final class MasterArchitectAgent {
                         String critiquePrompt = "Automated Voxel Inspector evaluated your build:\n"
                                 + report.toAgentPromptReport()
                                 + "\nRefine and upgrade your JavaScript to fix every listed issue, enrich architectural detail (roof overhangs, weathering scatter, trees, warm lighting, walkable stairs), and return the COMPLETE updated ===META=== and ===CODE=== ```js``` script.";
-                        return executePass(client, nextMsgs, critiquePrompt, null, innerBox, level, progressCallback, passIndex + 1, maxRefinements);
+                        return executePass(client, nextMsgs, critiquePrompt, null, innerBox, level, progressCallback, polishIndex + 1, maxRefinements, 0);
                     }
 
                     String enrichedSummary = parsed.summary() + " [" + report.toChineseHudSummary() + "]";
@@ -285,5 +292,21 @@ public final class MasterArchitectAgent {
                             null
                     ));
                 });
+    }
+
+    private static String extractErrorContext(String code, @Nullable String errMsg) {
+        if (errMsg == null) return "";
+        Matcher m = Pattern.compile("#(\\d+)").matcher(errMsg);
+        if (!m.find()) return "";
+        int lineNum = Integer.parseInt(m.group(1));
+        String[] lines = code.split("\\r?\\n");
+        if (lineNum < 1 || lineNum > lines.length) return "";
+        int start = Math.max(1, lineNum - 3);
+        int end = Math.min(lines.length, lineNum + 3);
+        StringBuilder sb = new StringBuilder();
+        for (int ln = start; ln <= end; ln++) {
+            sb.append(ln == lineNum ? ">> " : "   ").append(ln).append(": ").append(lines[ln - 1]).append("\n");
+        }
+        return sb.toString();
     }
 }

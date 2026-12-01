@@ -50,7 +50,7 @@ public final class RhinoArchitectEngine {
 
         SandboxContext cx = (SandboxContext) CONTEXT_FACTORY.enterContext();
         try {
-            cx.setOptimizationLevel(-1); // Interpreted mode required for observeInstructionCount watchdog
+            cx.setInterpretedMode(true); // Interpreted mode required for observeInstructionCount watchdog
             cx.setLanguageVersion(Context.VERSION_ES6);
             cx.setInstructionObserverThreshold(WATCHDOG_THRESHOLD);
             cx.setClassShutter(SANDBOX_SHUTTER);
@@ -66,7 +66,8 @@ public final class RhinoArchitectEngine {
 
             registerApi(scope, canvas);
 
-            cx.evaluateString(scope, jsCode, "architect_agent.js", 1, null);
+            String preparedJs = preprocessJsForRhino(jsCode);
+            cx.evaluateString(scope, preparedJs, "architect_agent.js", 1, null);
         } finally {
             Context.exit();
         }
@@ -81,7 +82,192 @@ public final class RhinoArchitectEngine {
         );
     }
 
-    // ==================== Strict Sandbox ====================
+    // ==================== Strict Sandbox & JS Preprocessor ====================
+
+    /**
+     * Normalizes modern JS idioms that older/strict Rhino parser modes choke on:
+     * 1. Converts standalone `const` declarations (outside strings & comments) to `let`
+     *    so sibling block redeclarations never trigger legacy Rhino "redeclaration of const" errors.
+     * 2. Rewrites `for (let/const/var [a, b, ...] of expr)` destructuring loops into
+     *    standard `for (var __item of expr) { var a = __item[0], ... }` when possible.
+     */
+    static String preprocessJsForRhino(String js) {
+        if (js == null || js.isEmpty()) return "";
+        StringBuilder out = new StringBuilder(js.length() + 64);
+        int n = js.length();
+        int i = 0;
+        while (i < n) {
+            char ch = js.charAt(i);
+            // Preserve line comments
+            if (ch == '/' && i + 1 < n && js.charAt(i + 1) == '/') {
+                int end = js.indexOf('\n', i);
+                if (end < 0) end = n;
+                out.append(js, i, end);
+                i = end;
+                continue;
+            }
+            // Preserve block comments
+            if (ch == '/' && i + 1 < n && js.charAt(i + 1) == '*') {
+                int end = js.indexOf("*/", i + 2);
+                end = (end < 0) ? n : end + 2;
+                out.append(js, i, end);
+                i = end;
+                continue;
+            }
+            // Preserve single/double/template string literals
+            if (ch == '"' || ch == '\'' || ch == '`') {
+                char quote = ch;
+                out.append(ch);
+                i++;
+                while (i < n) {
+                    char sc = js.charAt(i);
+                    out.append(sc);
+                    if (sc == '\\' && i + 1 < n) {
+                        i++;
+                        out.append(js.charAt(i));
+                    } else if (sc == quote) {
+                        i++;
+                        break;
+                    }
+                    i++;
+                }
+                continue;
+            }
+            // Rewrite standalone `const` keyword -> `var` (safe in Rhino interpreted mode; prevents sibling-loop redeclaration errors)
+            if (ch == 'c' && i + 5 <= n && js.startsWith("const", i)) {
+                boolean prevOk = (i == 0) || !isJsIdentChar(js.charAt(i - 1));
+                boolean nextOk = (i + 5 < n) && Character.isWhitespace(js.charAt(i + 5));
+                if (prevOk && nextOk) {
+                    out.append("var");
+                    i += 5;
+                    continue;
+                }
+            }
+            out.append(ch);
+            i++;
+        }
+        return rewriteForOfArrayDestructuring(out.toString());
+    }
+
+    private static boolean isJsIdentChar(char c) {
+        return Character.isLetterOrDigit(c) || c == '_' || c == '$';
+    }
+
+    private static String rewriteForOfArrayDestructuring(String js) {
+        // Matches: for (var/let [a, b, c] of iterable) {   OR   for (var/let [a, b] of iterable) <single-stmt>
+        java.util.regex.Pattern p = java.util.regex.Pattern.compile(
+                "for\\s*\\(\\s*(?:var|let|const)\\s*\\[([^\\]]+)\\]\\s+of\\s+([^\\)]+)\\)\\s*(\\{)?");
+        java.util.regex.Matcher m = p.matcher(js);
+        StringBuilder sb = new StringBuilder();
+        int idx = 0;
+        while (m.find()) {
+            String varsRaw = m.group(1);
+            String iterExpr = m.group(2).trim();
+            String openBrace = m.group(3);
+            String tmp = "__sbItem" + (idx++);
+            String[] parts = varsRaw.split(",");
+            StringBuilder decls = new StringBuilder();
+            for (int k = 0; k < parts.length; k++) {
+                String v = parts[k].trim();
+                if (!v.isEmpty()) {
+                    decls.append("var ").append(v).append("=").append(tmp).append("[").append(k).append("];");
+                }
+            }
+            if (openBrace != null) {
+                // Block body: inject destructuring right after '{'
+                String repl = "for (var " + tmp + " of " + iterExpr + ") { " + decls;
+                m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(repl));
+            } else {
+                // Single-statement body (no braces): find statement end? Safer: wrap only when followed by another `for` or statement?
+                // Actually in Rhino, let's check if blockless for-of with destructuring needs braces around the next statement!
+                // We will leave single-line replacement via a tiny balanced-statement helper below instead.
+                m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(m.group(0)));
+            }
+        }
+        m.appendTail(sb);
+        // Handle brace-less `for (var/let [a,b] of expr)\n  stmt;` cleanly!
+        return rewriteBracelessForOfDestructuring(sb.toString(), idx);
+    }
+
+    private static String rewriteBracelessForOfDestructuring(String js, int startIdx) {
+        java.util.regex.Pattern p = java.util.regex.Pattern.compile(
+                "for\\s*\\(\\s*(?:var|let|const)\\s*\\[([^\\]]+)\\]\\s+of\\s+([^\\)]+)\\)");
+        int idx = startIdx;
+        while (true) {
+            java.util.regex.Matcher m = p.matcher(js);
+            if (!m.find()) break;
+            String varsRaw = m.group(1);
+            String iterExpr = m.group(2).trim();
+            int afterHeader = m.end();
+            // Find end of the single statement (handling nested for/if/while/blocks!)
+            int stmtEnd = findSingleStatementEnd(js, afterHeader);
+            String tmp = "__sbItem" + (idx++);
+            String[] parts = varsRaw.split(",");
+            StringBuilder decls = new StringBuilder();
+            for (int k = 0; k < parts.length; k++) {
+                String v = parts[k].trim();
+                if (!v.isEmpty()) {
+                    decls.append("var ").append(v).append("=").append(tmp).append("[").append(k).append("]; ");
+                }
+            }
+            String body = js.substring(afterHeader, stmtEnd);
+            js = js.substring(0, m.start())
+                    + "for (var " + tmp + " of " + iterExpr + ") { " + decls + body + " }"
+                    + js.substring(stmtEnd);
+        }
+        return js;
+    }
+
+    private static int findSingleStatementEnd(String js, int pos) {
+        int n = js.length();
+        while (pos < n && Character.isWhitespace(js.charAt(pos))) pos++;
+        if (pos >= n) return n;
+        // If nested control header (for / if / while), skip its (...) then recursively find its body end
+        for (String kw : new String[]{"for", "if", "while"}) {
+            if (js.startsWith(kw, pos) && (pos + kw.length() >= n || !isJsIdentChar(js.charAt(pos + kw.length())))) {
+                int p = pos + kw.length();
+                while (p < n && Character.isWhitespace(js.charAt(p))) p++;
+                if (p < n && js.charAt(p) == '(') {
+                    p = skipBalanced(js, p, '(', ')');
+                    return findSingleStatementEnd(js, p);
+                }
+            }
+        }
+        if (js.charAt(pos) == '{') {
+            return skipBalanced(js, pos, '{', '}');
+        }
+        // Simple statement ending at ';' or newline
+        int p = pos;
+        while (p < n) {
+            char c = js.charAt(p);
+            if (c == ';') return p + 1;
+            if (c == '\n') return p;
+            if (c == '"' || c == '\'') {
+                char q = c; p++;
+                while (p < n && js.charAt(p) != q) { if (js.charAt(p) == '\\') p++; p++; }
+            }
+            p++;
+        }
+        return n;
+    }
+
+    private static int skipBalanced(String js, int start, char open, char close) {
+        int n = js.length(), depth = 0, p = start;
+        while (p < n) {
+            char c = js.charAt(p);
+            if (c == '"' || c == '\'') {
+                char q = c; p++;
+                while (p < n && js.charAt(p) != q) { if (js.charAt(p) == '\\') p++; p++; }
+            } else if (c == open) {
+                depth++;
+            } else if (c == close) {
+                depth--;
+                if (depth == 0) return p + 1;
+            }
+            p++;
+        }
+        return n;
+    }
 
     private static final ClassShutter SANDBOX_SHUTTER = fullClassName -> false;
 

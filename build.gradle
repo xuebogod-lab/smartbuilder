@@ -117,10 +117,10 @@ configurations {
 }
 
 dependencies {
-    // Embedded sandboxed JavaScript engine (Mozilla Rhino) for Master Builder Wand's Architect Agent
-    implementation 'org.mozilla:rhino:1.7.15'
-    jarJar 'org.mozilla:rhino:1.7.15'
-    additionalRuntimeClasspath 'org.mozilla:rhino:1.7.15'
+    // Embedded sandboxed JavaScript engine (Mozilla Rhino 1.9.2) for Master Architect Machine's Agent
+    implementation 'org.mozilla:rhino:1.9.2'
+    jarJar 'org.mozilla:rhino:1.9.2'
+    additionalRuntimeClasspath 'org.mozilla:rhino:1.9.2'
 
     // Example optional mod dependency with JEI
     // The JEI API is declared for compile time use, while the full JEI artifact is used at runtime
