@@ -529,7 +529,7 @@ class MasterArchitectAgentTest {
     }
 
     @Test
-    void respectsGlobalBudgetAndReturnsCaptureFailureToPlanner() {
+    void respectsGlobalBudgetAndDeliversConstructionOnCaptureTimeout() {
         SelectionBox box = new SelectionBox(BlockPos.ZERO, new BlockPos(31, 31, 31));
         TerrainSnapshot flat = TerrainSnapshot.synthetic(32, 32, 32, (x, z) -> 1);
         PonderCaptureCoordinator.CaptureGateway successCapture = (job, id, version, preset, focus, anchor, facing, terrain, blocks) ->
@@ -540,7 +540,7 @@ class MasterArchitectAgentTest {
         MasterArchitectOrchestrator.LlmGateway twoModLlm = (msgs, userText, img, cb) -> {
             String sys = msgs.get(0).content();
             if (sys.contains("You are the SmartBuilder building agent")) {
-                if (userText.contains("Construction rejected for m1")) {
+                if (userText.contains("LAST TOOL RESULT: Accepted m1") && userText.contains("Ponder 截图失败")) {
                     assertTrue(userText.contains("Ponder 截图失败"));
                     assertNull(img);
                     return CompletableFuture.completedFuture(reply("{\"action\":\"terrain\",\"min_x\":4,\"max_x\":14,\"min_z\":4,\"max_z\":14}"));
@@ -582,7 +582,8 @@ class MasterArchitectAgentTest {
         var resC = orchC.run("2 modules", null);
         assertEquals(4, orchC.budget().getApiCallsUsed(), "Capture failure must return to the planner before budget exhaustion");
         assertTrue(resC.summary().contains("Ponder 截图失败"));
-        assertTrue(resC.compiledBlocks().isEmpty());
+        assertEquals(List.of("m1"), resC.acceptedModuleIds());
+        assertFalse(resC.compiledBlocks().isEmpty());
     }
 
     @Test

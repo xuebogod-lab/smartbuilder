@@ -361,13 +361,6 @@ public class PonderSessionState {
                                     moduleId, candidateVersion, preset, 45f, 28f, 1f, null, "Ponder 窗口未打开"));
                             return;
                         }
-                        if (!previewRenderEnabled) {
-                            fut.complete(new PonderCaptureCoordinator.CaptureResult(
-                                    moduleId, candidateVersion, preset, 45f, 28f, 1f, null, "3D 预览渲染已关闭（专注对话模式）"));
-                            return;
-                        }
-                        compiledMasterBlocks = new HashMap<>(previewInnerBlocks);
-                        whiteboxMode = false;
                         String camTag = preset.name()
                                 + (customYaw != null ? String.format(" y=%.0f", customYaw) : "")
                                 + (customPitch != null ? String.format(" p=%.0f", customPitch) : "");
@@ -377,7 +370,6 @@ public class PonderSessionState {
                                 worldTargetAnchor, anchorFacing, includeSurroundingTerrain,
                                 previewInnerBlocks, customYaw, customPitch, customZoom, fut
                         );
-                        notifyUiRefresh();
                     });
                     return fut;
                 }

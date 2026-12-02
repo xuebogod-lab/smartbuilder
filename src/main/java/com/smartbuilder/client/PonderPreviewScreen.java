@@ -43,8 +43,6 @@ import net.minecraft.world.phys.AABB;
 import net.neoforged.neoforge.network.PacketDistributor;
 import org.jetbrains.annotations.Nullable;
 import org.lwjgl.glfw.GLFW;
-import org.joml.Quaternionf;
-import org.joml.Vector3f;
 
 import java.util.ArrayList;
 import java.util.Base64;
@@ -84,9 +82,6 @@ public class PonderPreviewScreen extends Screen {
     // Transient UI state
     private boolean showingSettings = false;
     private boolean pendingCaptureScreenshot = false;
-    private boolean renderedAgentCaptureThisFrame = false;
-    @Nullable
-    private PonderCaptureCoordinator.CameraPose activeAgentCapturePose = null;
     private String attachedScreenshotBase64 = null;
     private int chatScrollLines = 0;
     private int maxChatScroll = 0;
@@ -1182,14 +1177,12 @@ public class PonderPreviewScreen extends Screen {
                     headerLabel, currentDiffCount, session.layerSliceMaxY - outerBox.min().getY() + 1, outerBox.sizeY());
             graphics.drawString(this.font, vpHeader, vpX + 8, vpY + 7, 0xFFE6F1FF, false);
 
-            if (!renderedAgentCaptureThisFrame) {
-                graphics.drawString(this.font,
-                        Component.translatable("screen.smartbuilder.ponder.compass_legend"),
-                        vpX + 8, vpY + 26, 0xFFAEC5DE, false);
-                graphics.drawString(this.font,
-                        Component.translatable("screen.smartbuilder.ponder.mouse_hint"),
-                        vpX + 8, vpY + vpH - 56, 0xFF9EB4CC, false);
-            }
+            graphics.drawString(this.font,
+                    Component.translatable("screen.smartbuilder.ponder.compass_legend"),
+                    vpX + 8, vpY + 26, 0xFFAEC5DE, false);
+            graphics.drawString(this.font,
+                    Component.translatable("screen.smartbuilder.ponder.mouse_hint"),
+                    vpX + 8, vpY + vpH - 56, 0xFF9EB4CC, false);
         }
 
         // Right / Centered Chat-Focus AI Panel frame
@@ -1214,9 +1207,6 @@ public class PonderPreviewScreen extends Screen {
 
     @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-        renderedAgentCaptureThisFrame = false;
-        activeAgentCapturePose = null;
-
         super.render(graphics, mouseX, mouseY, partialTick);
 
         if (showingSettings && activeDropdown != SettingsDropdown.NONE) {
@@ -1228,25 +1218,31 @@ public class PonderPreviewScreen extends Screen {
             performViewportScreenshotCapture();
         }
 
-        // Complete version-bound Master Architect Agent capture after its framed 3D scene has rendered!
-        PonderCaptureCoordinator.CaptureRequest req = session.pendingAgentCapture;
-        if (req != null && renderedAgentCaptureThisFrame && activeAgentCapturePose != null) {
+        var request = session.pendingAgentCapture;
+        if (request != null) {
             session.pendingAgentCapture = null;
-            String base64 = captureViewportPngBase64(1280);
-            if (base64 != null) {
-                req.future().complete(new PonderCaptureCoordinator.CaptureResult(
-                        req.moduleId(), req.candidateVersion(), req.preset(),
-                        activeAgentCapturePose.yaw(), activeAgentCapturePose.pitch(), activeAgentCapturePose.zoom(),
-                        base64, null
-                ));
-            } else {
-                req.future().complete(new PonderCaptureCoordinator.CaptureResult(
-                        req.moduleId(), req.candidateVersion(), req.preset(),
-                        activeAgentCapturePose.yaw(), activeAgentCapturePose.pitch(), activeAgentCapturePose.zoom(),
-                        null, "Framebuffer crop returned empty PNG"
-                ));
+            if (!request.future().isDone()) {
+                graphics.flush();
+                captureForReview(request);
             }
         }
+    }
+
+    private void captureForReview(PonderCaptureCoordinator.CaptureRequest request) {
+        var camera = PonderCaptureCoordinator.computePose(request.preset(), request.worldFocusBox(), request.worldTargetAnchor(),
+                request.anchorFacing(), request.customYaw(), request.customPitch(), request.customZoom());
+        String image = null;
+        String failure = null;
+        try {
+            if (request.includeSurroundingTerrain()) ensureRealWorldSnapshot();
+            image = PonderReviewRenderer.capture(request, camera, innerBox,
+                    request.includeSurroundingTerrain() ? realWorldSnapshot : Map.of());
+        } catch (Exception error) {
+            SmartBuilderDebugLog.logError("Ponder review render failed", error);
+            failure = "Ponder 高清截图失败：" + error.getMessage();
+        }
+        request.future().complete(new PonderCaptureCoordinator.CaptureResult(request.moduleId(), request.candidateVersion(),
+                request.preset(), camera.yaw(), camera.pitch(), camera.zoom(), image, failure));
     }
 
     private void renderSettingsLabels(GuiGraphics graphics) {
@@ -1409,55 +1405,8 @@ public class PonderPreviewScreen extends Screen {
         float panX = session.panX;
         float panY = session.panY;
 
-        // If Master Architect Agent requested a targeted per-module screenshot, temporarily frame that module & crop distant terrain!
-        PonderCaptureCoordinator.CaptureRequest agentReq = session.pendingAgentCapture;
-        SelectionBox captureFrame = focusBox;
-        int clipMinX = Integer.MIN_VALUE, clipMaxX = Integer.MAX_VALUE;
-        int clipMinY = Integer.MIN_VALUE, clipMaxY = Integer.MAX_VALUE;
-        int clipMinZ = Integer.MIN_VALUE, clipMaxZ = Integer.MAX_VALUE;
-        if (agentReq != null && agentReq.future().isDone()) {
-            session.pendingAgentCapture = null;
-            agentReq = null;
-        }
-        if (agentReq != null) {
-            PonderCaptureCoordinator.CameraPose pose = PonderCaptureCoordinator.computePose(
-                    agentReq.preset(), agentReq.worldFocusBox(), agentReq.worldTargetAnchor(), agentReq.anchorFacing(),
-                    agentReq.customYaw(), agentReq.customPitch(), agentReq.customZoom());
-            centerX = pose.focusWorldX();
-            centerY = pose.focusWorldY();
-            centerZ = pose.focusWorldZ();
-            maxDim = pose.focusMaxDim();
-            yaw = pose.yaw();
-            pitch = pose.pitch();
-            zoom = pose.zoom();
-            panX = 0.0f;
-            panY = 0.0f;
-            activeAgentCapturePose = pose;
-            renderedAgentCaptureThisFrame = true;
-
-            // Crop out distant hills/cliffs/other buildings so orthographic camera never clips or gets occluded!
-            int padXZ = agentReq.preset() == PonderCaptureCoordinator.CameraPreset.FULL_PANORAMA ? 14 : 8;
-            int padY = agentReq.preset() == PonderCaptureCoordinator.CameraPreset.FULL_PANORAMA ? 10 : 6;
-            captureFrame = PonderCaptureCoordinator.framingBox(agentReq.preset(), agentReq.worldFocusBox(), agentReq.worldTargetAnchor());
-            SelectionBox fb = captureFrame;
-            clipMinX = fb.min().getX() - padXZ;
-            clipMaxX = fb.max().getX() + padXZ;
-            clipMinY = fb.min().getY() - padY;
-            clipMaxY = fb.max().getY() + padY;
-            clipMinZ = fb.min().getZ() - padXZ;
-            clipMaxZ = fb.max().getZ() + padXZ;
-        }
-
-        float baseScale = (Math.min(vpW, vpH - 72) * 0.54f) / maxDim;
-        float scale = baseScale * zoom;
+        float scale = (Math.min(vpW, vpH - 72) * 0.54f) / maxDim * zoom;
         float viewportCenterY = vpY + (vpH - 36) * 0.52f;
-        if (agentReq != null) {
-            // Match the crop's center and fit the rotated subject into its actual pixel area.
-            int captureHeight = Math.max(1, vpH - 68);
-            viewportCenterY = vpY + 22 + captureHeight * 0.5f;
-            scale = fitAgentCapture(captureFrame, centerX, centerY, centerZ,
-                    yaw, pitch, Math.max(1, vpW - 2), captureHeight) * zoom;
-        }
 
         PoseStack poseStack = graphics.pose();
         poseStack.pushPose();
@@ -1474,13 +1423,6 @@ public class PonderPreviewScreen extends Screen {
         BlockRenderDispatcher dispatcher = Minecraft.getInstance().getBlockRenderer();
 
         for (RenderBlock rb : cachedRenderBlocks) {
-            if (agentReq != null) {
-                if (rb.wx() < clipMinX || rb.wx() > clipMaxX
-                        || rb.wy() < clipMinY || rb.wy() > clipMaxY
-                        || rb.wz() < clipMinZ || rb.wz() > clipMaxZ) {
-                    continue;
-                }
-            }
             poseStack.pushPose();
             poseStack.translate(rb.wx(), rb.wy(), rb.wz());
             dispatcher.renderSingleBlock(
@@ -1495,78 +1437,57 @@ public class PonderPreviewScreen extends Screen {
         // Flush opaque/cutout blocks first so translucent inner boundary walls depth-sort accurately
         bufferSource.endBatch();
 
-        // Draw translucent inner-ring boundary walls & selection wireframes during interactive player viewing
-        // (skipped during automated AI vision screenshot capture so reviews see clean untinted architecture)
-        if (agentReq == null) {
-            AABB innerAabb = new AABB(
-                    innerBox.min().getX(), innerBox.min().getY(), innerBox.min().getZ(),
-                    innerBox.max().getX() + 1, innerBox.max().getY() + 1, innerBox.max().getZ() + 1
-            ).inflate(0.01);
+        // Draw the selection overlays in the interactive viewport.
+        AABB innerAabb = new AABB(
+                innerBox.min().getX(), innerBox.min().getY(), innerBox.min().getZ(),
+                innerBox.max().getX() + 1, innerBox.max().getY() + 1, innerBox.max().getZ() + 1
+        ).inflate(0.01);
 
-            float ir = session.masterMode ? 1.0f : 0.25f;
-            float ig = session.masterMode ? 0.82f : 1.0f;
-            float ib = session.masterMode ? 0.18f : 0.35f;
+        float ir = session.masterMode ? 1.0f : 0.25f;
+        float ig = session.masterMode ? 0.82f : 1.0f;
+        float ib = session.masterMode ? 0.18f : 0.35f;
 
-            VertexConsumer wallQuads = bufferSource.getBuffer(RenderType.debugStructureQuads());
-            SelectionRenderer.renderTranslucentWalls(poseStack, wallQuads, innerAabb, ir, ig, ib, 0.11f, 0.05f);
-            bufferSource.endBatch(RenderType.debugStructureQuads());
+        VertexConsumer wallQuads = bufferSource.getBuffer(RenderType.debugStructureQuads());
+        SelectionRenderer.renderTranslucentWalls(poseStack, wallQuads, innerAabb, ir, ig, ib, 0.11f, 0.05f);
+        bufferSource.endBatch(RenderType.debugStructureQuads());
 
-            // Draw outer (cyan/purple) and inner (gold/green) wireframes + RGB orientation axes at inner origin
-            VertexConsumer lineConsumer = bufferSource.getBuffer(RenderType.lines());
-            if (session.showOuterContext) {
-                AABB outerAabb = new AABB(
-                        outerBox.min().getX(), outerBox.min().getY(), outerBox.min().getZ(),
-                        outerBox.max().getX() + 1, outerBox.max().getY() + 1, outerBox.max().getZ() + 1
-                );
-                if (session.masterMode) {
-                    LevelRenderer.renderLineBox(poseStack, lineConsumer, outerAabb, 0.85f, 0.35f, 1.0f, 0.55f);
-                } else {
-                    LevelRenderer.renderLineBox(poseStack, lineConsumer, outerAabb, 0.2f, 0.85f, 1.0f, 0.55f);
-                }
+        // Draw outer (cyan/purple) and inner (gold/green) wireframes + RGB orientation axes at inner origin
+        VertexConsumer lineConsumer = bufferSource.getBuffer(RenderType.lines());
+        if (session.showOuterContext) {
+            AABB outerAabb = new AABB(
+                    outerBox.min().getX(), outerBox.min().getY(), outerBox.min().getZ(),
+                    outerBox.max().getX() + 1, outerBox.max().getY() + 1, outerBox.max().getZ() + 1
+            );
+            if (session.masterMode) {
+                LevelRenderer.renderLineBox(poseStack, lineConsumer, outerAabb, 0.85f, 0.35f, 1.0f, 0.55f);
+            } else {
+                LevelRenderer.renderLineBox(poseStack, lineConsumer, outerAabb, 0.2f, 0.85f, 1.0f, 0.55f);
             }
-
-            LevelRenderer.renderLineBox(poseStack, lineConsumer, innerAabb, ir, ig, ib, 0.95f);
-
-            // X (Red = East), Y (Yellow = Up), Z (Blue = South) compass guide lines at inner origin
-            float ox = innerBox.min().getX();
-            float oy = innerBox.min().getY();
-            float oz = innerBox.min().getZ();
-            float axLen = Math.max(3.0f, Math.min(8.0f, maxDim * 0.4f));
-            PoseStack.Pose last = poseStack.last();
-            // +X Red (East)
-            lineConsumer.addVertex(last, ox, oy, oz).setColor(1.0f, 0.2f, 0.2f, 1.0f).setNormal(last, 1, 0, 0);
-            lineConsumer.addVertex(last, ox + axLen, oy, oz).setColor(1.0f, 0.2f, 0.2f, 1.0f).setNormal(last, 1, 0, 0);
-            // +Y Yellow (Up)
-            lineConsumer.addVertex(last, ox, oy, oz).setColor(1.0f, 0.9f, 0.2f, 1.0f).setNormal(last, 0, 1, 0);
-            lineConsumer.addVertex(last, ox, oy + axLen, oz).setColor(1.0f, 0.9f, 0.2f, 1.0f).setNormal(last, 0, 1, 0);
-            // +Z Blue (South)
-            lineConsumer.addVertex(last, ox, oy, oz).setColor(0.25f, 0.55f, 1.0f, 1.0f).setNormal(last, 0, 0, 1);
-            lineConsumer.addVertex(last, ox, oy, oz + axLen).setColor(0.25f, 0.55f, 1.0f, 1.0f).setNormal(last, 0, 0, 1);
-
-            bufferSource.endBatch();
         }
+
+        LevelRenderer.renderLineBox(poseStack, lineConsumer, innerAabb, ir, ig, ib, 0.95f);
+
+        // X (Red = East), Y (Yellow = Up), Z (Blue = South) compass guide lines at inner origin
+        float ox = innerBox.min().getX();
+        float oy = innerBox.min().getY();
+        float oz = innerBox.min().getZ();
+        float axLen = Math.max(3.0f, Math.min(8.0f, maxDim * 0.4f));
+        PoseStack.Pose last = poseStack.last();
+        // +X Red (East)
+        lineConsumer.addVertex(last, ox, oy, oz).setColor(1.0f, 0.2f, 0.2f, 1.0f).setNormal(last, 1, 0, 0);
+        lineConsumer.addVertex(last, ox + axLen, oy, oz).setColor(1.0f, 0.2f, 0.2f, 1.0f).setNormal(last, 1, 0, 0);
+        // +Y Yellow (Up)
+        lineConsumer.addVertex(last, ox, oy, oz).setColor(1.0f, 0.9f, 0.2f, 1.0f).setNormal(last, 0, 1, 0);
+        lineConsumer.addVertex(last, ox, oy + axLen, oz).setColor(1.0f, 0.9f, 0.2f, 1.0f).setNormal(last, 0, 1, 0);
+        // +Z Blue (South)
+        lineConsumer.addVertex(last, ox, oy, oz).setColor(0.25f, 0.55f, 1.0f, 1.0f).setNormal(last, 0, 0, 1);
+        lineConsumer.addVertex(last, ox, oy, oz + axLen).setColor(0.25f, 0.55f, 1.0f, 1.0f).setNormal(last, 0, 0, 1);
+
+        bufferSource.endBatch();
 
         Lighting.setupForFlatItems();
         poseStack.popPose();
         graphics.disableScissor();
-    }
-
-    private static float fitAgentCapture(SelectionBox box, double cx, double cy, double cz,
-                                         float yaw, float pitch, int width, int height) {
-        Quaternionf rotation = Axis.XP.rotationDegrees(pitch).mul(Axis.YP.rotationDegrees(yaw));
-        float halfWidth = 0.5f;
-        float halfHeight = 0.5f;
-        Vector3f corner = new Vector3f();
-        for (int x : new int[]{box.min().getX(), box.max().getX() + 1}) {
-            for (int y : new int[]{box.min().getY(), box.max().getY() + 1}) {
-                for (int z : new int[]{box.min().getZ(), box.max().getZ() + 1}) {
-                    corner.set((float) (x - cx), (float) (y - cy), (float) (z - cz)).rotate(rotation);
-                    halfWidth = Math.max(halfWidth, Math.abs(corner.x()));
-                    halfHeight = Math.max(halfHeight, Math.abs(corner.y()));
-                }
-            }
-        }
-        return Math.min(width / (2 * halfWidth), height / (2 * halfHeight)) * 0.83f;
     }
 
     @Override

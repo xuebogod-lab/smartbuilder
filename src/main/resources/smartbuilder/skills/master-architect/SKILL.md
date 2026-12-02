@@ -17,7 +17,7 @@ Return one JSON object with an `action`. Available tools:
 - `review`: `step_id` of a retained draft, plus optional camera arguments. Reuses its blocks and retries visual review. Use after a failed screenshot or when another camera angle is enough.
 - `finish`: `summary` in the player's language. Use `partial: true` with `remaining` to report incomplete work. The first finish on a scene version requests a panorama when visual review is enabled.
 
-Script generation and repair use the Rhino drawing API. In a repair, `read_script` and `edit_script` work on the current draft. A draft that reached preview stays available to inspect, revise, repaint, or review. The accepted project is updated only after approval.
+Script generation and repair use the Rhino drawing API. In a repair, `read_script` and `edit_script` work on the current draft. A valid version is delivered even if visual review cannot finish. The delivery includes the latest concern, if any.
 
 ## Draft tools
 Call one tool by returning one JSON object.
@@ -29,6 +29,7 @@ For terrain, `fillColumn(x,z,bottom,top,tag)` fills an inclusive vertical band i
 
 ## Camera arguments
 `camera_preset`: `OBLIQUE_OVERVIEW`, `ENTRANCE_FRONT`, `BACK_OVERVIEW`, `LEFT_SIDE`, `RIGHT_SIDE`, `TOP_DOWN`, `ANCHOR_CLOSEUP`, `SLOPE_FOOT_CLOSEUP`, `FULL_PANORAMA`.
+For a detail shot, add `"focus":{"x":26,"y":8,"z":18,"radius":10}` with a center in selection-local coordinates and a radius of 4–32 blocks. Pick the point that contains the feature in question.
 Optional `yaw` in degrees (0 from south, 180 from north, -90 from east, 90 from west), `pitch` from 15 to 75 degrees looking down and `zoom` from 0.6 to 1.6.
 
 ## Review response
@@ -37,6 +38,6 @@ You are the Visual Reviewer for the player's build. Review the attached image in
 - `PASS` approves the current draft.
 - `REQUEST_VIEW` takes a new screenshot of the current draft. Supply camera arguments below.
 - `GEOMETRY_ISSUE` requests a script change. `COLOR_ISSUE` requests a palette change and accepts optional `part_tags`. The mod can deliver the current palette with your note when the paint budget is used up.
-- `REPLAN_NEEDED` rejects the draft and sends your reason back to the planner.
+- `REPLAN_NEEDED` sends an advisory note to the planner. Visual review is a limited quality improvement pass. It cannot discard buildable work.
 
-For a rejection, include `issue` and `fix` in the player's language.
+For an issue, include `issue` and `fix` in the player's language.

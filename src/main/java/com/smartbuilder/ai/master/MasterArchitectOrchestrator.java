@@ -40,6 +40,7 @@ import java.util.regex.Pattern;
 /** Executes one architectural decision at a time against the current accepted scene. */
 public final class MasterArchitectOrchestrator {
 
+    private static final String VISUAL_NOTE_PREFIX = "视觉评审有保留意见：";
     private static final String COLOR_NOTE_PREFIX = "配色有保留意见：";
     private static final Pattern CODE_FENCE = Pattern.compile("```(?:js|javascript)?\\s*([\\s\\S]*?)```", Pattern.CASE_INSENSITIVE);
 
@@ -81,8 +82,11 @@ public final class MasterArchitectOrchestrator {
             String requestedCameraPreset,
             @Nullable Float requestedYaw,
             @Nullable Float requestedPitch,
-            @Nullable Float requestedZoom
+            @Nullable Float requestedZoom,
+            @Nullable CameraFocus requestedFocus
     ) {}
+
+    public record CameraFocus(BlockPos localCenter, int radius) {}
 
     public record MasterRunResult(
             String taskId,
@@ -256,7 +260,7 @@ public final class MasterArchitectOrchestrator {
                     playerStatus = "正在检查已建场景的全景和连接。";
                     if (options.enableVisualReview() && !acceptedOrder.isEmpty() && panoramaAttemptedVersion != sceneVersion) {
                         panoramaAttemptedVersion = sceneVersion;
-                        receipt = captureScene("", PonderCaptureCoordinator.CameraPreset.FULL_PANORAMA, null, null, null, true);
+                        receipt = captureScene("", PonderCaptureCoordinator.CameraPreset.FULL_PANORAMA, null, null, null, null, true);
                         panoramaCaptured = nextImage != null;
                         receipt += " Review the current composite for seams, circulation, scale and terrain integration, then choose a targeted repair or finish again.";
                     } else {
@@ -281,7 +285,7 @@ public final class MasterArchitectOrchestrator {
                     receipt = runConstructionTool(currentPlan, action, tool, turn,
                             "Original brief: " + originalBrief + "\nCurrent request: " + userPrompt);
                     playerStatus = sceneVersion != priorScene
-                            ? "施工已通过检查，正在规划下一步。"
+                            ? "本步已交付，正在规划下一步。"
                             : "正在根据本步结果规划下一步。";
                 } else {
                     receipt = switch (tool) {
@@ -290,7 +294,7 @@ public final class MasterArchitectOrchestrator {
                         case "list_files", "read_file" -> projectFileTool(tool, action);
                         case "view" -> captureScene(actionStepId(action),
                                 PonderCaptureCoordinator.CameraPreset.parse(text(action, "camera_preset", "")),
-                                parseOptionalFloat(action, "yaw"), parseOptionalFloat(action, "pitch"), parseOptionalFloat(action, "zoom"), false);
+                                parseOptionalFloat(action, "yaw"), parseOptionalFloat(action, "pitch"), parseOptionalFloat(action, "zoom"), parseCameraFocus(action), false);
                         default -> throw new IllegalStateException(tool);
                     };
                     playerStatus = switch (tool) {
@@ -368,6 +372,15 @@ public final class MasterArchitectOrchestrator {
                     playerRequest + "\nLAYOUT: " + layoutNotes + "\nARCHITECT INSTRUCTIONS: " + instruction
                             + (draft == null ? "" : "\nOPEN DRAFT ISSUE: " + pendingReasons.getOrDefault(id, "Awaiting review.")),
                     building || reviewOnly ? null : instruction, repaint, paintTags, supportMode, draft, reviewOnly, action);
+            var lastRenderable = store.getActiveCandidate();
+            if (!accepted && lastRenderable != null && !budget.isCancelled()) {
+                String reason = pendingReasons.getOrDefault(id, "视觉评审未完成");
+                moduleReviews.put(id, VISUAL_NOTE_PREFIX + reason);
+                acceptedSpecs.put(id, realizedStep(module, lastRenderable.voxels(), supportMode));
+                store.commitCandidate(lastRenderable);
+                accepted = true;
+                report("[施工 " + id + "] 保留可用版本 v" + lastRenderable.version() + "。" + reason);
+            }
             if (!accepted) {
                 String result = "Construction not accepted for " + id + ": " + pendingReasons.getOrDefault(id, "no review conclusion");
                 var candidate = store.getActiveCandidate();
@@ -632,20 +645,21 @@ public final class MasterArchitectOrchestrator {
     }
 
     private String captureScene(String id, PonderCaptureCoordinator.CameraPreset preset,
-                                @Nullable Float yaw, @Nullable Float pitch, @Nullable Float zoom, boolean finalReview) {
+                                @Nullable Float yaw, @Nullable Float pitch, @Nullable Float zoom,
+                                @Nullable CameraFocus focus, boolean finalReview) {
         var draft = finalReview ? null : drafts.get(id);
         var layer = draft == null ? store.getAcceptedLayer(id) : draft.layer();
         if (!id.isBlank() && layer == null) throw new IllegalArgumentException("Unknown step: " + id);
         if (layer == null && acceptedOrder.isEmpty()) throw new IllegalArgumentException("Name a draft to photograph before any construction is accepted.");
-        String key = (finalReview ? "finish-view/" : "view/") + id + "/" + preset + "/" + yaw + "/" + pitch + "/" + zoom;
+        String key = (finalReview ? "finish-view/" : "view/") + id + "/" + preset + "/" + yaw + "/" + pitch + "/" + zoom + "/" + focus;
         if (!observations.add(key)) return "This view was already requested for the current scene. Change the angle or decide the next action.";
         store.setActiveCandidate(draft == null ? null : draft.layer());
         var blocks = store.compositeCompiledBlocks(draft != null);
         store.setActiveCandidate(null);
         var spec = draft == null ? acceptedSpecs.get(id) : draft.spec();
         var cap = requestCaptureWithTimeout(layer == null ? "panorama" : id, layer == null ? sceneVersion : layer.version(), preset,
-                layer == null ? computeCompositeWorldBox(blocks) : computeRealizedWorldBox(spec, layer.voxels()),
-                layer == null ? null : findPrimaryAnchorWorldPos(spec, layer.measuredAnchors()),
+                focus != null ? focusWorldBox(focus) : layer == null ? computeCompositeWorldBox(blocks) : computeRealizedWorldBox(spec, layer.voxels()),
+                focus != null || layer == null ? null : findPrimaryAnchorWorldPos(spec, layer.measuredAnchors()),
                 layer == null ? "south" : findPrimaryAnchorFacing(spec, layer.measuredAnchors()),
                 true, blocks, yaw, pitch, zoom);
         if (!drafts.isEmpty()) publishCurrentPreview();
@@ -734,6 +748,7 @@ public final class MasterArchitectOrchestrator {
         Float activeOverrideYaw = null;
         Float activeOverridePitch = null;
         Float activeOverrideZoom = null;
+        CameraFocus activeFocus = null;
         int viewAdjustments = 0;
         Set<String> inspectedCameras = new LinkedHashSet<>();
         String lastIssue = "";
@@ -760,6 +775,7 @@ public final class MasterArchitectOrchestrator {
             activeOverrideYaw = parseOptionalFloat(action, "yaw");
             activeOverridePitch = parseOptionalFloat(action, "pitch");
             activeOverrideZoom = parseOptionalFloat(action, "zoom");
+            activeFocus = parseCameraFocus(action);
         }
 
         // Each retry is bounded by its own allowance. Camera requests do not consume script/paint retries.
@@ -975,16 +991,17 @@ public final class MasterArchitectOrchestrator {
                 break;
             }
 
-            String camKey = activePreset.name() + "/" + activeOverrideYaw + "/" + activeOverridePitch + "/" + activeOverrideZoom;
+            String camKey = activePreset.name() + "/" + activeOverrideYaw + "/" + activeOverridePitch + "/" + activeOverrideZoom + "/" + activeFocus;
             inspectedCameras.add(camKey);
-            BlockPos targetAnchorWorld = findPrimaryAnchorWorldPos(mod, anchors);
+            BlockPos targetAnchorWorld = activeFocus == null ? findPrimaryAnchorWorldPos(mod, anchors) : null;
             String anchorFacing = findPrimaryAnchorFacing(mod, anchors);
-            SelectionBox focusWorldBox = computeRealizedWorldBox(mod, currentExec.voxels());
+            SelectionBox realizedWorldBox = computeRealizedWorldBox(mod, currentExec.voxels());
+            SelectionBox focusWorldBox = activeFocus == null ? realizedWorldBox : focusWorldBox(activeFocus);
             PonderCaptureCoordinator.CaptureResult cap = requestCaptureWithTimeout(
                     mod.id(), version, activePreset, focusWorldBox, targetAnchorWorld, anchorFacing,
                     true, liveComposite, activeOverrideYaw, activeOverridePitch, activeOverrideZoom);
             if (!cap.isSuccess()) {
-                return rejectConstruction(mod.id(), "Ponder 截图失败，无法完成验收。" + cap.failureReason());
+                return rejectConstruction(mod.id(), "Ponder 截图失败，视觉评审未完成。" + cap.failureReason());
             }
 
             candidateViews.add(cap);
@@ -992,13 +1009,15 @@ public final class MasterArchitectOrchestrator {
                     + "\nStep: " + mod.id() + " — " + mod.purpose()
                     + "\nCandidate v" + version + " | camera " + cap.preset() + " (yaw=" + cap.actualYaw()
                     + ", pitch=" + cap.actualPitch() + ", zoom=" + cap.actualZoom() + ")"
-                    + "\nCamera requests already used (preset/yaw/pitch/zoom): " + inspectedCameras
+                    + "\nStep bounds in selection-local x,y,z: " + realizedWorldBox.min().subtract(innerBox.min()).toShortString()
+                    + " to " + realizedWorldBox.max().subtract(innerBox.min()).toShortString()
+                    + "\nCamera requests already used (preset/yaw/pitch/zoom/focus): " + inspectedCameras
                     + "\nAvailable additional views for this draft: " + (2 - viewAdjustments)
                     + (lastIssue.isBlank() ? "" : "\nPrevious review: " + lastIssue);
             var reviewMsgs = List.of(new OpenAiArchitectClient.ChatMessage("system", MasterArchitectSkill.reviewResponse()));
             var reviewRes = callLlmBudgeted(mod.id(), "VISUAL_REVIEW", version, reviewMsgs, reviewPrompt, cap.pngBase64());
             if (reviewRes == null) {
-                pendingReasons.put(mod.id(), earlyStopReason);
+                pendingReasons.put(mod.id(), stoppedEarly ? earlyStopReason : "视觉模型未能完成本次评审");
                 return false;
             }
             SmartBuilderDebugLog.logSection("VISUAL REVIEW " + mod.id() + " v" + version + " (" + camKey + ")", reviewRes.content());
@@ -1022,7 +1041,8 @@ public final class MasterArchitectOrchestrator {
                 activeOverrideYaw = verdict.requestedYaw();
                 activeOverridePitch = verdict.requestedPitch();
                 activeOverrideZoom = verdict.requestedZoom();
-                String requestedKey = activePreset.name() + "/" + activeOverrideYaw + "/" + activeOverridePitch + "/" + activeOverrideZoom;
+                activeFocus = verdict.requestedFocus();
+                String requestedKey = activePreset.name() + "/" + activeOverrideYaw + "/" + activeOverridePitch + "/" + activeOverrideZoom + "/" + activeFocus;
                 if (inspectedCameras.contains(requestedKey)) return rejectConstruction(mod.id(), "模型重复请求同一视角，仍无法验收");
                 viewAdjustments++;
                 report("[施工 " + mod.id() + "] 正在切换 Ponder 镜头至 " + activePreset.name() + "。");
@@ -1188,6 +1208,10 @@ public final class MasterArchitectOrchestrator {
                     requestText += "\nThe previous response had no final output. Return the required answer directly and concisely.";
                     continue;
                 }
+                if (stage.equals("VISUAL_REVIEW") && !budget.isCancelled() && budget.remainingTimeMs() > 0
+                        && !(cause instanceof OpenAiArchitectClient.ConnectionFailure)) {
+                    return null;
+                }
                 stop(budget.isCancelled() ? "任务已被用户取消" : budget.remainingTimeMs() <= 0
                         ? "达到整项任务截止时间" : cause instanceof OpenAiArchitectClient.ConnectionFailure
                         ? "模型连接失败，已尝试重连 " + connectionRetries + " 次（" + stage + "）：" + cause.getMessage()
@@ -1344,17 +1368,38 @@ public final class MasterArchitectOrchestrator {
             Float reqPitch = parseOptionalFloat(obj, "pitch");
             Float reqZoom = parseOptionalFloat(obj, "zoom");
             return new VisualReviewVerdict(verdict, modId.isEmpty() ? defaultModuleId : modId,
-                    tags, issue, fix, cam, reqYaw, reqPitch, reqZoom);
+                    tags, issue, fix, cam, reqYaw, reqPitch, reqZoom, parseCameraFocus(obj));
         } catch (RuntimeException error) {
-            return new VisualReviewVerdict("UNVERIFIED", defaultModuleId, List.of(), "模型未返回有效的视觉评审结论", "", "", null, null, null);
+            return new VisualReviewVerdict("UNVERIFIED", defaultModuleId, List.of(), "模型未返回有效的视觉评审结论", "", "", null, null, null, null);
         }
+    }
+
+    @Nullable
+    private static CameraFocus parseCameraFocus(JsonObject reply) {
+        if (!(reply.get("focus") instanceof JsonObject focus)) return null;
+        try {
+            int radius = focus.has("radius") ? integer(focus, "radius") : 12;
+            return new CameraFocus(new BlockPos(integer(focus, "x"), integer(focus, "y"), integer(focus, "z")),
+                    Math.clamp(radius, 4, 32));
+        } catch (IllegalArgumentException ignored) {
+            return null;
+        }
+    }
+
+    private SelectionBox focusWorldBox(CameraFocus focus) {
+        BlockPos pos = focus.localCenter();
+        BlockPos center = innerBox.min().offset(Math.clamp(pos.getX(), 0, innerBox.sizeX() - 1),
+                Math.clamp(pos.getY(), 0, innerBox.sizeY() - 1), Math.clamp(pos.getZ(), 0, innerBox.sizeZ() - 1));
+        int radius = focus.radius();
+        return new SelectionBox(center.offset(-radius, -radius, -radius), center.offset(radius, radius, radius));
     }
 
     @Nullable
     private static Float parseOptionalFloat(JsonObject obj, String key) {
         if (!obj.has(key) || obj.get(key).isJsonNull()) return null;
         try {
-            return obj.get(key).getAsFloat();
+            float value = obj.get(key).getAsFloat();
+            return Float.isFinite(value) ? value : null;
         } catch (Exception ignored) {
             return null;
         }
@@ -1386,7 +1431,7 @@ public final class MasterArchitectOrchestrator {
         sb.append("已验收模块 (").append(acceptedOrder.size()).append("): ").append(acceptedOrder);
         for (String id : acceptedOrder) {
             String review = moduleReviews.get(id);
-            if (review != null && review.startsWith(COLOR_NOTE_PREFIX)) {
+            if (review != null && (review.startsWith(COLOR_NOTE_PREFIX) || review.startsWith(VISUAL_NOTE_PREFIX))) {
                 sb.append("\n[").append(id).append("] ").append(review);
             }
         }
@@ -1495,7 +1540,8 @@ public final class MasterArchitectOrchestrator {
                 Continue a retained draft under its existing step ID. Use revise for targeted script edits, repaint for
                 material changes, or review to retry visual review without regenerating the draft. Do not issue build with
                 a new ID for the same work. If a draft is still incomplete when finishing, use partial=true and explain why.
-                A step accepted with a color note is complete. Keep building unless the player specifically asks to adjust that palette.
+                A step delivered with a visual or color note still counts as constructed. Continue the design without
+                repeatedly revising the same issue. You can mention the notes when reporting the result.
                 Finish when the whole design meets the player's request. Use inspection or targeted views when useful.
                 """.formatted(MasterArchitectSkill.planningTools());
     }

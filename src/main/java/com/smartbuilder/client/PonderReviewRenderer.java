@@ -1,0 +1,180 @@
+package com.smartbuilder.client;
+
+import com.mojang.blaze3d.pipeline.TextureTarget;
+import com.mojang.blaze3d.platform.Lighting;
+import com.mojang.blaze3d.platform.NativeImage;
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.vertex.ByteBufferBuilder;
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import com.mojang.blaze3d.vertex.VertexSorting;
+import com.mojang.math.Axis;
+import com.smartbuilder.ai.master.PonderCaptureCoordinator;
+import com.smartbuilder.data.SelectionBox;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.Screenshot;
+import net.minecraft.client.renderer.LightTexture;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.RenderType;
+import net.minecraft.client.renderer.texture.OverlayTexture;
+import net.minecraft.client.renderer.texture.TextureAtlas;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.tags.FluidTags;
+import net.minecraft.world.level.EmptyBlockGetter;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.RenderShape;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.material.Fluids;
+import org.joml.Matrix4f;
+import org.joml.Quaternionf;
+import org.joml.Vector3f;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.List;
+import java.util.Map;
+
+/** Renders the requested project version into a separate framebuffer at a fixed pixel size. */
+final class PonderReviewRenderer {
+    private static final int WIDTH = 1920;
+    private static final int HEIGHT = 1200;
+    private static final Direction[] NEIGHBORS = Direction.values();
+
+    private PonderReviewRenderer() {}
+
+    static String capture(PonderCaptureCoordinator.CaptureRequest request, PonderCaptureCoordinator.CameraPose camera,
+                          SelectionBox innerBox, Map<BlockPos, BlockState> terrain) throws IOException {
+        Minecraft minecraft = Minecraft.getInstance();
+        var modelView = RenderSystem.getModelViewStack();
+        var projection = new Matrix4f(RenderSystem.getProjectionMatrix());
+        var sorting = RenderSystem.getVertexSorting();
+        float fogStart = RenderSystem.getShaderFogStart();
+        float fogEnd = RenderSystem.getShaderFogEnd();
+        TextureTarget target = null;
+        modelView.pushMatrix();
+        try (ByteBufferBuilder buffer = new ByteBufferBuilder(1 << 20)) {
+            target = new TextureTarget(WIDTH, HEIGHT, true, Minecraft.ON_OSX);
+            target.setClearColor(0.30f, 0.36f, 0.43f, 1.0f);
+            target.clear(Minecraft.ON_OSX);
+            target.bindWrite(true);
+            RenderSystem.setProjectionMatrix(new Matrix4f().setOrtho(0, WIDTH, HEIGHT, 0, 1, 65536), VertexSorting.ORTHOGRAPHIC_Z);
+            modelView.identity();
+            RenderSystem.applyModelViewMatrix();
+            RenderSystem.setShaderFogStart(Float.MAX_VALUE);
+            RenderSystem.setShaderFogEnd(Float.MAX_VALUE);
+            RenderSystem.enableDepthTest();
+            Lighting.setupFor3DItems();
+            draw(minecraft, MultiBufferSource.immediate(buffer), request, camera, innerBox, terrain);
+            try (NativeImage screenshot = Screenshot.takeScreenshot(target)) {
+                return Base64.getEncoder().encodeToString(screenshot.asByteArray());
+            }
+        } finally {
+            if (target != null) target.destroyBuffers();
+            minecraft.getMainRenderTarget().bindWrite(true);
+            modelView.popMatrix();
+            RenderSystem.applyModelViewMatrix();
+            RenderSystem.setProjectionMatrix(projection, sorting);
+            RenderSystem.setShaderFogStart(fogStart);
+            RenderSystem.setShaderFogEnd(fogEnd);
+            Lighting.setupForFlatItems();
+        }
+    }
+
+    private static void draw(Minecraft minecraft, MultiBufferSource.BufferSource buffers,
+                             PonderCaptureCoordinator.CaptureRequest request, PonderCaptureCoordinator.CameraPose camera,
+                             SelectionBox innerBox, Map<BlockPos, BlockState> terrain) {
+        SelectionBox frame = PonderCaptureCoordinator.framingBox(request.preset(), request.worldFocusBox(), request.worldTargetAnchor());
+        int padding = request.preset() == PonderCaptureCoordinator.CameraPreset.FULL_PANORAMA ? 14 : 8;
+        var clip = new SelectionBox(frame.min().offset(-padding, -6, -padding), frame.max().offset(padding, 6, padding));
+        Quaternionf rotation = Axis.XP.rotationDegrees(camera.pitch()).mul(Axis.YP.rotationDegrees(camera.yaw()));
+        float scale = fit(frame, camera, rotation);
+        var pose = new PoseStack();
+        pose.translate(WIDTH * 0.5f, HEIGHT * 0.5f, -32768);
+        pose.scale(scale, -scale, scale);
+        pose.mulPose(rotation);
+        pose.translate(-camera.focusWorldX(), -camera.focusWorldY(), -camera.focusWorldZ());
+
+        var scene = new Scene(innerBox.min(), request.previewInnerBlocks(), terrain);
+        var dispatcher = minecraft.getBlockRenderer();
+        // In Fabulous mode the item-entity render layer can bind a different framebuffer.
+        var itemTranslucent = RenderType.itemEntityTranslucentCull(TextureAtlas.LOCATION_BLOCKS);
+        var offscreenTranslucent = RenderType.entityTranslucentCull(TextureAtlas.LOCATION_BLOCKS);
+        MultiBufferSource blockBuffers = type -> buffers.getBuffer(type == itemTranslucent ? offscreenTranslucent : type);
+        List<FluidSurface> fluids = new ArrayList<>();
+        for (BlockPos pos : BlockPos.betweenClosed(clip.min(), clip.max())) {
+            BlockState state = scene.stateAt(pos);
+            if (state.isAir()) continue;
+            if (!state.getFluidState().isEmpty()) {
+                addFluidSurface(scene, pos, state, fluids);
+            }
+            if (state.getRenderShape() == RenderShape.INVISIBLE || isBuried(scene, pos, state)) continue;
+            pose.pushPose();
+            pose.translate(pos.getX(), pos.getY(), pos.getZ());
+            dispatcher.renderSingleBlock(state, pose, blockBuffers, LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY);
+            pose.popPose();
+        }
+        buffers.endBatch();
+        var surfaceLayer = RenderType.debugStructureQuads();
+        VertexConsumer vertices = buffers.getBuffer(surfaceLayer);
+        for (FluidSurface surface : fluids) {
+            float x = surface.pos().getX();
+            float y = surface.pos().getY() + surface.height();
+            float z = surface.pos().getZ();
+            vertices.addVertex(pose.last(), x, y, z).setColor(surface.color());
+            vertices.addVertex(pose.last(), x, y, z + 1).setColor(surface.color());
+            vertices.addVertex(pose.last(), x + 1, y, z + 1).setColor(surface.color());
+            vertices.addVertex(pose.last(), x + 1, y, z).setColor(surface.color());
+        }
+        buffers.endBatch();
+    }
+
+    private static float fit(SelectionBox box, PonderCaptureCoordinator.CameraPose camera, Quaternionf rotation) {
+        float halfWidth = 0.5f;
+        float halfHeight = 0.5f;
+        var corner = new Vector3f();
+        for (int x : new int[]{box.min().getX(), box.max().getX() + 1}) {
+            for (int y : new int[]{box.min().getY(), box.max().getY() + 1}) {
+                for (int z : new int[]{box.min().getZ(), box.max().getZ() + 1}) {
+                    corner.set((float) (x - camera.focusWorldX()), (float) (y - camera.focusWorldY()),
+                            (float) (z - camera.focusWorldZ())).rotate(rotation);
+                    halfWidth = Math.max(halfWidth, Math.abs(corner.x));
+                    halfHeight = Math.max(halfHeight, Math.abs(corner.y));
+                }
+            }
+        }
+        return Math.min(WIDTH / (2 * halfWidth), HEIGHT / (2 * halfHeight)) * 0.90f * camera.zoom();
+    }
+
+    private static boolean isBuried(Scene scene, BlockPos pos, BlockState state) {
+        if (!state.isSolidRender(EmptyBlockGetter.INSTANCE, pos)) return false;
+        for (Direction direction : NEIGHBORS) {
+            BlockPos neighbor = pos.relative(direction);
+            if (!scene.stateAt(neighbor).isSolidRender(EmptyBlockGetter.INSTANCE, neighbor)) return false;
+        }
+        return true;
+    }
+
+    private static void addFluidSurface(Scene scene, BlockPos pos, BlockState state, List<FluidSurface> fluids) {
+        var fluid = state.getFluidState();
+        BlockPos upperPos = pos.above();
+        BlockState above = scene.stateAt(upperPos);
+        if (!above.getFluidState().isEmpty() || above.isSolidRender(EmptyBlockGetter.INSTANCE, upperPos)) return;
+        int color;
+        if (fluid.getType() == Fluids.WATER || fluid.getType() == Fluids.FLOWING_WATER || fluid.is(FluidTags.WATER)) color = 0xAC357CC5;
+        else if (fluid.getType() == Fluids.LAVA || fluid.getType() == Fluids.FLOWING_LAVA || fluid.is(FluidTags.LAVA)) color = 0xFFE4782C;
+        else return;
+        // Draw the exposed fluid surface. Minecraft's single-block model renderer omits liquids.
+        fluids.add(new FluidSurface(pos.immutable(), fluid.getOwnHeight(), color));
+    }
+
+    private record FluidSurface(BlockPos pos, float height, int color) {}
+
+    private record Scene(BlockPos origin, Map<BlockPos, BlockState> edits, Map<BlockPos, BlockState> terrain) {
+        BlockState stateAt(BlockPos pos) {
+            BlockState edited = edits.get(pos.subtract(origin));
+            return edited != null ? edited : terrain.getOrDefault(pos, Blocks.AIR.defaultBlockState());
+        }
+    }
+}
