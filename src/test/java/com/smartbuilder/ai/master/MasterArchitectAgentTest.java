@@ -284,6 +284,26 @@ class MasterArchitectAgentTest {
         assertEquals(0.5, BlockSurfaceColorIndex.linearToSrgb(lin), 1e-5);
     }
 
+    @Test
+    void volcanicRockKeepsStoneAcrossFullBlocksAndPillars() {
+        var shapes = Set.of(VoxelScriptEngine.BlockShape.BLOCK, VoxelScriptEngine.BlockShape.PILLAR);
+        for (var scope : ModpackBlockMatcher.Scope.values()) {
+            var selection = ModpackBlockMatcher.matchCoherentFamilyForTag("volcanic_rock", shapes, "#3E3F44",
+                    ModpackBlockMatcher.TextureFeel.STONE, scope, null, true);
+            for (var shape : shapes) {
+                for (Block block : selection.blocksByShape().get(shape)) {
+                    var id = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(block);
+                    assertFalse(block.defaultBlockState().is(net.minecraft.tags.BlockTags.LOGS), id::toString);
+                    assertFalse(block.defaultBlockState().is(net.minecraft.tags.BlockTags.PLANKS), id::toString);
+                    if (scope == ModpackBlockMatcher.Scope.SURVIVAL) {
+                        assertFalse(id.getPath().contains("basalt"), id::toString);
+                        assertFalse(id.getPath().contains("blackstone"), id::toString);
+                    }
+                }
+            }
+        }
+    }
+
     // ==================== 4. Targeted Ponder Capture + Geometry & Color Rework Isolation ====================
 
     @Test
@@ -390,11 +410,10 @@ class MasterArchitectAgentTest {
     // ==================== 5. No-Progress Stop, Capture Timeout & Global Budget Cutoff ====================
 
     @Test
-    void replansAfterRepeatedColorRejection() {
+    void deliversCurrentBlocksWithNoteAfterRepeatedColorRejection() {
         SelectionBox box = new SelectionBox(BlockPos.ZERO, new BlockPos(31, 31, 31));
         TerrainSnapshot flat = TerrainSnapshot.synthetic(32, 32, 32, (x, z) -> 1);
-        String rejectedDraft = "{\"action\":\"build\",\"step\":{\"id\":\"volcano_landform\"}}";
-        String replacement = "{\"action\":\"build\",\"step\":{\"id\":\"volcano_landform\"},\"instructions\":\"Start with a simpler dark rock shell\"}";
+        String volcano = "{\"action\":\"build\",\"step\":{\"id\":\"volcano_landform\"}}";
         String palette = "{\"palette\":{\"wall_main\":{\"color\":\"#707478\",\"texture\":\"stone\"}}}";
         String rejection = "{\"verdict\":\"COLOR_ISSUE\",\"issue\":\"外坡还是棕色\",\"fix\":\"换成深色岩石\"}";
         AtomicInteger decisions = new AtomicInteger();
@@ -404,35 +423,31 @@ class MasterArchitectAgentTest {
             String answer;
             if (system.contains("SmartBuilder building agent")) {
                 answer = switch (decisions.incrementAndGet()) {
-                    case 1 -> rejectedDraft;
+                    case 1 -> volcano;
                     case 2 -> {
-                        assertTrue(input.contains("Construction rejected for volcano_landform: 配色修订次数已用完"), input);
+                        assertTrue(input.contains("Accepted volcano_landform v36"), input);
+                        assertTrue(input.contains("配色有保留意见"));
                         assertTrue(input.contains("外坡还是棕色"));
                         assertTrue(input.contains("换成深色岩石"));
-                        assertTrue(input.contains("unaccepted draft volcano_landform v36"), input);
-                        assertNotNull(image);
-                        yield replacement;
-                    }
-                    case 3 -> {
-                        assertTrue(input.contains("Accepted volcano_landform"));
                         yield "{\"action\":\"finish\"}";
                     }
-                    case 4 -> "{\"action\":\"finish\"}";
+                    case 3 -> "{\"action\":\"finish\"}";
                     default -> throw new AssertionError("Unexpected planner call");
                 };
             } else if (system.contains("Visual Reviewer")) {
-                if (decisions.get() == 1) {
-                    rejectedReviews.incrementAndGet();
-                    answer = rejection;
-                } else {
-                    answer = "{\"verdict\":\"PASS\"}";
-                }
+                rejectedReviews.incrementAndGet();
+                answer = rejection;
             } else if (system.contains("Colorist")) {
-                answer = palette;
+                if (rejectedReviews.get() > 0) {
+                    assertTrue(input.contains("外坡还是棕色"));
+                    assertTrue(input.contains("CURRENT MATERIAL SCOPE: SURVIVAL"));
+                    assertTrue(input.contains("BLOCK: [minecraft:"));
+                }
+                if (rejectedReviews.get() > 1) assertTrue(input.contains("identical Minecraft BlockStates"));
+                if (rejectedReviews.get() == 2) assertTrue(input.contains("Palette omitted requested tags: [wall_main]"));
+                answer = rejectedReviews.get() == 1 ? "{\"palette\":{}}" : palette;
             } else if (system.contains("Procedural Voxel Architect")) {
-                answer = decisions.get() == 1
-                        ? "box(8, 2, 8, 14, 12, 14, 'wall_main');"
-                        : "box(16, 2, 16, 20, 8, 20, 'wall_main');";
+                answer = "box(8, 2, 8, 14, 12, 14, 'wall_main');";
             } else {
                 throw new AssertionError(system);
             }
@@ -449,8 +464,8 @@ class MasterArchitectAgentTest {
         assertEquals(List.of("volcano_landform"), result.acceptedModuleIds());
         assertTrue(result.pendingModulesWithReasons().isEmpty());
         assertFalse(result.stoppedByBudgetOrTimeout());
-        assertFalse(result.compiledBlocks().containsKey(new BlockPos(8, 2, 8)));
-        assertTrue(result.compiledBlocks().containsKey(new BlockPos(16, 2, 16)));
+        assertTrue(result.compiledBlocks().containsKey(new BlockPos(8, 2, 8)));
+        assertTrue(result.summary().contains("配色有保留意见"));
     }
 
     @Test

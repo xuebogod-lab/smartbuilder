@@ -137,7 +137,12 @@ public final class ModpackBlockMatcher {
             TextureFeel feel = detectTextureFeel(block, state, id);
             String familyKey = extractMaterialFamily(id);
 
-            BY_SHAPE.get(shape).add(new BlockEntry(block, id, familyKey, isVanilla, r, g, b, shape, feel));
+            var entry = new BlockEntry(block, id, familyKey, isVanilla, r, g, b, shape, feel);
+            BY_SHAPE.get(shape).add(entry);
+            // Axis-aware rock such as basalt can serve as a full cube or an oriented pillar.
+            if (shape == BlockShape.BLOCK && feel == TextureFeel.STONE && block instanceof RotatedPillarBlock) {
+                BY_SHAPE.get(BlockShape.PILLAR).add(entry);
+            }
         }
         initialized = true;
     }
@@ -219,9 +224,7 @@ public final class ModpackBlockMatcher {
         if (familyShapes.size() >= 2) {
             Map<String, Map<BlockShape, BlockEntry>> families = new java.util.HashMap<>();
             for (BlockShape s : familyShapes) {
-                List<BlockEntry> pool = new ArrayList<>();
-                addFiltered(pool, BY_SHAPE.get(s), scope);
-                for (BlockEntry e : pool) {
+                for (BlockEntry e : coherentMaterialPool(s, scope, preferredFeel)) {
                     families.computeIfAbsent(e.familyKey(), k -> new EnumMap<>(BlockShape.class))
                             .putIfAbsent(s, e);
                 }
@@ -257,8 +260,18 @@ public final class ModpackBlockMatcher {
 
         for (BlockShape shape : shapes) {
             List<Block> chosen = matchBlocksByShapeInternal(
-                    shape, hexColor, preferredFeel, scope, player, topK, preferTopFace, bestFamily);
+                    shape, hexColor, preferredFeel, scope, player, topK, preferTopFace, bestFamily, true);
             resolved.put(shape, chosen);
+            if (!chosen.isEmpty() && preferredFeel != TextureFeel.ANY) {
+                Block primary = chosen.getFirst();
+                ResourceLocation id = BuiltInRegistries.BLOCK.getKey(primary);
+                TextureFeel actual = detectTextureFeel(primary, primary.defaultBlockState(), id);
+                if (actual != preferredFeel) notes.append("; ").append(shape).append(" uses ").append(actual)
+                        .append(" for requested ").append(preferredFeel);
+                if (shape == BlockShape.PILLAR && !primary.defaultBlockState().hasProperty(RotatedPillarBlock.AXIS)) {
+                    notes.append("; PILLAR uses a solid cube with no axis property");
+                }
+            }
             if (!chosen.isEmpty()) {
                 BlockSurfaceColorIndex.SurfaceColor sc = BlockSurfaceColorIndex.getSurfaceColor(chosen.get(0));
                 if (sc.approximate()) anyApprox = true;
@@ -384,7 +397,7 @@ public final class ModpackBlockMatcher {
             @Nullable Player player,
             int topK
     ) {
-        return matchBlocksByShapeInternal(shape, hexColor, preferredFeel, scope, player, topK, false, null);
+        return matchBlocksByShapeInternal(shape, hexColor, preferredFeel, scope, player, topK, false, null, false);
     }
 
     private static List<Block> matchBlocksByShapeInternal(
@@ -395,7 +408,8 @@ public final class ModpackBlockMatcher {
             @Nullable Player player,
             int topK,
             boolean preferTopFace,
-            @Nullable String preferredFamily
+            @Nullable String preferredFamily,
+            boolean coherentMaterial
     ) {
         ensureInitialized();
 
@@ -420,8 +434,8 @@ public final class ModpackBlockMatcher {
 
         int[] rgb = parseHexRgb(hexColor);
 
-        List<BlockEntry> pool = new ArrayList<>();
-        addFiltered(pool, BY_SHAPE.get(shape), scope);
+        List<BlockEntry> pool = coherentMaterial ? coherentMaterialPool(shape, scope, preferredFeel) : new ArrayList<>();
+        if (!coherentMaterial) addFiltered(pool, BY_SHAPE.get(shape), scope);
 
         if (pool.isEmpty() && shape == BlockShape.PILLAR) {
             addFiltered(pool, BY_SHAPE.get(BlockShape.BLOCK), scope);
@@ -447,6 +461,26 @@ public final class ModpackBlockMatcher {
             results.add(pool.get(i).block());
         }
         return results;
+    }
+
+    private static List<BlockEntry> coherentMaterialPool(BlockShape shape, Scope scope, TextureFeel preferredFeel) {
+        List<BlockEntry> pool = new ArrayList<>();
+        addFiltered(pool, BY_SHAPE.get(shape), scope);
+        if (preferredFeel == TextureFeel.ANY) return pool;
+
+        List<BlockEntry> matching = new ArrayList<>();
+        for (BlockEntry entry : pool) {
+            if (entry.feel() == preferredFeel) matching.add(entry);
+        }
+        if (matching.isEmpty() && shape == BlockShape.PILLAR && preferredFeel == TextureFeel.STONE) {
+            // Prefer a solid stone column built from cubes to a wooden log if the scope has no stone pillar.
+            List<BlockEntry> cubes = new ArrayList<>();
+            addFiltered(cubes, BY_SHAPE.get(BlockShape.BLOCK), scope);
+            for (BlockEntry cube : cubes) {
+                if (cube.feel() == preferredFeel) matching.add(cube);
+            }
+        }
+        return matching.isEmpty() ? pool : matching;
     }
 
     private static double entryScore(BlockEntry e, int[] targetRgb, TextureFeel preferredFeel, boolean preferTopFace) {

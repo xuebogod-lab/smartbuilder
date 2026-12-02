@@ -39,6 +39,7 @@ import java.util.regex.Pattern;
 /** Executes one architectural decision at a time against the current accepted scene. */
 public final class MasterArchitectOrchestrator {
 
+    private static final String COLOR_NOTE_PREFIX = "配色有保留意见：";
     private static final Pattern CODE_FENCE = Pattern.compile("```(?:js|javascript)?\\s*([\\s\\S]*?)```", Pattern.CASE_INSENSITIVE);
 
     public interface LlmGateway {
@@ -652,6 +653,7 @@ public final class MasterArchitectOrchestrator {
 
         String pendingGeoFeedback = repaintOnly ? null : revisionInstructions;
         String pendingColorFeedback = repaintOnly ? revisionInstructions : null;
+        String paintDiagnostics = "";
         List<String> colorFeedbackTags = requestedPaintTags;
         PonderCaptureCoordinator.CameraPreset activePreset = PonderCaptureCoordinator.CameraPreset.parse(mod.defaultCameraPreset());
         Float activeOverrideYaw = null;
@@ -676,6 +678,7 @@ public final class MasterArchitectOrchestrator {
                     priorAccepted.measuredAnchors(), 0, 0, List.of());
             anchors = priorAccepted.measuredAnchors();
             currentGeoHash = priorAccepted.geometryFingerprint();
+            currentMatHash = priorAccepted.materialFingerprint();
         }
 
         // Execute drafts, compile materials and review candidate screenshots within the task budget.
@@ -766,6 +769,9 @@ public final class MasterArchitectOrchestrator {
 
             // ---- STEP B: Module Painting & Real Block Family Compilation ----
             if (needPaintPass && currentExec != null) {
+                long previousMatHash = currentMatHash;
+                boolean comparesPreviousPaint = pendingColorFeedback != null && (compiledPaint != null || repaintOnly);
+                String paintError = "";
                 Set<String> tagsToPaint = new LinkedHashSet<>();
                 if (pendingColorFeedback != null && !colorFeedbackTags.isEmpty()) {
                     for (String t : colorFeedbackTags) {
@@ -783,7 +789,7 @@ public final class MasterArchitectOrchestrator {
 
                 if (!tagsToPaint.isEmpty()) {
                     String paintPrompt = buildModulePaintPrompt(plan, mod, currentExec.tagShapes(), tagsToPaint,
-                            modulePalette, compiledPaint, pendingColorFeedback);
+                            modulePalette, compiledPaint, pendingColorFeedback, paintDiagnostics);
                     List<OpenAiArchitectClient.ChatMessage> msgs = List.of(
                             new OpenAiArchitectClient.ChatMessage("system", buildModulePaintSystemPrompt())
                     );
@@ -799,11 +805,15 @@ public final class MasterArchitectOrchestrator {
                         JsonObject palObj = root.has("palette") && root.get("palette").isJsonObject()
                                 ? root.getAsJsonObject("palette") : root;
                         Map<String, BlueprintDslCompiler.PaletteEntry> parsedPal = BlueprintDslCompiler.parsePaintPalette(palObj);
+                        var missingTags = new LinkedHashSet<>(tagsToPaint);
+                        missingTags.removeAll(parsedPal.keySet());
                         for (String tag : tagsToPaint) {
                             if (parsedPal.containsKey(tag)) modulePalette.put(tag, parsedPal.get(tag));
                         }
-                    } catch (Throwable t) {
-                        SmartBuilderDebugLog.logError("Module " + mod.id() + " paint JSON parse failed, using existing/default palette", t);
+                        if (!missingTags.isEmpty()) paintError = "Palette omitted requested tags: " + missingTags;
+                    } catch (RuntimeException error) {
+                        paintError = "Palette JSON could not be parsed: " + abbreviated(error.getMessage(), 250);
+                        SmartBuilderDebugLog.logError("Module " + mod.id() + " paint JSON parse failed, using existing/default palette", error);
                     }
                 }
 
@@ -814,6 +824,10 @@ public final class MasterArchitectOrchestrator {
                 compiledPaint = BlueprintDslCompiler.renderPaintedWithProvenance(
                         currentExec.voxels(), modulePalette, options.paletteScope(), options.player());
                 currentMatHash = LayeredVoxelStore.computeMaterialFingerprint(compiledPaint.blocks());
+                paintDiagnostics = paintError;
+                if (comparesPreviousPaint && previousMatHash == currentMatHash) {
+                    paintDiagnostics += "\nThe previous palette repair produced identical Minecraft BlockStates. Choose a different color or texture that can change the selected blocks.";
+                }
                 logMaterialProvenance(mod.id(), compiledPaint);
 
                 workspace.write(mod.id() + "-v" + version + "-palette.json", AgentWorkspace.json(modulePalette));
@@ -917,7 +931,12 @@ public final class MasterArchitectOrchestrator {
                 needGeoPass = true;
                 needPaintPass = true;
             } else if ("COLOR_ISSUE".equals(verdict.verdict())) {
-                if (!budget.canRetryPaint(mod.id())) return rejectConstruction(mod.id(), "配色修订次数已用完。" + lastIssue);
+                if (!budget.canRetryPaint(mod.id())) {
+                    moduleReviews.put(mod.id(), COLOR_NOTE_PREFIX + lastIssue);
+                    report("[施工 " + mod.id() + "] 配色修订已用完，按当前实际方块交付。" + lastIssue);
+                    approved = true;
+                    break;
+                }
                 budget.consumePaintRetry(mod.id());
                 pendingColorFeedback = lastIssue;
                 colorFeedbackTags = requestedPaintTags.isEmpty() ? verdict.targetPartTags() : requestedPaintTags;
@@ -936,7 +955,8 @@ public final class MasterArchitectOrchestrator {
                 pendingReasons.put(mod.id(), earlyStopReason);
                 return false;
             }
-            if (priorAccepted != null && priorAccepted.geometryFingerprint() == finalCandidate.geometryFingerprint()
+            if (priorAccepted != null && !moduleReviews.get(mod.id()).startsWith(COLOR_NOTE_PREFIX)
+                    && priorAccepted.geometryFingerprint() == finalCandidate.geometryFingerprint()
                     && priorAccepted.materialFingerprint() == finalCandidate.materialFingerprint()
                     && priorAccepted.measuredAnchors().equals(finalCandidate.measuredAnchors())
                     && checkedStep.equals(acceptedSpecs.get(mod.id()))) {
@@ -1212,6 +1232,12 @@ public final class MasterArchitectOrchestrator {
         if (stoppedEarly) sb.append(earlyStopReason).append("\n");
         sb.append(summary).append("\n");
         sb.append("已验收模块 (").append(acceptedOrder.size()).append("): ").append(acceptedOrder);
+        for (String id : acceptedOrder) {
+            String review = moduleReviews.get(id);
+            if (review != null && review.startsWith(COLOR_NOTE_PREFIX)) {
+                sb.append("\n[").append(id).append("] ").append(review);
+            }
+        }
         if (!pendingReasons.isEmpty()) {
             sb.append("\n待修/跳过模块: ");
             pendingReasons.forEach((k, v) -> sb.append("[").append(k).append(": ").append(v).append("] "));
@@ -1305,6 +1331,7 @@ public final class MasterArchitectOrchestrator {
                 Write direct construction instructions with a chosen position, never ask the script to search for layouts.
                 A failed construction attempt preserves the accepted scene. Use the tool result and any attached draft
                 screenshot to choose a different approach or continue with another part of the build.
+                A step accepted with a color note is complete. Keep building unless the player specifically asks to adjust that palette.
                 Finish when the whole design meets the player's request. Use inspection or targeted views when useful.
                 """.formatted(MasterArchitectSkill.planningTools());
     }
@@ -1489,27 +1516,32 @@ public final class MasterArchitectOrchestrator {
             Set<String> tagsToPaint,
             Map<String, BlueprintDslCompiler.PaletteEntry> existingPalette,
             @Nullable BlueprintDslCompiler.CompiledPaintResult prevCompiled,
-            @Nullable String colorFeedback
+            @Nullable String colorFeedback,
+            String paintDiagnostics
     ) {
         StringBuilder sb = new StringBuilder();
         sb.append("GLOBAL STYLE: ").append(plan.globalStyle()).append("\n");
         sb.append("MODULE: ").append(mod.id()).append(" — ").append(mod.purpose()).append("\n");
+        sb.append("CURRENT MATERIAL SCOPE: ").append(options.paletteScope()).append("\n");
         sb.append("TAGS TO ASSIGN COLOR & TEXTURE:\n");
         for (String t : tagsToPaint) {
             sb.append("  - ").append(t).append(" (shapes: ").append(tagShapes.getOrDefault(t, Set.of())).append(")\n");
         }
         if (!existingPalette.isEmpty()) {
-            sb.append("ALREADY-ACCEPTED SHARED PALETTE (maintain visual harmony!):\n");
+            sb.append("CURRENT PALETTE:\n");
             existingPalette.forEach((k, v) -> sb.append("  - ").append(k).append(": ").append(v.hexColor()).append(" (").append(v.feel()).append(")\n"));
         }
         if (colorFeedback != null && !colorFeedback.isBlank()) {
             sb.append("\nCOLOR REVIEW FEEDBACK TO FIX:\n").append(colorFeedback).append("\n");
+            if (!paintDiagnostics.isBlank()) sb.append("PALETTE COMPILATION FEEDBACK: ").append(paintDiagnostics.strip()).append("\n");
             if (prevCompiled != null) {
-                sb.append("PREVIOUSLY SELECTED BLOCKS:\n");
+                sb.append("PREVIOUSLY MATCHED BLOCK OPTIONS BY SHAPE:\n");
                 for (String t : tagsToPaint) {
                     ModpackBlockMatcher.TagMaterialSelection sel = prevCompiled.selections().get(t);
                     if (sel != null) {
-                        sb.append("  - ").append(t).append(": family=").append(sel.familyKey()).append("\n");
+                        sb.append("  - ").append(t).append(": ").append(sel.provenanceNote()).append("\n");
+                        sel.blocksByShape().forEach((shape, blocks) -> sb.append("    ").append(shape).append(": ")
+                                .append(blocks.stream().map(BuiltInRegistries.BLOCK::getKey).toList()).append("\n"));
                     }
                 }
             }
