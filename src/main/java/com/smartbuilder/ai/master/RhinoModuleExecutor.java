@@ -300,6 +300,20 @@ public final class RhinoModuleExecutor {
         def(scope, "hasSupport", a -> c.siteView.hasKnownSupport(toInt(a, 0), toInt(a, 1)) ? 1 : 0);
         def(scope, "isWater", a -> c.siteView.isWater(toInt(a, 0), toInt(a, 1)) ? 1 : 0);
 
+        def(scope, "acceptedAt", a -> {
+            BlockPos pos = new BlockPos(toInt(a, 0), toInt(a, 1), toInt(a, 2));
+            TaggedVoxel voxel = c.siteView.upstreamVoxels().get(pos);
+            if (voxel == null) return null;
+            NativeObject block = new NativeObject();
+            block.put("shape", block, voxel.shape().name().toLowerCase(Locale.ROOT));
+            block.put("tag", block, voxel.partTag());
+            block.put("facing", block, voxel.facing() == null ? null : voxel.facing().getName());
+            block.put("axis", block, voxel.axis() == null ? null : voxel.axis().getName());
+            block.put("topHalf", block, voxel.topHalf());
+            block.put("openOrHanging", block, voxel.openOrHanging());
+            return block;
+        });
+
         def(scope, "anchor", a -> {
             String name = toStr(a, 0, "");
             MasterPlan.AnchorSpec spec = c.siteView.getAnchor(name);

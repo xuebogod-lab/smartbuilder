@@ -43,6 +43,8 @@ import net.minecraft.world.phys.AABB;
 import net.neoforged.neoforge.network.PacketDistributor;
 import org.jetbrains.annotations.Nullable;
 import org.lwjgl.glfw.GLFW;
+import org.joml.Quaternionf;
+import org.joml.Vector3f;
 
 import java.util.ArrayList;
 import java.util.Base64;
@@ -892,7 +894,7 @@ public class PonderPreviewScreen extends Screen {
     }
 
     private void performViewportScreenshotCapture() {
-        String encoded = captureViewportPngBase64();
+        String encoded = captureViewportPngBase64(640);
         if (encoded != null) {
             attachedScreenshotBase64 = encoded;
             if (captureButton != null) captureButton.setMessage(captureBtnLabel());
@@ -902,7 +904,7 @@ public class PonderPreviewScreen extends Screen {
     }
 
     @Nullable
-    private String captureViewportPngBase64() {
+    private String captureViewportPngBase64(int maxDim) {
         Minecraft mc = Minecraft.getInstance();
         try (NativeImage full = Screenshot.takeScreenshot(mc.getMainRenderTarget())) {
             double guiScale = mc.getWindow().getGuiScale();
@@ -913,7 +915,6 @@ public class PonderPreviewScreen extends Screen {
 
             if (srcW <= 4 || srcH <= 4) return null;
 
-            int maxDim = 640;
             int dstW = srcW, dstH = srcH;
             if (dstW > maxDim || dstH > maxDim) {
                 double ratio = Math.min((double) maxDim / dstW, (double) maxDim / dstH);
@@ -1164,14 +1165,14 @@ public class PonderPreviewScreen extends Screen {
                     headerLabel, currentDiffCount, session.layerSliceMaxY - outerBox.min().getY() + 1, outerBox.sizeY());
             graphics.drawString(this.font, vpHeader, vpX + 8, vpY + 7, 0xFFE6F1FF, false);
 
-            // Compass legend for player & multimodal AI screenshot
-            graphics.drawString(this.font,
-                    Component.translatable("screen.smartbuilder.ponder.compass_legend"),
-                    vpX + 8, vpY + 26, 0xFFAEC5DE, false);
-
-            graphics.drawString(this.font,
-                    Component.translatable("screen.smartbuilder.ponder.mouse_hint"),
-                    vpX + 8, vpY + vpH - 56, 0xFF9EB4CC, false);
+            if (!renderedAgentCaptureThisFrame) {
+                graphics.drawString(this.font,
+                        Component.translatable("screen.smartbuilder.ponder.compass_legend"),
+                        vpX + 8, vpY + 26, 0xFFAEC5DE, false);
+                graphics.drawString(this.font,
+                        Component.translatable("screen.smartbuilder.ponder.mouse_hint"),
+                        vpX + 8, vpY + vpH - 56, 0xFF9EB4CC, false);
+            }
         }
 
         // Right / Centered Chat-Focus AI Panel frame
@@ -1214,7 +1215,7 @@ public class PonderPreviewScreen extends Screen {
         PonderCaptureCoordinator.CaptureRequest req = session.pendingAgentCapture;
         if (req != null && renderedAgentCaptureThisFrame && activeAgentCapturePose != null) {
             session.pendingAgentCapture = null;
-            String base64 = captureViewportPngBase64();
+            String base64 = captureViewportPngBase64(1280);
             if (base64 != null) {
                 req.future().complete(new PonderCaptureCoordinator.CaptureResult(
                         req.moduleId(), req.candidateVersion(), req.preset(),
@@ -1393,6 +1394,7 @@ public class PonderPreviewScreen extends Screen {
 
         // If Master Architect Agent requested a targeted per-module screenshot, temporarily frame that module & crop distant terrain!
         PonderCaptureCoordinator.CaptureRequest agentReq = session.pendingAgentCapture;
+        SelectionBox captureFrame = focusBox;
         int clipMinX = Integer.MIN_VALUE, clipMaxX = Integer.MAX_VALUE;
         int clipMinY = Integer.MIN_VALUE, clipMaxY = Integer.MAX_VALUE;
         int clipMinZ = Integer.MIN_VALUE, clipMaxZ = Integer.MAX_VALUE;
@@ -1419,7 +1421,8 @@ public class PonderPreviewScreen extends Screen {
             // Crop out distant hills/cliffs/other buildings so orthographic camera never clips or gets occluded!
             int padXZ = agentReq.preset() == PonderCaptureCoordinator.CameraPreset.FULL_PANORAMA ? 14 : 8;
             int padY = agentReq.preset() == PonderCaptureCoordinator.CameraPreset.FULL_PANORAMA ? 10 : 6;
-            SelectionBox fb = agentReq.worldFocusBox();
+            captureFrame = PonderCaptureCoordinator.framingBox(agentReq.preset(), agentReq.worldFocusBox(), agentReq.worldTargetAnchor());
+            SelectionBox fb = captureFrame;
             clipMinX = fb.min().getX() - padXZ;
             clipMaxX = fb.max().getX() + padXZ;
             clipMinY = fb.min().getY() - padY;
@@ -1430,10 +1433,18 @@ public class PonderPreviewScreen extends Screen {
 
         float baseScale = (Math.min(vpW, vpH - 72) * 0.54f) / maxDim;
         float scale = baseScale * zoom;
+        float viewportCenterY = vpY + (vpH - 36) * 0.52f;
+        if (agentReq != null) {
+            // Match the crop's center and fit the rotated subject into its actual pixel area.
+            int captureHeight = Math.max(1, vpH - 68);
+            viewportCenterY = vpY + 22 + captureHeight * 0.5f;
+            scale = fitAgentCapture(captureFrame, centerX, centerY, centerZ,
+                    yaw, pitch, Math.max(1, vpW - 2), captureHeight) * zoom;
+        }
 
         PoseStack poseStack = graphics.pose();
         poseStack.pushPose();
-        poseStack.translate(vpX + vpW * 0.5f + panX, vpY + (vpH - 36) * 0.52f + panY, 450.0f);
+        poseStack.translate(vpX + vpW * 0.5f + panX, viewportCenterY + panY, 450.0f);
         poseStack.scale(scale, -scale, scale);
         poseStack.mulPose(Axis.XP.rotationDegrees(pitch));
         poseStack.mulPose(Axis.YP.rotationDegrees(yaw));
@@ -1521,6 +1532,24 @@ public class PonderPreviewScreen extends Screen {
         Lighting.setupForFlatItems();
         poseStack.popPose();
         graphics.disableScissor();
+    }
+
+    private static float fitAgentCapture(SelectionBox box, double cx, double cy, double cz,
+                                         float yaw, float pitch, int width, int height) {
+        Quaternionf rotation = Axis.XP.rotationDegrees(pitch).mul(Axis.YP.rotationDegrees(yaw));
+        float halfWidth = 0.5f;
+        float halfHeight = 0.5f;
+        Vector3f corner = new Vector3f();
+        for (int x : new int[]{box.min().getX(), box.max().getX() + 1}) {
+            for (int y : new int[]{box.min().getY(), box.max().getY() + 1}) {
+                for (int z : new int[]{box.min().getZ(), box.max().getZ() + 1}) {
+                    corner.set((float) (x - cx), (float) (y - cy), (float) (z - cz)).rotate(rotation);
+                    halfWidth = Math.max(halfWidth, Math.abs(corner.x()));
+                    halfHeight = Math.max(halfHeight, Math.abs(corner.y()));
+                }
+            }
+        }
+        return Math.min(width / (2 * halfWidth), height / (2 * halfHeight)) * 0.83f;
     }
 
     @Override

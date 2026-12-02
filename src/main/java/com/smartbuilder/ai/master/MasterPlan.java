@@ -123,7 +123,20 @@ public record MasterPlan(
             TerrainConstraint terrainConstraint,
             List<String> acceptanceCriteria,
             String defaultCameraPreset
-    ) {}
+    ) {
+        ModuleSpec withGeometry(ModuleBounds bounds, TerrainConstraint constraint) {
+            return new ModuleSpec(id, name, purpose, bounds, dependsOn, inputAnchors, outputAnchors,
+                    constraint, acceptanceCriteria, defaultCameraPreset);
+        }
+    }
+
+    static ModuleBounds siteBounds(SelectionBox site) {
+        return new ModuleBounds(0, 0, 0, site.sizeX() - 1, site.sizeY() - 1, site.sizeZ() - 1);
+    }
+
+    static ModuleSpec parseAdaptiveStep(JsonObject step, SelectionBox site, TerrainConstraint terrainPolicy) {
+        return parseModule(step, getStr(step, "id", ""), siteBounds(site), terrainPolicy);
+    }
 
     public record ValidationResult(boolean valid, List<ModuleSpec> sortedModules, List<String> errors) {}
 
@@ -153,21 +166,10 @@ public record MasterPlan(
                 if (!el.isJsonObject()) continue;
                 JsonObject m = el.getAsJsonObject();
                 String id = getStr(m, "id", "mod_" + (modules.size() + 1)).trim().toLowerCase(Locale.ROOT);
-                String name = getStr(m, "name", id);
-                String purpose = getStr(m, "purpose", "");
-
                 ModuleBounds bounds = parseBounds(m.get("bounds"), innerBox);
-                List<String> deps = parseStrList(m.get("depends_on"));
-                List<String> inAnchors = parseStrList(m.get("input_anchors"));
-                List<AnchorSpec> outAnchors = parseAnchors(m.get("output_anchors"), bounds);
-                List<String> criteria = parseStrList(m.get("acceptance_criteria"));
-                String camPreset = getStr(m, "camera_preset", "OBLIQUE_OVERVIEW");
-
-                TerrainSnapshot.RegionStats rStats = terrain.analyzeRegion(
+                TerrainSnapshot.RegionStats region = terrain.analyzeRegion(
                         bounds.minX(), bounds.minZ(), bounds.maxX(), bounds.maxZ());
-                TerrainConstraint tc = parseTerrainConstraint(m.get("terrain_constraint"), rStats);
-
-                modules.add(new ModuleSpec(id, name, purpose, bounds, deps, inAnchors, outAnchors, tc, criteria, camPreset));
+                modules.add(parseModule(m, id, bounds, parseTerrainConstraint(m.get("terrain_constraint"), region)));
             }
         }
 
@@ -280,6 +282,13 @@ public record MasterPlan(
         }
 
         return new ValidationResult(errors.isEmpty(), sorted, errors);
+    }
+
+    private static ModuleSpec parseModule(JsonObject spec, String id, ModuleBounds bounds, TerrainConstraint constraint) {
+        return new ModuleSpec(id, getStr(spec, "name", id), getStr(spec, "purpose", ""), bounds,
+                parseStrList(spec.get("depends_on")), parseStrList(spec.get("input_anchors")),
+                parseAnchors(spec.get("output_anchors"), bounds), constraint,
+                parseStrList(spec.get("acceptance_criteria")), getStr(spec, "camera_preset", "OBLIQUE_OVERVIEW"));
     }
 
     private static ModuleBounds parseBounds(JsonElement el, SelectionBox innerBox) {

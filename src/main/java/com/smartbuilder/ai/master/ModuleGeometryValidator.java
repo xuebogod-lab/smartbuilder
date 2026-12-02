@@ -54,10 +54,16 @@ public final class ModuleGeometryValidator {
                     solidVoxels, floatingVoxels, maxExposedWallHeight, maxExposedWallRun, maxFillThickness, walkableTiles);
         }
 
-        public String toRepairPrompt(MasterPlan.ModuleSpec mod) {
+        public String toRepairPrompt(MasterPlan.ModuleSpec step) {
+            return toGeometryReport(step, "");
+        }
+
+        public String toGeometryReport(MasterPlan.ModuleSpec mod, String conflict) {
+            boolean valid = passed && conflict.isEmpty();
             StringBuilder sb = new StringBuilder();
-            sb.append("LOCAL GEOMETRY & TERRAIN VALIDATION FAILED FOR MODULE '").append(mod.id()).append("':\n");
-            sb.append("- Allowed module bounds: ").append(mod.bounds().toShortString()).append("\n");
+            sb.append("LOCAL GEOMETRY & TERRAIN VALIDATION ").append(valid ? "PASSED" : "FAILED")
+                    .append(" FOR STEP '").append(mod.id()).append("':\n");
+            sb.append("- Realized extent: ").append(mod.bounds().toShortString()).append("\n");
             sb.append("- Terrain constraints: mode=").append(mod.terrainConstraint().supportMode())
                     .append(", maxExposedWallHeight=").append(mod.terrainConstraint().maxExposedWallHeight())
                     .append(", maxExposedWallRun=").append(mod.terrainConstraint().maxExposedWallRun())
@@ -70,7 +76,9 @@ public final class ModuleGeometryValidator {
                     .append(", maxFillThickness=").append(maxFillThickness)
                     .append(", maxCutDepth=").append(maxCutDepth)
                     .append(", walkableTiles=").append(walkableTiles).append("\n");
+            if (valid) return sb.toString();
             sb.append("- SPECIFIC ISSUES WITH COORDINATES:\n");
+            if (!conflict.isEmpty()) sb.append("  * ").append(conflict).append("\n");
             for (GeometryIssue issue : issues) {
                 sb.append("  * [").append(issue.code()).append("] ").append(issue.message());
                 if (issue.samplePos() != null) {
@@ -601,12 +609,12 @@ public final class ModuleGeometryValidator {
                 || t.contains("platform") || t.contains("terrain") || t.contains("mound");
     }
 
-    private static boolean isWalkableAnchorRole(String role) {
+    static boolean isWalkableAnchorRole(String role) {
         if (role == null) return false;
         String r = role.toLowerCase(Locale.ROOT);
         return r.contains("threshold") || r.contains("entrance") || r.contains("gate")
                 || r.contains("road") || r.contains("bridge") || r.contains("terrace")
-                || r.contains("stair") || r.contains("passage") || r.contains("dock");
+                || r.contains("stair") || r.contains("passage") || r.contains("dock") || r.contains("walkway");
     }
 
     private static boolean touchesUpstreamSolid(BlockPos p, Map<BlockPos, TaggedVoxel> upstream) {

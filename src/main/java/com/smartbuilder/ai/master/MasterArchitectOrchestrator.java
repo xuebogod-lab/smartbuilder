@@ -103,6 +103,7 @@ public final class MasterArchitectOrchestrator {
 
     private final AgentWorkspace workspace;
     private final Map<String, MasterPlan.ModuleSpec> acceptedSpecs = new LinkedHashMap<>();
+    private final Map<String, String> declaredSupportModes = new LinkedHashMap<>();
     private final Map<String, String> moduleReviews = new LinkedHashMap<>();
     private final Set<String> observations = new LinkedHashSet<>();
     private int sceneVersion;
@@ -154,11 +155,11 @@ public final class MasterArchitectOrchestrator {
         int panoramaAttemptedVersion = -1;
         boolean panoramaCaptured = false;
         for (int turn = 1; !stoppedEarly; turn++) {
-            String context = "PLAYER REQUEST:\n" + userPrompt + "\nSITE (ground Y, not foot Y):\n" + siteSummary
+            String context = "TASK ID: " + taskId + "\nPLAYER REQUEST:\n" + userPrompt + "\nSITE (ground Y, not foot Y):\n" + siteSummary
                     + "\nCURRENT PLAN:\n" + AgentWorkspace.json(plan) + "\nLAYOUT NOTES: " + layoutNotes
                     + "\nACCEPTED SCENE (version " + sceneVersion + "):\n" + sceneReceipt()
                     + "\nPENDING FIXES: " + AgentWorkspace.json(pendingReasons)
-                    + "\nRECENT TOOL RESULTS: " + AgentWorkspace.json(recentResults)
+                    + "\nPREVIOUS TOOL RESULTS: " + AgentWorkspace.json(recentResults)
                     + "\nLAST TOOL RESULT: " + receipt + "\nBUDGET: " + budget.summaryLine()
                     + "\nPonder available for requests: " + options.enableVisualReview();
             var result = callLlmBudgeted("architect", "DECIDE", turn,
@@ -174,7 +175,7 @@ public final class MasterArchitectOrchestrator {
                 }
                 if (action.has("plan")) {
                     JsonObject planJson = action.getAsJsonObject("plan").deepCopy();
-                    if (planJson.has("modules")) throw new IllegalArgumentException("plan contains no module list. Choose one action.");
+                    planJson.remove("modules");
                     MasterPlan updated = MasterPlan.parse(planJson.toString(), turn, innerBox, terrain);
                     plan = new MasterPlan(turn, text(planJson, "title", plan.title()), text(planJson, "summary", plan.summary()),
                             text(planJson, "global_style", plan.globalStyle()),
@@ -213,8 +214,8 @@ public final class MasterArchitectOrchestrator {
                 } else {
                     receipt = switch (tool) {
                         case "terrain" -> inspectTerrain(action);
-                        case "inspect" -> inspectModule(text(action, "module_id", ""));
-                        case "view" -> captureScene(text(action, "module_id", ""),
+                        case "inspect" -> inspectModule(actionStepId(action));
+                        case "view" -> captureScene(actionStepId(action),
                                 PonderCaptureCoordinator.CameraPreset.parse(text(action, "camera_preset", "")),
                                 parseOptionalFloat(action, "yaw"), parseOptionalFloat(action, "pitch"), parseOptionalFloat(action, "zoom"), false);
                         default -> throw new IllegalStateException(tool);
@@ -236,13 +237,21 @@ public final class MasterArchitectOrchestrator {
     private String runConstructionTool(MasterPlan plan, JsonObject action, String tool, int turn, String playerRequest) {
         boolean building = "build".equals(tool);
         boolean repaint = "repaint".equals(tool);
-        JsonObject specification = action.has("module") ? action.getAsJsonObject("module") : null;
-        String id = specification != null ? text(specification, "id", "") : text(action, "module_id", "");
+        JsonObject specification = action.has("step") ? action.getAsJsonObject("step")
+                : action.has("module") ? action.getAsJsonObject("module") : null;
+        String id = specification != null ? text(specification, "id", "") : actionStepId(action);
         if (!id.matches("[a-z][a-z0-9_]{0,39}")) throw new IllegalArgumentException("Use a snake_case module id (max 40 chars).");
         MasterPlan.ModuleSpec prior = acceptedSpecs.get(id);
         if (building != (prior == null)) throw new IllegalArgumentException(building ? "Module already exists. Use revise or repaint." : "Unknown accepted module: " + id);
-        if (building && specification == null) throw new IllegalArgumentException("build requires module.");
-        MasterPlan.ModuleSpec module = specification == null || repaint ? prior : parseModule(specification);
+        if (building && specification == null) throw new IllegalArgumentException("build requires a step.");
+        String supportMode = declaredSupportModes.getOrDefault(id, "");
+        MasterPlan.ModuleSpec module = prior;
+        if (specification != null && !repaint) {
+            JsonObject constraint = specification.has("terrain_constraint")
+                    ? specification.getAsJsonObject("terrain_constraint") : new JsonObject();
+            supportMode = text(constraint, "support_mode", supportMode);
+            module = parseStep(specification, constraint, supportMode, prior);
+        }
         String instruction = text(action, "instructions", "");
         if (!building && instruction.isBlank()) throw new IllegalArgumentException("Describe the targeted fix in instructions.");
         Map<String, MasterPlan.ModuleSpec> proposed = new LinkedHashMap<>(acceptedSpecs);
@@ -271,14 +280,14 @@ public final class MasterArchitectOrchestrator {
         try {
             boolean accepted = processSingleModule(plan, module, turn * 32,
                     playerRequest + "\nLAYOUT: " + layoutNotes + "\nARCHITECT INSTRUCTIONS: " + instruction,
-                    building ? null : instruction, repaint, paintTags);
+                    building ? null : instruction, repaint, paintTags, supportMode);
             if (!accepted) {
                 if (priorReview == null) moduleReviews.remove(id);
                 else moduleReviews.put(id, priorReview);
                 return "Construction rejected for " + id + ": " + pendingReasons.getOrDefault(id, "no validated candidate");
             }
             var layer = store.getAcceptedLayer(id);
-            acceptedSpecs.put(id, module);
+            declaredSupportModes.put(id, supportMode);
             if (building) acceptedOrder.add(id);
             pendingReasons.remove(id);
             sceneVersion++;
@@ -295,41 +304,51 @@ public final class MasterArchitectOrchestrator {
         }
     }
 
-    private MasterPlan.ModuleSpec parseModule(JsonObject spec) {
-        JsonObject bounds = spec.getAsJsonObject("bounds");
-        int[] sizes = {innerBox.sizeX(), innerBox.sizeY(), innerBox.sizeZ()};
-        String[] axes = {"x", "y", "z"};
-        for (int i = 0; i < axes.length; i++) {
-            int min = integer(bounds, "min_" + axes[i]);
-            int max = integer(bounds, "max_" + axes[i]);
-            if (min < 0 || min > max || max >= sizes[i]) throw new IllegalArgumentException("Invalid module bounds for " + axes[i]);
+    private static String actionStepId(JsonObject action) {
+        return text(action, "step_id", text(action, "module_id", ""));
+    }
+
+    private MasterPlan.ModuleSpec parseStep(JsonObject spec, JsonObject constraint, String mode,
+                                            @Nullable MasterPlan.ModuleSpec prior) {
+        if (!mode.isEmpty() && !Set.of("flat_grounded", "sloped_terraced", "stilts_or_bridge", "floating_special").contains(mode)) {
+            throw new IllegalArgumentException("Unknown terrain support mode: " + mode);
         }
-        JsonObject sanitized = spec.deepCopy();
-        JsonObject constraint = new JsonObject();
-        if (spec.has("terrain_constraint")) {
-            JsonObject requested = spec.getAsJsonObject("terrain_constraint");
-            String mode = text(requested, "support_mode", "");
-            if (!mode.isEmpty() && !Set.of("flat_grounded", "sloped_terraced", "stilts_or_bridge", "floating_special").contains(mode)) {
-                throw new IllegalArgumentException("Unknown terrain support mode: " + mode);
-            }
-            constraint.addProperty("support_mode", mode);
-            Boolean access = booleanValue(requested, "require_ground_access");
-            if (access != null) constraint.addProperty("require_ground_access", access);
-        }
-        sanitized.add("terrain_constraint", constraint);
-        JsonObject envelope = new JsonObject();
-        JsonArray modules = new JsonArray();
-        modules.add(sanitized);
-        envelope.add("modules", modules);
-        var module = MasterPlan.parse(envelope.toString(), 0, innerBox, terrain).modules().getFirst();
+        Boolean groundAccess = booleanValue(constraint, "require_ground_access");
+        boolean requireAccess = groundAccess != null ? groundAccess
+                : prior == null || prior.terrainConstraint().requireGroundAccess();
+        // This is the requested policy. Resolve numerical limits from actual placement after Rhino runs.
+        var terrainPolicy = new MasterPlan.TerrainConstraint(mode, 0, 0, 0, 0,
+                "floating_special".equals(mode), requireAccess);
+        var step = MasterPlan.parseAdaptiveStep(spec, innerBox, terrainPolicy);
         Set<String> names = new LinkedHashSet<>();
-        for (var anchor : module.outputAnchors()) {
-            if (!module.bounds().contains(anchor.x(), anchor.y(), anchor.z())) {
-                throw new IllegalArgumentException("Output anchor outside module bounds: " + anchor.name());
+        for (var anchor : step.outputAnchors()) {
+            if (!step.bounds().contains(anchor.x(), anchor.y(), anchor.z())) {
+                throw new IllegalArgumentException("Output anchor outside the player selection: " + anchor.name());
             }
             if (!names.add(anchor.name())) throw new IllegalArgumentException("Duplicate output anchor: " + anchor.name());
         }
-        return module;
+        return step;
+    }
+
+    private MasterPlan.ModuleSpec realizedStep(MasterPlan.ModuleSpec step,
+                                               Map<BlockPos, VoxelScriptEngine.TaggedVoxel> voxels,
+                                               String supportMode) {
+        if (voxels.isEmpty()) return step; // The validator will reject the empty script.
+        int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
+        int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
+        for (BlockPos pos : voxels.keySet()) {
+            minX = Math.min(minX, pos.getX());
+            minY = Math.min(minY, pos.getY());
+            minZ = Math.min(minZ, pos.getZ());
+            maxX = Math.max(maxX, pos.getX());
+            maxY = Math.max(maxY, pos.getY());
+            maxZ = Math.max(maxZ, pos.getZ());
+        }
+        var bounds = new MasterPlan.ModuleBounds(minX, minY, minZ, maxX, maxY, maxZ);
+        var stats = terrain.analyzeRegion(minX, minZ, maxX, maxZ);
+        var policy = MasterPlan.TerrainConstraint.resolveForTerrain(supportMode, stats, 0, 0, 0, 0,
+                false, step.terrainConstraint().requireGroundAccess());
+        return step.withGeometry(bounds, policy);
     }
 
     private String inspectTerrain(JsonObject query) {
@@ -432,9 +451,12 @@ public final class MasterArchitectOrchestrator {
             String globalUserPrompt,
             @Nullable String revisionInstructions,
             boolean repaintOnly,
-            List<String> requestedPaintTags
+            List<String> requestedPaintTags,
+            String supportMode
     ) {
-        report("[模块 " + mod.id() + "] 开始营造「" + mod.name() + "」（范围 " + mod.bounds().toShortString() + "）...");
+        report("[施工 " + mod.id() + "] 开始营造「" + mod.name() + "」…");
+        MasterPlan.ModuleSpec checkedStep = mod;
+        MasterPlan.ModuleSpec siteScript = mod.withGeometry(MasterPlan.siteBounds(innerBox), mod.terrainConstraint());
 
         LayeredVoxelStore.LayeredSiteView siteView = store.createReadOnlyUpstreamView(mod.id());
         int version = startVersion;
@@ -499,9 +521,9 @@ public final class MasterArchitectOrchestrator {
                     geoAttempt++;
                     boolean isRepair = (pendingGeoFeedback != null);
 
-                    String scriptPrompt = buildModuleScriptUserPrompt(plan, mod, siteView, globalUserPrompt, currentScript, pendingGeoFeedback);
+                    String scriptPrompt = buildModuleScriptUserPrompt(plan, mod, siteView, globalUserPrompt, currentScript, pendingGeoFeedback, supportMode);
                     List<OpenAiArchitectClient.ChatMessage> msgs = List.of(
-                            new OpenAiArchitectClient.ChatMessage("system", buildModuleScriptSystemPrompt(mod))
+                            new OpenAiArchitectClient.ChatMessage("system", buildModuleScriptSystemPrompt(siteScript))
                     );
 
                     OpenAiArchitectClient.LlmCallResult res = callLlmBudgeted(
@@ -526,7 +548,7 @@ public final class MasterArchitectOrchestrator {
                     workspace.write(mod.id() + "-v" + version + ".js", currentScript);
 
                     try {
-                        currentExec = RhinoModuleExecutor.execute(currentScript, mod, innerBox, siteView);
+                        currentExec = RhinoModuleExecutor.execute(currentScript, siteScript, innerBox, siteView);
                     } catch (Throwable jsErr) {
                         SmartBuilderDebugLog.logError("Module " + mod.id() + " Rhino error", jsErr);
                         SmartBuilderDebugLog.logSection("MODULE " + mod.id() + " FAILED JS",
@@ -535,7 +557,7 @@ public final class MasterArchitectOrchestrator {
                         String errSig = "JS_ERR:" + rawErr;
                         if (budget.recordAndCheckGeoNoProgress(mod.id(), currentScript.hashCode(), errSig)) {
                             pendingReasons.put(mod.id(), "脚本错误无进展，停止自动重试: " + errSig);
-                            report("[模块 " + mod.id() + "] 检测到脚本错误重复无进展，终止自动重试。");
+                            report("[施工 " + mod.id() + "] 检测到脚本错误重复无进展，终止自动重试。");
                             return false;
                         }
                         boolean isLimitErr = rawErr.contains("instruction limit") || rawErr.contains("time limit");
@@ -551,20 +573,21 @@ public final class MasterArchitectOrchestrator {
                         }
                         if (!budget.canRetryGeo(mod.id())) {
                             pendingReasons.put(mod.id(), "Rhino 脚本报错且达到重试上限: " + jsErr.getMessage());
-                            report("[模块 " + mod.id() + "] 脚本运行报错且耗尽修复上限: " + jsErr.getMessage());
+                            report("[施工 " + mod.id() + "] 脚本运行报错且耗尽修复上限: " + jsErr.getMessage());
                             return false;
                         }
                         budget.consumeGeoRetry(mod.id());
-                        report("[模块 " + mod.id() + "] 脚本运行报错（" + jsErr.getMessage() + "），正在自动修复重试...");
+                        report("[施工 " + mod.id() + "] 脚本运行报错（" + jsErr.getMessage() + "），正在自动修复重试...");
                         continue;
                     }
 
-                    currentGeoReport = ModuleGeometryValidator.validate(mod, currentExec, innerBox, siteView);
+                    checkedStep = realizedStep(mod, currentExec.voxels(), supportMode);
+                    currentGeoReport = ModuleGeometryValidator.validate(checkedStep, currentExec, innerBox, siteView);
                     currentGeoHash = LayeredVoxelStore.computeGeometryFingerprint(currentExec.voxels());
-                    report("[模块 " + mod.id() + "] " + currentGeoReport.toChineseHudSummary(mod.id()));
+                    report("[施工 " + mod.id() + "] " + currentGeoReport.toChineseHudSummary(mod.id()));
                     String conflict = validateConnections(mod, currentExec.voxels(), currentGeoReport.measuredAnchors(), siteView);
                     workspace.write(mod.id() + "-v" + version + "-geometry.txt",
-                            currentGeoReport.toRepairPrompt(mod) + (conflict.isEmpty() ? "" : "\n" + conflict));
+                            currentGeoReport.toGeometryReport(checkedStep, conflict));
 
                     if (currentGeoReport.passed() && conflict.isEmpty()) {
                         geoPassed = true;
@@ -574,17 +597,17 @@ public final class MasterArchitectOrchestrator {
                         boolean noProgress = budget.recordAndCheckGeoNoProgress(mod.id(), currentGeoHash, error);
                         if (noProgress) {
                             pendingReasons.put(mod.id(), "几何修订无进展（体素或报错完全重复），停止重试: " + error);
-                            report("[模块 " + mod.id() + "] 修订后体素/错误无变化，触发无进展停止规则。");
+                            report("[施工 " + mod.id() + "] 修订后体素/错误无变化，触发无进展停止规则。");
                             return false;
                         }
-                        pendingGeoFeedback = conflict.isEmpty() ? currentGeoReport.toRepairPrompt(mod) : conflict;
+                        pendingGeoFeedback = conflict.isEmpty() ? currentGeoReport.toRepairPrompt(checkedStep) : conflict;
                         if (!budget.canRetryGeo(mod.id())) {
                             pendingReasons.put(mod.id(), "局部几何验收未通过且耗尽重试: " + error);
-                            report("[模块 " + mod.id() + "] 几何未通过且耗尽重试，记录原因并跳过提交。");
+                            report("[施工 " + mod.id() + "] 几何未通过且耗尽重试，记录原因并跳过提交。");
                             return false;
                         }
                         budget.consumeGeoRetry(mod.id());
-                        report("[模块 " + mod.id() + "] 几何未通过，发送坐标诊断进行局部修复...");
+                        report("[施工 " + mod.id() + "] 几何未通过，发送坐标诊断进行局部修复...");
                     }
                 }
                 needGeoPass = false;
@@ -645,7 +668,7 @@ public final class MasterArchitectOrchestrator {
                 if (pendingColorFeedback != null) {
                     boolean noMatProgress = budget.recordAndCheckPaintNoProgress(mod.id(), currentMatHash, pendingColorFeedback);
                     if (noMatProgress) {
-                        report("[模块 " + mod.id() + "] 配色返工后实际方块未发生变化，停止无进展重试并接受当前版本。");
+                        report("[施工 " + mod.id() + "] 配色返工后实际方块未发生变化，停止无进展重试并接受当前版本。");
                         pendingColorFeedback = null;
                         break;
                     }
@@ -704,12 +727,12 @@ public final class MasterArchitectOrchestrator {
 
                 if (!cap.isSuccess()) {
                     moduleReviews.put(mod.id(), "capture unavailable: " + cap.failureReason());
-                    report("[模块 " + mod.id() + "] Ponder 截图跳过（" + cap.failureReason() + "），依据本地几何检查通过并提交模块。");
+                    report("[施工 " + mod.id() + "] Ponder 截图跳过（" + cap.failureReason() + "），依据本地几何检查通过并提交模块。");
                     break;
                 }
 
                 String reviewPrompt = buildVisualReviewUserPrompt(
-                        plan, mod, currentGeoReport, compiledPaint, cap, viewAdjustments < 1, inspectedViewNotes);
+                        plan, checkedStep, currentGeoReport, compiledPaint, cap, viewAdjustments < 1, inspectedViewNotes);
                 List<OpenAiArchitectClient.ChatMessage> reviewMsgs = List.of(
                         new OpenAiArchitectClient.ChatMessage("system", buildVisualReviewSystemPrompt())
                 );
@@ -728,7 +751,7 @@ public final class MasterArchitectOrchestrator {
                         verdict.issueSummary().isEmpty() ? verdict.verdict() : verdict.issueSummary()));
             }
 
-            report("[模块 " + mod.id() + "] 视觉评审结论: " + verdict.verdict()
+            report("[施工 " + mod.id() + "] 视觉评审结论: " + verdict.verdict()
                     + (verdict.issueSummary().isEmpty() ? "" : " — " + verdict.issueSummary()));
 
             moduleReviews.put(mod.id(), verdict.verdict() + " " + abbreviated(verdict.issueSummary(), 500));
@@ -736,7 +759,7 @@ public final class MasterArchitectOrchestrator {
                 break; // Accepted!
             } else if ("REQUEST_VIEW".equalsIgnoreCase(verdict.verdict())) {
                 if (viewAdjustments >= 1) {
-                    report("[模块 " + mod.id() + "] 已完成多角度核验，依据本地几何通过并提交当前模块。");
+                    report("[施工 " + mod.id() + "] 已完成多角度核验，依据本地几何通过并提交当前模块。");
                     break;
                 }
                 viewAdjustments++;
@@ -750,7 +773,7 @@ public final class MasterArchitectOrchestrator {
                 activeOverrideYaw = verdict.requestedYaw();
                 activeOverridePitch = verdict.requestedPitch();
                 activeOverrideZoom = verdict.requestedZoom();
-                report("[模块 " + mod.id() + "] 正在操控 Ponder 镜头切换至 " + activePreset.name()
+                report("[施工 " + mod.id() + "] 正在操控 Ponder 镜头切换至 " + activePreset.name()
                         + (activeOverrideYaw != null ? String.format(" (yaw=%.0f°", activeOverrideYaw) : "")
                         + (activeOverridePitch != null ? String.format(", pitch=%.0f°", activeOverridePitch) : "")
                         + (activeOverrideYaw != null ? ")" : "")
@@ -760,7 +783,7 @@ public final class MasterArchitectOrchestrator {
                 continue;
             } else if ("GEOMETRY_ISSUE".equalsIgnoreCase(verdict.verdict())) {
                 if (repaintOnly || !budget.canRetryGeo(mod.id())) {
-                    report("[模块 " + mod.id() + "] 视觉发现几何问题但已达几何修复上限，保留当前已通过本地校验版本并记录建议。");
+                    report("[施工 " + mod.id() + "] 视觉发现几何问题但已达几何修复上限，保留当前已通过本地校验版本并记录建议。");
                     break;
                 }
                 budget.consumeGeoRetry(mod.id());
@@ -773,7 +796,7 @@ public final class MasterArchitectOrchestrator {
                 needPaintPass = true; // Re-compile existing palette onto new geometry (no new paint LLM call if tags unchanged!)
             } else if ("COLOR_ISSUE".equalsIgnoreCase(verdict.verdict())) {
                 if (!budget.canRetryPaint(mod.id())) {
-                    report("[模块 " + mod.id() + "] 视觉发现配色问题但已达配色修复上限，保留当前版本并记录建议。");
+                    report("[施工 " + mod.id() + "] 视觉发现配色问题但已达配色修复上限，保留当前版本并记录建议。");
                     break;
                 }
                 budget.consumePaintRetry(mod.id());
@@ -788,7 +811,7 @@ public final class MasterArchitectOrchestrator {
                 // Unknown or REPLAN_NEEDED without budget -> stop loop and commit locally valid build
                 if ("REPLAN_NEEDED".equalsIgnoreCase(verdict.verdict()) && budget.canReplan()) {
                     budget.consumeReplan();
-                    report("[模块 " + mod.id() + "] 评审建议重规划，记录问题并继续推进: " + verdict.issueSummary());
+                    report("[施工 " + mod.id() + "] 评审建议重规划，记录问题并继续推进: " + verdict.issueSummary());
                 }
                 break;
             }
@@ -805,15 +828,16 @@ public final class MasterArchitectOrchestrator {
             if (priorAccepted != null && priorAccepted.geometryFingerprint() == finalCandidate.geometryFingerprint()
                     && priorAccepted.materialFingerprint() == finalCandidate.materialFingerprint()
                     && priorAccepted.measuredAnchors().equals(finalCandidate.measuredAnchors())
-                    && mod.equals(acceptedSpecs.get(mod.id()))) {
+                    && checkedStep.equals(acceptedSpecs.get(mod.id()))) {
                 pendingReasons.put(mod.id(), "Revision produced no changes to blocks, materials or connection points.");
                 return false;
             }
             Set<String> drifted = store.commitCandidate(finalCandidate);
+            acceptedSpecs.put(mod.id(), checkedStep);
             if (!drifted.isEmpty()) {
-                report("[模块 " + mod.id() + "] 已提交，实测锚点更新 " + drifted);
+                report("[施工 " + mod.id() + "] 已提交，实测锚点更新 " + drifted);
             } else {
-                report("[模块 " + mod.id() + "] 已验收提交（" + finalCandidate.voxels().size() + " 格）");
+                report("[施工 " + mod.id() + "] 已验收提交（" + finalCandidate.voxels().size() + " 格）");
             }
             return true;
         }
@@ -836,7 +860,7 @@ public final class MasterArchitectOrchestrator {
             }
         }
         for (var anchor : siteView.upstreamAnchors().values()) {
-            if (!Set.of("entrance", "threshold", "road", "terrace", "bridge_head", "terrace_top").contains(anchor.role())) continue;
+            if (!ModuleGeometryValidator.isWalkableAnchorRole(anchor.role())) continue;
             for (int dy = -1; dy <= 1; dy++) {
                 BlockPos pos = anchor.toLocalPos().above(dy);
                 if (voxels.containsKey(pos) && !voxels.get(pos).equals(siteView.upstreamVoxels().get(pos))) {
@@ -1020,7 +1044,7 @@ public final class MasterArchitectOrchestrator {
         try {
             String jsonText = BlueprintDslCompiler.extractJsonObject(raw);
             JsonObject obj = JsonParser.parseString(jsonText).getAsJsonObject();
-            String verdict = obj.has("verdict") ? obj.get("verdict").getAsString().trim().toUpperCase(Locale.ROOT) : "PASS";
+            String verdict = obj.get("verdict").getAsString().trim().toUpperCase(Locale.ROOT);
             String modId = obj.has("module_id") ? obj.get("module_id").getAsString().trim().toLowerCase(Locale.ROOT) : defaultModuleId;
             List<String> tags = new ArrayList<>();
             if (obj.has("part_tags") && obj.get("part_tags").isJsonArray()) {
@@ -1037,7 +1061,7 @@ public final class MasterArchitectOrchestrator {
             return new VisualReviewVerdict(verdict, modId.isEmpty() ? defaultModuleId : modId,
                     tags, issue, fix, cam, reqYaw, reqPitch, reqZoom);
         } catch (Throwable t) {
-            return new VisualReviewVerdict("PASS", defaultModuleId, List.of(), "评审 JSON 解析回退 PASS", "", "", null, null, null);
+            return new VisualReviewVerdict("UNVERIFIED", defaultModuleId, List.of(), "评审回复无有效结论，仅完成本地检查", "", "", null, null, null);
         }
     }
 
@@ -1134,46 +1158,54 @@ public final class MasterArchitectOrchestrator {
         return """
                 You are the SmartBuilder building agent. Design only Minecraft architecture and its site connections.
                 Preserve existing terrain and routes. Decide ONE next action using the actual current scene and tool results.
-                Set a concise overall composition, elevations, circulation and preservation priorities first. You may update
-                the plan as construction reveals new constraints. Choose scope yourself: one complete build or incremental work.
+                Set the overall composition, elevations, circulation and preservation priorities first. Update the plan as
+                construction reveals new constraints. Work on one evolving scene. Pick the next change yourself: establish
+                the main form, connect built areas, or refine a previous part. Choose the scope and order from the design.
+                Treat a step ID as a revision handle. Every step uses the same coordinates and may span the player selection.
+                Do not pre-allocate construction zones, step counts or bounding boxes.
                 Return one JSON object only. Optional plan on any action: {"title":"...","summary":"...","global_style":"...",
                 "layout":"...","shared_part_tags":{"tag":"purpose"}}. It contains no predefined module list.
 
                 Tools (JSON action):
                 - terrain: min_x, max_x, min_z, max_z (inclusive). Add footprint_x and footprint_z as sizes to
                   shortlist locations on the original terrain. Check them against the accepted scene before building.
-                - inspect: module_id for accepted scope, anchors and script excerpt.
-                - build: module object and instructions written by you for that one construction operation.
-                - revise: module_id for a targeted geometry fix (or provide a replacement module object with the same id
-                  for a scope change), plus instructions. Reuse existing public connections and part tags.
-                - repaint: module_id, instructions, and optional part_tags [affected tag names]. Existing geometry is kept.
-                - view: module_id (omit for whole scene), camera_preset and optional yaw/pitch/zoom. Presets:
-                  OBLIQUE_OVERVIEW, ENTRANCE_FRONT, BACK_OVERVIEW, LEFT_SIDE, RIGHT_SIDE, TOP_DOWN, FULL_PANORAMA.
+                - inspect: step_id for realized extent, anchors and script excerpt.
+                - build: step object and instructions for the next addition. An addition can join multiple accepted steps.
+                - revise: step_id and instructions to change an earlier step (or a replacement step object with the same id
+                  to change its intent). Preserve public connections in use. To alter an existing block, revise its owning step.
+                - repaint: step_id, instructions, and optional part_tags [affected tag names]. Existing geometry is kept.
+                - view: step_id (omit for whole scene), camera_preset and optional yaw/pitch/zoom. Presets:
+                  OBLIQUE_OVERVIEW, ENTRANCE_FRONT, BACK_OVERVIEW, LEFT_SIDE, RIGHT_SIDE, TOP_DOWN,
+                  ANCHOR_CLOSEUP, SLOPE_FOOT_CLOSEUP, FULL_PANORAMA.
                 - finish: summary in player's language. If necessary, partial=true and remaining describing unfinished work.
                   The first finish on a scene version requests a whole-scene Ponder view when enabled. Review that image before finishing again.
 
-                Module fields: id (snake_case), name, purpose, bounds {min_x,min_y,min_z,max_x,max_y,max_z}, depends_on [ids],
+                Step fields: id (snake_case), name and purpose. Include only relevant optional fields: depends_on [step ids],
                 input_anchors [existing anchor names], output_anchors [{name,x,y,z,role,facing}], acceptance_criteria [strings],
-                camera_preset, and optional terrain_constraint {support_mode,require_ground_access}.
-                Coordinates are local to the selection corner, each axis starting at 0, bounds inclusive.
+                camera_preset, terrain_constraint {support_mode,require_ground_access}.
+                Write coordinates relative to the player selection (0 through size-1 on each axis).
+                Ground samples can be negative when terrain lies below the selection. Actual writes must stay inside it.
                 Walkable anchors use PLAYER FOOT Y. Use realized anchor heights for joins. Include route width, headroom,
                 shared boundary details and construction ownership in instructions. Consult terrain for difficult sites.
                 Use terrain-fit defaults. Only select stilts_or_bridge or floating_special if the requested design calls for it.
                 Write direct construction instructions with a chosen position, never ask the script to search for layouts.
                 A failed revision preserves the accepted version. Use failure coordinates to change your approach.
-                Decide completion against the player's request. Don't finish just because the first module passes.
+                Finish when the whole design meets the player's request. Use inspection or targeted views when useful.
                 """;
     }
 
     private String buildModuleScriptSystemPrompt(MasterPlan.ModuleSpec mod) {
         return """
-                You are a Minecraft Procedural Voxel Architect writing JavaScript for ONE module: '%s' (%s).
-                You MUST write ONLY inside allowed module bounds: X in [%d..%d], Y in [%d..%d], Z in [%d..%d].
+                You are a Minecraft Procedural Voxel Architect writing JavaScript for construction step '%s' (%s).
+                The entire player selection is writable: X in [%d..%d], Y in [%d..%d], Z in [%d..%d].
+                All steps share these coordinates. Place only the blocks needed for the architect's current instructions.
+                Read earlier work to align additions. Revise a step to change the blocks it contributed.
                 Constants: SX, SY, SZ, MIN_X, MAX_X, MIN_Y, MAX_Y, MIN_Z, MAX_Z, PI.
                 
                 RHINO VOXEL & SITE API:
                 - Read-only site & upstream queries:
-                  * groundY(x, z) -> current effective ground Y (includes accepted upstream modules!)
+                  * groundY(x, z) -> current effective ground Y (includes accepted work from other steps)
+                  * acceptedAt(x, y, z) -> {shape, tag, facing, axis, topHalf, openOrHanging} of another accepted step's edit, or null if none
                   * origGroundY(x, z) -> original untouched terrain Y (-1 if unknown support)
                   * hasSupport(x, z) -> 1 if known solid support, 0 otherwise
                   * isWater(x, z) -> 1 if water, 0 otherwise
@@ -1215,14 +1247,9 @@ public final class MasterArchitectOrchestrator {
             LayeredVoxelStore.LayeredSiteView siteView,
             String globalUserPrompt,
             @Nullable String previousScript,
-            @Nullable String feedback
+            @Nullable String feedback,
+            String supportMode
     ) {
-        MasterPlan.ModuleBounds b = mod.bounds();
-        String localTerrain = terrain.summarizeRegionJson(
-                Math.max(0, b.minX() - 2), Math.max(0, b.minZ() - 2),
-                Math.min(innerBox.sizeX() - 1, b.maxX() + 2), Math.min(innerBox.sizeZ() - 1, b.maxZ() + 2),
-                8
-        );
         StringBuilder sb = new StringBuilder();
         sb.append("OVERALL GOAL: ").append(globalUserPrompt).append("\n");
         sb.append("GLOBAL STYLE: ").append(plan.globalStyle()).append("\n");
@@ -1230,11 +1257,10 @@ public final class MasterArchitectOrchestrator {
         sb.append("CURRENT MODULE: id=").append(mod.id()).append(", name=").append(mod.name())
                 .append(", purpose=").append(mod.purpose()).append("\n");
         sb.append("ACCEPTANCE CRITERIA: ").append(mod.acceptanceCriteria()).append("\n");
-        sb.append("TERRAIN CONSTRAINTS: mode=").append(mod.terrainConstraint().supportMode())
-                .append(", maxExposedWallHeight=").append(mod.terrainConstraint().maxExposedWallHeight())
-                .append(", maxFillThickness=").append(mod.terrainConstraint().maxFillThickness())
-                .append(", allowFloating=").append(mod.terrainConstraint().allowFloating()).append("\n");
-        sb.append("LOCAL TERRAIN SUMMARY:\n").append(localTerrain).append("\n");
+        sb.append("TERRAIN POLICY: ").append(supportMode.isBlank() ? "auto by actual footprint" : supportMode)
+                .append(", requireGroundAccess=").append(mod.terrainConstraint().requireGroundAccess()).append("\n");
+        sb.append("ACCEPTED SCENE (local coordinates):\n").append(sceneReceipt()).append("\n");
+        sb.append("Read groundY for each local placement; step footings with the terrain. Keep negative samples out of writes.\n");
 
         if (!siteView.upstreamAnchors().isEmpty()) {
             sb.append("REALIZED MEASURED UPSTREAM ANCHORS (USE THESE ACTUAL Y VALUES!):\n");
@@ -1245,7 +1271,7 @@ public final class MasterArchitectOrchestrator {
         }
         sb.append("DECLARED CONNECTIONS: dependencies=").append(mod.dependsOn())
                 .append(", input_anchors=").append(mod.inputAnchors()).append("\n");
-        sb.append("COORDINATE OWNERSHIP: keep existing modules' voxels and entrance clearance intact; join at the edge.\n");
+        sb.append("Keep other steps' blocks and path clearance intact. Use shared elevations, forms and materials at joins.\n");
         if (!mod.outputAnchors().isEmpty()) {
             sb.append("EXPECTED OUTPUT ANCHORS TO DECLARE WITH setAnchor(...):\n");
             for (MasterPlan.AnchorSpec a : mod.outputAnchors()) {

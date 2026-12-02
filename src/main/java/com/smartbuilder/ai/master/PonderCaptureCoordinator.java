@@ -136,8 +136,13 @@ public final class PonderCaptureCoordinator {
         return computePose(preset, worldFocusBox, worldTargetAnchor, anchorFacing, null, null, null);
     }
 
+    public static SelectionBox framingBox(CameraPreset preset, SelectionBox extent, @Nullable BlockPos targetAnchor) {
+        if (preset != CameraPreset.ANCHOR_CLOSEUP || targetAnchor == null) return extent;
+        return new SelectionBox(targetAnchor.offset(-8, -5, -8), targetAnchor.offset(8, 7, 8));
+    }
+
     /**
-     * Computes deterministic Ponder camera pose centered on the module's realized bounding box
+     * Computes deterministic Ponder camera pose centered on the requested frame
      * so the entire module stays framed with margin (never cropped off-screen by edge anchors),
      * while honoring optional Vision-LLM-requested yaw/pitch/zoom overrides.
      */
@@ -150,17 +155,11 @@ public final class PonderCaptureCoordinator {
             @Nullable Float customPitch,
             @Nullable Float customZoom
     ) {
+        worldFocusBox = framingBox(preset, worldFocusBox, worldTargetAnchor);
         double cx = (worldFocusBox.min().getX() + worldFocusBox.max().getX() + 1) * 0.5;
         double cy = (worldFocusBox.min().getY() + worldFocusBox.max().getY() + 1) * 0.5;
         double cz = (worldFocusBox.min().getZ() + worldFocusBox.max().getZ() + 1) * 0.5;
         float maxDim = Math.max(6, Math.max(worldFocusBox.sizeX(), Math.max(worldFocusBox.sizeY(), worldFocusBox.sizeZ())));
-
-        // For ANCHOR_CLOSEUP only, gently bias 40% toward the anchor while keeping the module body in view
-        if (worldTargetAnchor != null && preset == CameraPreset.ANCHOR_CLOSEUP) {
-            cx = cx * 0.6 + (worldTargetAnchor.getX() + 0.5) * 0.4;
-            cy = cy * 0.6 + (worldTargetAnchor.getY() + 1.5) * 0.4;
-            cz = cz * 0.6 + (worldTargetAnchor.getZ() + 0.5) * 0.4;
-        }
 
         // OpenGL GUI ortho coords: yaw=0 looks from South (+Z) toward North (-Z)
         float frontYaw = switch (anchorFacing == null ? "south" : anchorFacing.toLowerCase(Locale.ROOT)) {
@@ -176,7 +175,7 @@ public final class PonderCaptureCoordinator {
             case LEFT_SIDE -> new CameraPose(cx, cy, cz, frontYaw - 78.0f, 24.0f, 1.08f, maxDim);
             case RIGHT_SIDE -> new CameraPose(cx, cy, cz, frontYaw + 78.0f, 24.0f, 1.08f, maxDim);
             case SLOPE_FOOT_CLOSEUP -> new CameraPose(cx, Math.min(cy, worldFocusBox.min().getY() + Math.max(3.0, worldFocusBox.sizeY() * 0.4)), cz, frontYaw + 38.0f, 22.0f, 1.12f, maxDim);
-            case ANCHOR_CLOSEUP -> new CameraPose(cx, cy, cz, frontYaw + 30.0f, 24.0f, 1.25f, Math.max(8, maxDim * 0.85f));
+            case ANCHOR_CLOSEUP -> new CameraPose(cx, cy, cz, frontYaw + 30.0f, 24.0f, 1.08f, maxDim);
             case TOP_DOWN -> new CameraPose(cx, cy, cz, frontYaw, 68.0f, 1.05f, maxDim);
             case FULL_PANORAMA -> new CameraPose(cx, cy, cz, 45.0f, 30.0f, 0.95f, maxDim);
             case OBLIQUE_OVERVIEW -> new CameraPose(cx, cy, cz, frontYaw + 38.0f, 30.0f, 1.08f, maxDim);

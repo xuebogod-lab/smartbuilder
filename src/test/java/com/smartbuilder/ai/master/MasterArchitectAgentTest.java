@@ -22,6 +22,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -616,10 +617,18 @@ class MasterArchitectAgentTest {
                 "Ponder camera must actively steer to Vision LLM's requested BACK_OVERVIEW yaw=210 pitch=34, got: " + capturedAngles);
     }
     @Test
-    void choosesNextBuildFromRealizedSceneAndRollsBackBrokenConnections(@TempDir Path workspace) throws Exception {
+    void visualReviewRequiresAnExplicitPass() {
+        assertEquals("UNVERIFIED", MasterArchitectOrchestrator.parseVisualReviewVerdict("{}", "road").verdict());
+        assertEquals("UNVERIFIED", MasterArchitectOrchestrator.parseVisualReviewVerdict("image unavailable", "road").verdict());
+        assertEquals("PASS", MasterArchitectOrchestrator.parseVisualReviewVerdict("{\"verdict\":\"PASS\"}", "road").verdict());
+    }
+
+    @Test
+    void buildsAndRevisesAcrossTheSharedSiteAndRollsBackBrokenConnections(@TempDir Path workspace) throws Exception {
         SelectionBox box = new SelectionBox(BlockPos.ZERO, new BlockPos(31, 15, 31));
         TerrainSnapshot terrain = TerrainSnapshot.synthetic(32, 16, 32, (x, z) -> 1);
         AtomicInteger decision = new AtomicInteger();
+        Set<String> taskIds = new HashSet<>();
         AtomicInteger terraceScripts = new AtomicInteger();
         List<Map<BlockPos, BlockState>> panoramas = new ArrayList<>();
         String terrace = """
@@ -631,6 +640,7 @@ class MasterArchitectAgentTest {
             String system = messages.getFirst().content();
             String output;
             if (system.contains("SmartBuilder building agent")) {
+                taskIds.add(input.lines().findFirst().orElseThrow());
                 output = switch (decision.incrementAndGet()) {
                     case 1 -> """
                             {"action":"terrain","min_x":6,"max_x":24,"min_z":6,"max_z":23,
@@ -640,9 +650,8 @@ class MasterArchitectAgentTest {
                     case 2 -> {
                         assertTrue(input.contains("PLACEMENT CANDIDATES"));
                         yield """
-                                {"action":"build","module":{"id":"terrace","purpose":"courtyard",
-                                 "bounds":{"min_x":8,"min_y":0,"min_z":8,"max_x":22,"max_y":9,"max_z":20},
-                                 "output_anchors":[{"name":"terrace_entry","x":15,"y":3,"z":20,"role":"terrace"}]}}
+                                {"action":"build","step":{"id":"terrace","purpose":"courtyard",
+                                 "output_anchors":[{"name":"terrace_entry","x":15,"y":3,"z":20,"role":"walkway"}]}}
                                 """;
                     }
                     case 3 -> {
@@ -652,7 +661,7 @@ class MasterArchitectAgentTest {
                                 {"action":"build","instructions":"Bring the approach to actual foot Y 4.",
                                  "module":{"id":"road","purpose":"south approach","depends_on":["terrace"],
                                  "input_anchors":["terrace_entry"],
-                                 "bounds":{"min_x":12,"min_y":0,"min_z":21,"max_x":18,"max_y":9,"max_z":26},
+                                 "bounds":{"min_x":0,"min_y":-7,"min_z":0,"max_x":1,"max_y":0,"max_z":1},
                                  "output_anchors":[{"name":"road_top","x":15,"y":4,"z":21,"role":"road"}]}}
                                 """;
                     }
@@ -663,7 +672,7 @@ class MasterArchitectAgentTest {
                         assertTrue(input.contains("Keep live connection terrace_entry unchanged"), input);
                         assertTrue(input.contains("\"id\":\"road\""));
                         yield """
-                                {"action":"revise","module_id":"terrace","instructions":"Add a low parapet while preserving the floor and exit."}
+                                {"action":"revise","step_id":"terrace","instructions":"Extend the courtyard west and add a low parapet while preserving the floor and exit."}
                                 """;
                     }
                     case 6 -> "{\"action\":\"finish\"}";
@@ -675,10 +684,13 @@ class MasterArchitectAgentTest {
                     default -> throw new AssertionError("Unexpected decision: " + input);
                 };
             } else if (system.contains("Procedural Voxel Architect")) {
+                assertTrue(system.contains("X in [0..31], Y in [0..15], Z in [0..31]"));
                 if (input.contains("CURRENT MODULE: id=road")) {
                     assertTrue(input.contains("footY=4"), input);
                     output = """
                             var a = anchor('terrace_entry');
+                            var edge = acceptedAt(a.x, a.y - 1, a.z);
+                            if (!edge || edge.shape !== 'block' || edge.tag !== 'foundation') throw Error('missing accepted edge');
                             box(14, 2, 21, 16, a.y - 1, 21, 'foundation');
                             box(14, 2, 22, 16, 2, 23, 'foundation');
                             """;
@@ -686,7 +698,7 @@ class MasterArchitectAgentTest {
                     output = switch (terraceScripts.incrementAndGet()) {
                         case 1 -> terrace;
                         case 2 -> "box(10, 2, 10, 20, 2, 20, 'foundation');";
-                        case 3 -> terrace + "box(10, 4, 10, 10, 4, 16, 'parapet');";
+                        case 3 -> terrace + "box(8, 2, 10, 9, 3, 19, 'foundation'); box(10, 4, 10, 10, 4, 16, 'parapet');";
                         default -> throw new AssertionError("Unexpected terrace script");
                     };
                 }
@@ -714,6 +726,9 @@ class MasterArchitectAgentTest {
         assertFalse(result.stoppedByBudgetOrTimeout());
         assertEquals(4, orchestrator.store().getAcceptedAnchorsSnapshot().get("terrace_entry").y());
         assertTrue(result.compiledBlocks().containsKey(new BlockPos(10, 4, 10)));
+        assertTrue(result.compiledBlocks().containsKey(new BlockPos(8, 2, 10)), "Revision may extend beyond the old placement");
+        assertTrue(result.compiledBlocks().containsKey(new BlockPos(14, 2, 22)), "Legacy bounds do not restrict the approach");
+        assertEquals(Set.of("TASK ID: " + result.taskId()), taskIds);
         assertEquals(List.of(result.compiledBlocks()), panoramas);
         Path artifacts = workspace.resolve(result.taskId());
         var savedScene = JsonParser.parseString(Files.readString(artifacts.resolve("accepted-scene.json"))).getAsJsonObject();
@@ -721,6 +736,9 @@ class MasterArchitectAgentTest {
         assertEquals(result.compiledBlocks().size(), savedScene.getAsJsonArray("blocks").size());
         assertTrue(Files.isRegularFile(artifacts.resolve("api-calls.json")));
         assertTrue(Files.isRegularFile(artifacts.resolve("layout-modules.json")));
+        String geometry = Files.readString(artifacts.resolve("terrace-v161-geometry.txt"));
+        assertTrue(geometry.contains("VALIDATION PASSED"), geometry);
+        assertTrue(geometry.contains("Realized extent: [8..20, 2..4, 10..20]"), geometry);
     }
 
 }
