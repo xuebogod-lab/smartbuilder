@@ -75,7 +75,7 @@ final class AgentWorkspace {
                 writer.endArray();
                 writer.name("blocks").beginArray();
                 for (var entry : blocks.entrySet()) {
-                    BlockPos local = entry.getKey().subtract(box.min());
+                    BlockPos local = entry.getKey();
                     writer.beginArray().value(local.getX()).value(local.getY()).value(local.getZ());
                     writer.value(palette.get(entry.getValue())).endArray();
                 }

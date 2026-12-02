@@ -429,6 +429,13 @@ public class OpenAiArchitectClient {
         return sendChatCompletionDetailed(priorMessages, userText, screenshotBase64, progressCallback);
     }
 
+    CompletableFuture<LlmCallResult> sendProjectCompletion(
+            String projectId, List<ChatMessage> priorMessages, String userText,
+            @Nullable String screenshotBase64, @Nullable Consumer<String> progressCallback
+    ) {
+        return sendChatCompletionDetailed(priorMessages, userText, screenshotBase64, progressCallback, projectId);
+    }
+
     CompletableFuture<String> sendRawCompletion(
             List<ChatMessage> priorMessages,
             String userText,
@@ -678,6 +685,13 @@ public class OpenAiArchitectClient {
             @Nullable String screenshotBase64,
             @Nullable Consumer<String> progressCallback
     ) {
+        return sendChatCompletionDetailed(priorMessages, userText, screenshotBase64, progressCallback, conversationId);
+    }
+
+    private CompletableFuture<LlmCallResult> sendChatCompletionDetailed(
+            List<ChatMessage> priorMessages, String userText, @Nullable String screenshotBase64,
+            @Nullable Consumer<String> progressCallback, String requestConversationId
+    ) {
         String rawEndpoint = SmartBuilderConfig.CLIENT.apiEndpoint.get().trim();
         String apiKey = SmartBuilderConfig.CLIENT.apiKey.get().trim();
         String model = SmartBuilderConfig.CLIENT.modelName.get().trim();
@@ -769,7 +783,7 @@ public class OpenAiArchitectClient {
                 conn.setDoOutput(true);
                 conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
                 conn.setRequestProperty("Accept", "text/event-stream, application/json");
-                conn.setRequestProperty("X-Conversation-Id", conversationId);
+                conn.setRequestProperty("X-Conversation-Id", requestConversationId);
                 if (!apiKey.isEmpty()) {
                     conn.setRequestProperty("Authorization", "Bearer " + apiKey);
                 }

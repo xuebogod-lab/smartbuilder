@@ -2,6 +2,7 @@ package com.smartbuilder.ai;
 
 import com.smartbuilder.ai.master.AgentBudgetTracker;
 import com.smartbuilder.ai.master.MasterArchitectOrchestrator;
+import com.smartbuilder.ai.master.MasterProjectArchive;
 import com.smartbuilder.ai.master.PonderCaptureCoordinator;
 import com.smartbuilder.ai.master.TerrainSnapshot;
 import com.smartbuilder.config.SmartBuilderConfig;
@@ -11,6 +12,8 @@ import net.minecraft.world.level.Level;
 import net.neoforged.fml.loading.FMLPaths;
 import org.jetbrains.annotations.Nullable;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
@@ -50,6 +53,16 @@ public final class MasterArchitectAgent {
         return "SmartBuilder Master Architect Follow-Up (" + conversationId + ")";
     }
 
+    public static CompletableFuture<MasterProjectArchive.Snapshot> loadProject(MasterProjectArchive archive) {
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                return archive.load();
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        }, AGENT_EXECUTOR);
+    }
+
     /**
      * Launches an asynchronous, cancellable modular Master Architect task.
      * IMPORTANT: Must be invoked on the main client thread so TerrainSnapshot is captured thread-safely!
@@ -66,8 +79,19 @@ public final class MasterArchitectAgent {
             PonderCaptureCoordinator.CaptureGateway captureGateway,
             @Nullable Consumer<String> progressCallback
     ) {
-        // Capture immutable site terrain snapshot safely on the Minecraft main thread
-        TerrainSnapshot terrainSnapshot = TerrainSnapshot.capture(level, innerBox, soloMode);
+        return launchMasterTask(client, userPrompt, screenshotBase64, innerBox, soloMode, level, paletteScope,
+                player, captureGateway, progressCallback, null, null);
+    }
+
+    public static ActiveTask launchMasterTask(
+            OpenAiArchitectClient client, String userPrompt, @Nullable String screenshotBase64,
+            SelectionBox innerBox, boolean soloMode, @Nullable Level level, ModpackBlockMatcher.Scope paletteScope,
+            @Nullable Player player, PonderCaptureCoordinator.CaptureGateway captureGateway,
+            @Nullable Consumer<String> progressCallback, @Nullable MasterProjectArchive archive,
+            @Nullable MasterProjectArchive.Snapshot prior
+    ) {
+        TerrainSnapshot terrainSnapshot = prior == null ? TerrainSnapshot.capture(level, innerBox, soloMode) : prior.terrain();
+        String projectId = prior == null ? MasterProjectArchive.newProjectId() : prior.projectId();
 
         AgentBudgetTracker.Config budgetCfg = new AgentBudgetTracker.Config(
                 SmartBuilderConfig.CLIENT.masterAgentMaxApiCalls.get(),
@@ -88,7 +112,7 @@ public final class MasterArchitectAgent {
         );
 
         MasterArchitectOrchestrator.LlmGateway llmGateway =
-                (messages, userText, imgBase64, cb) -> client.sendDetailedCompletion(messages, userText, imgBase64, cb);
+                (messages, userText, imgBase64, cb) -> client.sendProjectCompletion(projectId, messages, userText, imgBase64, cb);
 
         MasterArchitectOrchestrator orchestrator = new MasterArchitectOrchestrator(
                 innerBox,
@@ -96,7 +120,10 @@ public final class MasterArchitectAgent {
                 llmGateway,
                 captureGateway,
                 opts,
-                progressCallback
+                progressCallback,
+                archive,
+                prior,
+                projectId
         );
 
         CompletableFuture<OpenAiArchitectClient.ShapePlan> future = CompletableFuture.supplyAsync(() -> {

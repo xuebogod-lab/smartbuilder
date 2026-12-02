@@ -166,6 +166,10 @@ public class PonderPreviewScreen extends Screen {
         rebuildPreviewBlocksFromSession();
     }
 
+    boolean usesSession(PonderSessionState state) {
+        return session == state;
+    }
+
     private boolean isMasterTabbed() {
         return masterWandHand != null && masterWandData != null;
     }
@@ -284,6 +288,7 @@ public class PonderPreviewScreen extends Screen {
         if (sendShapeButton != null) sendShapeButton.active = !busy;
         if (paintButton != null) paintButton.active = !busy && session.currentShape != null;
         if (undoButton != null) undoButton.active = !busy && session.canUndo();
+        if (clearSessionButton != null) clearSessionButton.active = session.canClear();
         if (createBlueprintButton != null) createBlueprintButton.active = !busy && currentDiffCount > 0;
         if (exportLitematicButton != null) exportLitematicButton.active = !busy && currentDiffCount > 0;
         if (stageViewToggleButton != null) {
@@ -423,7 +428,7 @@ public class PonderPreviewScreen extends Screen {
                     scopeBtnLabel(),
                     b -> {
                         session.paletteScope = session.paletteScope.next();
-                        session.compiledMasterBlocks = null; // Re-compile using newly chosen palette scope
+                        if (!session.masterMode) session.compiledMasterBlocks = null;
                         rebuildPreviewBlocksFromSession();
                     }).bounds(bx, barY2, lastW, 18).build());
 
