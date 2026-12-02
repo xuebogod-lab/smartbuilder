@@ -39,8 +39,8 @@ import java.util.regex.Pattern;
 public final class RhinoModuleExecutor {
 
     private static final int BASE_INSTRUCTIONS = 100_000_000;
-    private static final int MAX_INSTRUCTIONS = 300_000_000;
-    private static final int INSTRUCTIONS_PER_COLUMN = 12_000;
+    private static final int MAX_INSTRUCTIONS = 600_000_000;
+    private static final int INSTRUCTIONS_PER_COLUMN = 24_000;
     private static final long MAX_EXEC_MS = 4_000L;
     private static final int WATCHDOG_THRESHOLD = 100_000;
     private static final SandboxContextFactory CONTEXT_FACTORY = new SandboxContextFactory();
