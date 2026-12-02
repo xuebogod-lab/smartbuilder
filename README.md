@@ -17,6 +17,18 @@
 
 ---
 
+## Download and install
+
+SmartBuilder **v1.2.0** requires **Minecraft 1.21.1** and **NeoForge 21.1.268**. It runs without additional mods.
+
+1. Download `smartbuilder-1.2.0.jar`. [Download JAR](https://github.com/xuebogod-lab/smartbuilder/releases/download/v1.2.0/smartbuilder-1.2.0.jar)
+2. Put the JAR in your Minecraft instance's `mods` folder. If you are upgrading, remove the previous SmartBuilder JAR first.
+3. Launch the game and [configure your AI endpoint](#ai-configuration).
+
+[Release notes](https://github.com/xuebogod-lab/smartbuilder/releases/tag/v1.2.0)
+
+---
+
 ## Overview
 
 **SmartBuilder** is a completely standalone Minecraft 1.21.1 (NeoForge) mod that brings AI-assisted architectural planning directly into your world. Select a site, iterate on a live 3D Ponder-style preview with any OpenAI-compatible LLM, paint it dynamically using blocks from your current modpack, and build it automatically with the built-in **Blueprint Cannon** or export it to **Litematica / Forgematica** (`.litematic`).
@@ -37,7 +49,7 @@
 - **Stage 2 — RGB & Texture Modpack Painting (Universal Modpack Compatibility)**
   - The AI never needs to know modded block IDs. It assigns `#RRGGBB` hex colors and texture feels (`stone`, `wood`, `plaster`, `metal`, `glass`, `leaves`, `wool`) to each architectural part.
   - SmartBuilder's **ModpackBlockMatcher** scans Vanilla + **all installed Modpack building blocks** (automatically excluding machines, containers, and non-full cubes) and matches each `(Geometry + Texture + RGB)` to the closest real blocks.
-  - Switch palette mode anytime with zero extra AI calls: **Survival** *(common, easy-to-obtain Overworld materials)* or **All Blocks** *(all Vanilla building blocks)*.
+  - The standard wand can switch between **Survival**, **All Vanilla**, and **Modpack** palettes without another AI call.
 
 ### 3. Ponder-Style 3D Preview & Background Generation
 - **Interactive 3D Stage**: Left-drag to orbit, right-drag to pan, scroll to zoom, height layer slicing (`Y-` / `Y+` / `All`), Outer Context toggle, Diff-Only toggle, Whitebox/Painted toggle, and RGB compass axes (`+X East`, `+Y Up`, `+Z South`).
@@ -60,6 +72,19 @@
 | **`Left-Click Block`** | Set Corner 1 *(non-destructive)* |
 | **`Right-Click Block`** | Set Corner 2 |
 | **`Right-Click Air`** | Open 3D Ponder Preview & AI Architect GUI |
+
+---
+
+## Master Architect Agent
+
+1. Hold the **Master Builder Wand** and press **Shift + Right-Click** on a block to set the site center, or in the air to use your feet position.
+2. Right-click to open the bounds screen, set the distances in all six directions, then choose **Confirm Bounds & Render 3D**.
+3. In the preview, describe the whole project in one prompt. The Agent reads the terrain, plans the site and builds one step at a time within the shared selection. It can use measured connection points from earlier steps to line up paths, stairs and entrances.
+4. Review the generated blueprint in Ponder. To continue later, reopen the same selection in the same world and dimension, then describe the change you want. The Agent can inspect and revise individual steps using the saved scripts, palettes, actual blocks, connection points and captures.
+
+The Agent runs procedural scripts with Rhino and matches shapes to real block states. It picks a palette for each part from natural blocks, blocks acquired in survival, all vanilla blocks, or the installed modpack. The preview zooms around the cursor. With a vision-capable model, keep the 3D preview open for automated **1920 × 1200** Ponder captures. If a review or revision cannot finish, the Agent keeps the last usable build and records the remaining issues. Unreachable AI endpoints can be retried up to ten times.
+
+Editable projects are stored in `<gameDir>/smartbuilder/projects/`. Individual runs log scripts, captures and API calls to `<gameDir>/smartbuilder/work/<task-id>/`. Look for `accepted-scene.json` to inspect the final blueprint data, `call-*.json` and `turn-*-result.txt` to review individual steps, and `api-calls.json` for timings and token usage.
 
 ---
 
@@ -92,8 +117,8 @@ Configure in-game via **Mods → SmartBuilder → Config** or the **API Config**
 Requires **JDK 21**.
 
 ```bash
-git clone https://github.com/<your-username>/SmartBuilder.git
-cd SmartBuilder
+git clone https://github.com/xuebogod-lab/smartbuilder.git
+cd smartbuilder
 ./gradlew build
 ```
 
