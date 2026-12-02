@@ -64,11 +64,11 @@ public class SmartBuilderConfig {
 
             masterAgentMaxApiCalls = builder
                     .comment("Maximum total LLM API calls per Master Architect task (plan + modules + paint + visual reviews + retries)")
-                    .defineInRange("masterAgentMaxApiCalls", 20, 2, 100);
+                    .defineInRange("masterAgentMaxApiCalls", 36, 2, 120);
 
             masterAgentMaxTotalTokens = builder
                     .comment("Maximum cumulative token budget (prompt + completion) per Master Architect task")
-                    .defineInRange("masterAgentMaxTotalTokens", 180000, 10000, 2000000);
+                    .defineInRange("masterAgentMaxTotalTokens", 600000, 10000, 4000000);
 
             masterAgentTaskTimeoutSeconds = builder
                     .comment("Overall wall-clock deadline (seconds) for one Master Architect task")

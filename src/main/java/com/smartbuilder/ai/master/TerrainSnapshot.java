@@ -272,18 +272,38 @@ public final class TerrainSnapshot {
         int cols = Math.max(1, Math.min(gridSamples, maxX - minX + 1));
         int rows = Math.max(1, Math.min(gridSamples, maxZ - minZ + 1));
 
-        JsonArray grid = new JsonArray();
+        JsonArray xsArr = new JsonArray();
+        for (int c = 0; c < cols; c++) {
+            int x = minX + (cols == 1 ? 0 : (c * (maxX - minX)) / (cols - 1));
+            xsArr.add(x);
+        }
+        JsonArray zsArr = new JsonArray();
         for (int r = 0; r < rows; r++) {
             int z = minZ + (rows == 1 ? 0 : (r * (maxZ - minZ)) / (rows - 1));
+            zsArr.add(z);
+        }
+        obj.add("sampled_x", xsArr);
+        obj.add("sampled_z", zsArr);
+
+        JsonArray grid = new JsonArray();
+        JsonArray waterGrid = new JsonArray();
+        for (int r = 0; r < rows; r++) {
+            int z = zsArr.get(r).getAsInt();
             JsonArray rowArr = new JsonArray();
+            JsonArray waterRow = new JsonArray();
             for (int c = 0; c < cols; c++) {
-                int x = minX + (cols == 1 ? 0 : (c * (maxX - minX)) / (cols - 1));
+                int x = xsArr.get(c).getAsInt();
                 int g = originalGroundY(x, z);
                 rowArr.add(g == NO_KNOWN_SUPPORT ? -999 : g);
+                waterRow.add(isWater(x, z) ? 1 : 0);
             }
             grid.add(rowArr);
+            waterGrid.add(waterRow);
         }
         obj.add("sampled_ground_y_grid", grid);
+        if (st.waterColumns() > 0) {
+            obj.add("sampled_water_grid", waterGrid);
+        }
         return obj.toString();
     }
 }

@@ -28,7 +28,7 @@ public final class AgentBudgetTracker {
             int maxReplans
     ) {
         public static Config defaults() {
-            return new Config(20, 180_000, 600_000L, 1, 1, 1);
+            return new Config(36, 600_000, 1_200_000L, 1, 1, 1);
         }
     }
 

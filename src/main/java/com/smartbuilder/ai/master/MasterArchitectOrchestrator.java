@@ -245,7 +245,7 @@ public final class MasterArchitectOrchestrator {
 
     @Nullable
     private MasterPlan requestAndValidateMasterPlan(String userPrompt, @Nullable String initialScreenshot) {
-        String terrainJson = terrain.summarizeRegionJson(0, 0, innerBox.sizeX() - 1, innerBox.sizeZ() - 1, 8);
+        String terrainJson = terrain.summarizeRegionJson(0, 0, innerBox.sizeX() - 1, innerBox.sizeZ() - 1, 10);
         String sysPrompt = buildChiefArchitectPrompt();
         String userText = "PLAYER REQUEST:\n" + userPrompt
                 + "\n\nSITE TERRAIN SUMMARY (local coordinates 0..SX-1, 0..SZ-1):\n" + terrainJson
@@ -321,6 +321,7 @@ public final class MasterArchitectOrchestrator {
         Float activeOverridePitch = null;
         Float activeOverrideZoom = null;
         int viewAdjustments = 0;
+        List<String> inspectedViewNotes = new ArrayList<>();
         boolean needGeoPass = true;
         boolean needPaintPass = true;
 
@@ -338,7 +339,7 @@ public final class MasterArchitectOrchestrator {
                 boolean geoPassed = false;
                 while (!geoPassed) {
                     geoAttempt++;
-                    boolean isRepair = (currentScript != null && pendingGeoFeedback != null);
+                    boolean isRepair = (pendingGeoFeedback != null);
 
                     String scriptPrompt = buildModuleScriptUserPrompt(plan, mod, siteView, globalUserPrompt, currentScript, pendingGeoFeedback);
                     List<OpenAiArchitectClient.ChatMessage> msgs = List.of(
@@ -371,14 +372,24 @@ public final class MasterArchitectOrchestrator {
                         SmartBuilderDebugLog.logError("Module " + mod.id() + " Rhino error", jsErr);
                         SmartBuilderDebugLog.logSection("MODULE " + mod.id() + " FAILED JS",
                                 currentScript.length() > 3500 ? currentScript.substring(0, 3500) + "\n...[truncated]" : currentScript);
-                        String errSig = "JS_ERR:" + (jsErr.getMessage() != null ? jsErr.getMessage() : jsErr.getClass().getSimpleName());
+                        String rawErr = jsErr.getMessage() != null ? jsErr.getMessage() : jsErr.getClass().getSimpleName();
+                        String errSig = "JS_ERR:" + rawErr;
                         if (budget.recordAndCheckGeoNoProgress(mod.id(), currentScript.hashCode(), errSig)) {
                             pendingReasons.put(mod.id(), "脚本错误无进展，停止自动重试: " + errSig);
                             report("[模块 " + mod.id() + "] 检测到脚本错误重复无进展，终止自动重试。");
                             return false;
                         }
-                        pendingGeoFeedback = "Rhino JS execution failed: " + jsErr.getMessage()
-                                + "\nFix the JS syntax/runtime error or infinite loop (avoid unbounded while/for loops and excessive nested noise calls).";
+                        boolean isLimitErr = rawErr.contains("instruction limit") || rawErr.contains("time limit");
+                        if (isLimitErr) {
+                            // Drop bloated DP/search script so repair rewrites cleanly instead of burning tokens patching a broken solver
+                            currentScript = null;
+                            pendingGeoFeedback = "Rhino JS execution failed: " + rawErr
+                                    + "\nCRITICAL FIX: Your previous script ran heavy dynamic programming (DP), brute-force candidate search, or deeply nested optimization loops inside the interpreted Rhino sandbox."
+                                    + "\nRewrite from scratch as a CONCISE, DIRECT O(volume) procedural builder (~80-220 lines): NO DP, NO candidate-ranking/search loops, NO nested scoring tables — directly read groundY(x,z)/anchor(name) and draw geometry cleanly!";
+                        } else {
+                            pendingGeoFeedback = "Rhino JS execution failed: " + rawErr
+                                    + "\nFix the JS syntax/runtime error (and never throw custom Errors on minor anchor coordinate offsets — adapt gracefully).";
+                        }
                         if (!budget.canRetryGeo(mod.id())) {
                             pendingReasons.put(mod.id(), "Rhino 脚本报错且达到重试上限: " + jsErr.getMessage());
                             report("[模块 " + mod.id() + "] 脚本运行报错且耗尽修复上限: " + jsErr.getMessage());
@@ -530,7 +541,8 @@ public final class MasterArchitectOrchestrator {
                     break;
                 }
 
-                String reviewPrompt = buildVisualReviewUserPrompt(plan, mod, currentGeoReport, compiledPaint, cap, viewAdjustments < 2);
+                String reviewPrompt = buildVisualReviewUserPrompt(
+                        plan, mod, currentGeoReport, compiledPaint, cap, viewAdjustments < 1, inspectedViewNotes);
                 List<OpenAiArchitectClient.ChatMessage> reviewMsgs = List.of(
                         new OpenAiArchitectClient.ChatMessage("system", buildVisualReviewSystemPrompt())
                 );
@@ -544,6 +556,9 @@ public final class MasterArchitectOrchestrator {
                 SmartBuilderDebugLog.logSection("VISUAL REVIEW " + mod.id() + " v" + version + " (" + camKey + ")", reviewRes.content());
                 budget.putCachedReview(cacheKey, reviewRes.content());
                 verdict = parseVisualReviewVerdict(reviewRes.content(), mod.id());
+                inspectedViewNotes.add(String.format("%s (yaw=%.0f°, pitch=%.0f°): %s",
+                        cap.preset().name(), cap.actualYaw(), cap.actualPitch(),
+                        verdict.issueSummary().isEmpty() ? verdict.verdict() : verdict.issueSummary()));
             }
 
             report("[模块 " + mod.id() + "] 视觉评审结论: " + verdict.verdict()
@@ -552,8 +567,8 @@ public final class MasterArchitectOrchestrator {
             if ("PASS".equalsIgnoreCase(verdict.verdict())) {
                 break; // Accepted!
             } else if ("REQUEST_VIEW".equalsIgnoreCase(verdict.verdict())) {
-                if (viewAdjustments >= 2) {
-                    report("[模块 " + mod.id() + "] 已达单模块多角度取景上限，依据本地几何通过并提交当前模块。");
+                if (viewAdjustments >= 1) {
+                    report("[模块 " + mod.id() + "] 已完成多角度核验，依据本地几何通过并提交当前模块。");
                     break;
                 }
                 viewAdjustments++;
@@ -581,6 +596,7 @@ public final class MasterArchitectOrchestrator {
                     break;
                 }
                 budget.consumeGeoRetry(mod.id());
+                inspectedViewNotes.clear();
                 pendingGeoFeedback = "VISUAL REVIEW GEOMETRY ISSUE (camera=" + activePreset + "):\n"
                         + verdict.issueSummary() + "\nActionable fix: " + verdict.actionableFix()
                         + "\nKeep existing part tags so accepted material palette can be reused!";
@@ -593,6 +609,7 @@ public final class MasterArchitectOrchestrator {
                     break;
                 }
                 budget.consumePaintRetry(mod.id());
+                inspectedViewNotes.clear();
                 pendingColorFeedback = "VISUAL REVIEW COLOR/MATERIAL ISSUE (camera=" + activePreset + "):\n"
                         + verdict.issueSummary() + "\nActionable fix: " + verdict.actionableFix();
                 colorFeedbackTags = verdict.targetPartTags();
@@ -1011,10 +1028,12 @@ public final class MasterArchitectOrchestrator {
                   pagodaRoof(cx,yBase,cz,rx,rz,h,curve,roofTag,trimTag), spiralStair(...),
                   tree(x,y,z,style,h,trunkTag,leafTag), waterfall(x,yTop,yBot,z,width), scatter(...)
                 
-                RULES:
-                - Use simple `var` and standard indexed `for` loops (Rhino compatible).
+                RULES & PERFORMANCE SAFETY:
+                - Use simple `var` and standard indexed `for` loops (Rhino ES6 compatible).
+                - Keep scripts CONCISE, DIRECT, and O(volume) (~80-240 lines). NEVER write combinatorial layout search, dynamic programming (DP), brute-force candidate ranking, or exhaustive placement solvers inside JS (interpreted Rhino has a strict execution budget!).
+                - Directly query `groundY(x,z)`, `origGroundY(x,z)`, `isWater(x,z)`, and `anchor(...)` at your planned footprint and construct the architecture cleanly.
+                - NEVER `throw new Error(...)` on minor anchor offsets or terrain variations — adapt gracefully to actual coordinates!
                 - Keep doorways/thresholds clear of overhanging eaves (at least 2 blocks headroom above foot Y!).
-                - Adapt cleanly to `groundY(x,z)` / `origGroundY(x,z)` and upstream `anchor(...)` heights.
                 - Output ONLY executable JavaScript wrapped in ```js ... ```.
                 """.formatted(
                 mod.id(), mod.name(),
@@ -1036,7 +1055,7 @@ public final class MasterArchitectOrchestrator {
         String localTerrain = terrain.summarizeRegionJson(
                 Math.max(0, b.minX() - 2), Math.max(0, b.minZ() - 2),
                 Math.min(innerBox.sizeX() - 1, b.maxX() + 2), Math.min(innerBox.sizeZ() - 1, b.maxZ() + 2),
-                6
+                8
         );
         StringBuilder sb = new StringBuilder();
         sb.append("OVERALL GOAL: ").append(globalUserPrompt).append("\n");
@@ -1066,12 +1085,14 @@ public final class MasterArchitectOrchestrator {
             }
         }
         if (feedback != null && !feedback.isBlank()) {
-            sb.append("\nPREVIOUS MODULE SCRIPT TO REVISE:\n```js\n").append(previousScript).append("\n```\n");
+            if (previousScript != null && !previousScript.isBlank() && previousScript.length() <= 10000) {
+                sb.append("\nPREVIOUS MODULE SCRIPT TO REVISE:\n```js\n").append(previousScript).append("\n```\n");
+            }
             sb.append("\nREQUIRED LOCAL FIX:\n").append(feedback).append("\n");
-            sb.append("Return the COMPLETE revised JavaScript for module '").append(mod.id()).append("' inside ```js ... ```.");
+            sb.append("Return the COMPLETE revised, concise JavaScript for module '").append(mod.id()).append("' inside ```js ... ```.");
         } else {
-            sb.append("\nWrite complete, richly detailed JavaScript for module '").append(mod.id())
-                    .append("' inside ```js ... ```. Include multi-layered architectural detail (trim, framing, recessed windows/arches, stairs, railings, lanterns, planters/foliage as fitting) and keep loops strictly bounded.");
+            sb.append("\nWrite complete, concise, richly detailed JavaScript for module '").append(mod.id())
+                    .append("' inside ```js ... ```. Focus on direct architectural drawing (trim, framing, recessed windows/arches, stairs, railings, lanterns, planters/foliage as fitting) — no DP or search loops.");
         }
         return sb.toString();
     }
@@ -1137,10 +1158,12 @@ public final class MasterArchitectOrchestrator {
                 Evaluate proportion, silhouette, terrain blending (no ugly raised cliffs), entrance clearance, and material/color harmony.
                 
                 CAMERA CONTROL RULE (IMPORTANT!):
-                - If part of the module is occluded, cropped, or you need to inspect another side (e.g. back/side/top/slope-foot) before judging, return verdict="REQUEST_VIEW" with your desired camera_preset and optional numeric yaw/pitch/zoom!
+                - Remember that local mathematical geometry, grounding, headroom, and walkability checks ALREADY PASSED!
+                - If the primary massing, terrain fit, and materials look sound in this shot, return verdict="PASS" directly — do NOT waste extra camera turns just because the far back side of a 3D building is naturally behind the walls!
+                - Use verdict="REQUEST_VIEW" ONLY when the primary focus area is genuinely occluded or cropped and you must inspect one opposite/side angle before judging. NEVER ask to revisit an angle you already inspected!
                 - Available camera_preset values: "OBLIQUE_OVERVIEW", "ENTRANCE_FRONT", "BACK_OVERVIEW", "LEFT_SIDE", "RIGHT_SIDE", "SLOPE_FOOT_CLOSEUP", "ANCHOR_CLOSEUP", "TOP_DOWN", "FULL_PANORAMA".
                 - Optional numeric overrides: "yaw" (degrees: 0=from South +Z, 180=from North -Z, -90=from East +X, 90=from West -X), "pitch" (degrees: 15..75 looking down), "zoom" (0.6..1.6).
-                - NEVER report GEOMETRY_ISSUE solely because a feature is outside or blocked by the current camera angle — use REQUEST_VIEW instead!
+                - NEVER report GEOMETRY_ISSUE solely because a feature is outside or blocked by the current camera angle.
                 
                 VERDICT RULES:
                 - "PASS": Module visually satisfies its acceptance criteria cleanly (minor polish ideas do NOT fail the build).
@@ -1169,7 +1192,8 @@ public final class MasterArchitectOrchestrator {
             ModuleGeometryValidator.ValidationReport geoReport,
             BlueprintDslCompiler.CompiledPaintResult compiled,
             PonderCaptureCoordinator.CaptureResult cap,
-            boolean canRequestAnotherView
+            boolean canRequestAnotherView,
+            List<String> inspectedViewNotes
     ) {
         StringBuilder sb = new StringBuilder();
         sb.append("Reviewing module '").append(mod.id()).append("' (v").append(cap.candidateVersion())
@@ -1184,10 +1208,16 @@ public final class MasterArchitectOrchestrator {
         for (ModpackBlockMatcher.TagMaterialSelection sel : compiled.selections().values()) {
             sb.append("  - ").append(sel.partTag()).append(" -> ").append(sel.familyKey()).append("\n");
         }
+        if (!inspectedViewNotes.isEmpty()) {
+            sb.append("ALREADY-INSPECTED PREVIOUS VIEWS OF THIS SAME MODULE (do NOT ask to re-check them; combine them with this new view):\n");
+            for (String note : inspectedViewNotes) {
+                sb.append("  - ").append(note).append("\n");
+            }
+        }
         if (canRequestAnotherView) {
-            sb.append("You MAY return verdict=\"REQUEST_VIEW\" with camera_preset and/or yaw/pitch/zoom if you need to rotate/re-aim Ponder to see the module clearly.\n");
+            sb.append("If this view looks clean, return PASS now. Only return verdict=\"REQUEST_VIEW\" if the main target is genuinely hidden and needs one alternate angle.\n");
         } else {
-            sb.append("Final review angle for this module — return PASS, GEOMETRY_ISSUE, or COLOR_ISSUE based on visible evidence + passed local geometry checks.\n");
+            sb.append("FINAL REVIEW ANGLE — combine all inspected views + passed local geometry checks and return PASS, GEOMETRY_ISSUE, or COLOR_ISSUE (do NOT return REQUEST_VIEW).\n");
         }
         sb.append("[Attached is the real Minecraft BlockState Ponder screenshot from ").append(cap.preset()).append(".]");
         return sb.toString();

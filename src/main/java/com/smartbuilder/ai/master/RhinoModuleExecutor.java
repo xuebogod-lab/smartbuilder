@@ -38,8 +38,9 @@ import java.util.regex.Pattern;
  */
 public final class RhinoModuleExecutor {
 
-    private static final int MAX_INSTRUCTIONS = 30_000_000;
-    private static final int WATCHDOG_THRESHOLD = 50_000;
+    private static final int MAX_INSTRUCTIONS = 100_000_000;
+    private static final long MAX_EXEC_MS = 4_000L;
+    private static final int WATCHDOG_THRESHOLD = 100_000;
     private static final SandboxContextFactory CONTEXT_FACTORY = new SandboxContextFactory();
 
     public record ModuleExecResult(
@@ -109,8 +110,12 @@ public final class RhinoModuleExecutor {
 
     private static final class SandboxContext extends Context {
         private int remaining = MAX_INSTRUCTIONS;
+        private long deadlineMs = Long.MAX_VALUE;
         SandboxContext(ContextFactory factory) { super(factory); }
-        void resetBudget(int max) { this.remaining = max; }
+        void resetBudget(int max) {
+            this.remaining = max;
+            this.deadlineMs = System.currentTimeMillis() + MAX_EXEC_MS;
+        }
     }
 
     private static final class SandboxContextFactory extends ContextFactory {
@@ -121,6 +126,9 @@ public final class RhinoModuleExecutor {
             scx.remaining -= count;
             if (scx.remaining <= 0) {
                 throw new RuntimeException("Module script exceeded safety instruction limit (" + MAX_INSTRUCTIONS + ")");
+            }
+            if (System.currentTimeMillis() > scx.deadlineMs) {
+                throw new RuntimeException("Module script exceeded execution time limit (" + MAX_EXEC_MS + "ms)");
             }
         }
     }
