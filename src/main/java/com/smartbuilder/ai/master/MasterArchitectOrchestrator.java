@@ -200,7 +200,6 @@ public final class MasterArchitectOrchestrator {
                 : "Restored the accepted project. Make the requested edits and preserve unrelated steps.";
         nextImage = options.enableVisualReview() ? initialScreenshotBase64 : null;
         Deque<String> recentResults = new ArrayDeque<>();
-        int idleTurns = 0;
         int panoramaAttemptedVersion = -1;
         boolean panoramaCaptured = false;
         for (int turn = 1; !stoppedEarly; turn++) {
@@ -219,7 +218,6 @@ public final class MasterArchitectOrchestrator {
                     List.of(new OpenAiArchitectClient.ChatMessage("system", buildDecisionPrompt())), context, nextImage);
             nextImage = null;
             if (result == null) break;
-            boolean advanced = false;
             String playerStatus;
             try {
                 JsonObject action = JsonParser.parseString(BlueprintDslCompiler.extractJsonObject(result.content())).getAsJsonObject();
@@ -245,7 +243,6 @@ public final class MasterArchitectOrchestrator {
                         panoramaAttemptedVersion = sceneVersion;
                         receipt = captureScene("", PonderCaptureCoordinator.CameraPreset.FULL_PANORAMA, null, null, null, true);
                         panoramaCaptured = nextImage != null;
-                        advanced = true;
                         receipt += " Review the current composite for seams, circulation, scale and terrain integration, then choose a targeted repair or finish again.";
                     } else {
                         if (options.enableVisualReview() && !panoramaCaptured) {
@@ -268,8 +265,9 @@ public final class MasterArchitectOrchestrator {
                     int priorScene = sceneVersion;
                     receipt = runConstructionTool(currentPlan, action, tool, turn,
                             "Original brief: " + originalBrief + "\nCurrent request: " + userPrompt);
-                    advanced = sceneVersion != priorScene;
-                    playerStatus = advanced ? "施工已通过检查，正在规划下一步。" : "本步施工未通过，正在评估后续方案。";
+                    playerStatus = sceneVersion != priorScene
+                            ? "施工已通过检查，正在规划下一步。"
+                            : "本步施工未通过，正在评估后续方案。";
                 } else {
                     receipt = switch (tool) {
                         case "terrain" -> inspectTerrain(action);
@@ -280,8 +278,6 @@ public final class MasterArchitectOrchestrator {
                                 parseOptionalFloat(action, "yaw"), parseOptionalFloat(action, "pitch"), parseOptionalFloat(action, "zoom"), false);
                         default -> throw new IllegalStateException(tool);
                     };
-                    // Productive file reads may span several planner turns. Repeated reads still trigger the idle limit.
-                    advanced = (tool.equals("list_files") || tool.equals("read_file")) && observations.add("file-tool/" + tool + "/" + receipt);
                     playerStatus = switch (tool) {
                         case "terrain" -> describeTerrainSurvey(action, receipt);
                         case "inspect" -> "已查看施工步骤「" + actionStepId(action) + "」。";
@@ -298,8 +294,6 @@ public final class MasterArchitectOrchestrator {
             if (recentResults.size() > 3) recentResults.removeFirst();
             workspace.write("turn-%03d-result.txt".formatted(turn), receipt);
             if (!stoppedEarly) report("[大师Agent] " + playerStatus);
-            idleTurns = advanced ? 0 : idleTurns + 1;
-            if (idleTurns >= 5 && !stoppedEarly) stop("连续五轮没有新施工成果，已停止自动重试");
         }
         return buildFinalResult(currentPlan.title(), buildSummaryText(currentPlan.summary()));
     }
@@ -356,7 +350,14 @@ public final class MasterArchitectOrchestrator {
             if (!accepted) {
                 if (priorReview == null) moduleReviews.remove(id);
                 else moduleReviews.put(id, priorReview);
-                return "Construction rejected for " + id + ": " + pendingReasons.getOrDefault(id, "no validated candidate");
+                String result = "Construction rejected for " + id + ": " + pendingReasons.getOrDefault(id, "no validated candidate");
+                if (!candidateViews.isEmpty()) {
+                    var latestView = candidateViews.getLast();
+                    nextImage = latestView.pngBase64();
+                    result += "\nAttached Ponder screenshot shows unaccepted draft " + id + " v" + latestView.candidateVersion()
+                            + " (" + latestView.preset() + "), not the accepted scene.";
+                }
+                return result;
             }
             var layer = store.getAcceptedLayer(id);
             declaredSupportModes.put(id, supportMode);
@@ -714,7 +715,7 @@ public final class MasterArchitectOrchestrator {
 
                     if (extractedCode.isBlank()) {
                         pendingGeoFeedback = "Response contained empty JavaScript code. Output valid JS inside ```js ... ```.";
-                        if (!budget.canRetryGeo(mod.id())) return stopConstruction(mod.id(), "多次返回空脚本");
+                        if (!budget.canRetryGeo(mod.id())) return rejectConstruction(mod.id(), "多次返回空脚本");
                         budget.consumeGeoRetry(mod.id());
                         continue;
                     }
@@ -734,7 +735,7 @@ public final class MasterArchitectOrchestrator {
                         String rawErr = jsErr.getMessage() != null ? jsErr.getMessage() : jsErr.getClass().getSimpleName();
                         String errSig = "JS_ERR:" + rawErr;
                         if (budget.recordAndCheckGeoNoProgress(mod.id(), currentScript.hashCode(), errSig)) {
-                            return stopConstruction(mod.id(), "脚本修复无进展，重复报错：" + rawErr);
+                            return rejectConstruction(mod.id(), "脚本修复无进展，重复报错：" + rawErr);
                         }
                         boolean isLimitErr = rawErr.contains("instruction limit") || rawErr.contains("time limit");
                         repairDraftInPlace = !isLimitErr;
@@ -748,7 +749,7 @@ public final class MasterArchitectOrchestrator {
                             pendingGeoFeedback = "Rhino JS execution failed: " + rawErr
                                     + "\nFix the JS syntax/runtime error (and never throw custom Errors on minor anchor coordinate offsets — adapt gracefully).";
                         }
-                        if (!budget.canRetryGeo(mod.id())) return stopConstruction(mod.id(), "脚本修复次数已用完：" + rawErr);
+                        if (!budget.canRetryGeo(mod.id())) return rejectConstruction(mod.id(), "脚本修复次数已用完：" + rawErr);
                         budget.consumeGeoRetry(mod.id());
                         report("[施工 " + mod.id() + "] 脚本运行报错（" + jsErr.getMessage() + "），正在自动修复重试...");
                         continue;
@@ -865,10 +866,10 @@ public final class MasterArchitectOrchestrator {
                     mod.id(), version, activePreset, focusWorldBox, targetAnchorWorld, anchorFacing,
                     true, liveComposite, activeOverrideYaw, activeOverridePitch, activeOverrideZoom);
             if (!cap.isSuccess()) {
-                return stopConstruction(mod.id(), "Ponder 截图失败，无法完成验收。" + cap.failureReason());
+                return rejectConstruction(mod.id(), "Ponder 截图失败，无法完成验收。" + cap.failureReason());
             }
 
-            if (archive != null) candidateViews.add(cap);
+            candidateViews.add(cap);
             String reviewPrompt = "Player request and current work:\n" + globalUserPrompt
                     + "\nStep: " + mod.id() + " — " + mod.purpose()
                     + "\nCandidate v" + version + " | camera " + cap.preset() + " (yaw=" + cap.actualYaw()
@@ -889,43 +890,43 @@ public final class MasterArchitectOrchestrator {
                     + (verdict.issueSummary().isEmpty() ? "" : " — " + verdict.issueSummary()));
 
             moduleReviews.put(mod.id(), verdict.verdict() + " " + abbreviated(verdict.issueSummary(), 500));
-            if (!mod.id().equals(verdict.targetModuleId())) return stopConstruction(mod.id(), "视觉评审返回了其他施工步骤的结论");
+            if (!mod.id().equals(verdict.targetModuleId())) return rejectConstruction(mod.id(), "视觉评审返回了其他施工步骤的结论");
             if ("PASS".equals(verdict.verdict())) {
                 approved = true;
                 break;
             }
             if ("REQUEST_VIEW".equals(verdict.verdict())) {
-                if (viewAdjustments >= 2) return stopConstruction(mod.id(), "已用完当前稿的补拍次数，模型仍无法给出验收结论");
+                if (viewAdjustments >= 2) return rejectConstruction(mod.id(), "已用完当前稿的补拍次数，模型仍无法给出验收结论");
                 activePreset = PonderCaptureCoordinator.CameraPreset.parse(verdict.requestedCameraPreset());
                 activeOverrideYaw = verdict.requestedYaw();
                 activeOverridePitch = verdict.requestedPitch();
                 activeOverrideZoom = verdict.requestedZoom();
                 String requestedKey = activePreset.name() + "/" + activeOverrideYaw + "/" + activeOverridePitch + "/" + activeOverrideZoom;
-                if (inspectedCameras.contains(requestedKey)) return stopConstruction(mod.id(), "模型重复请求同一视角，仍无法验收");
+                if (inspectedCameras.contains(requestedKey)) return rejectConstruction(mod.id(), "模型重复请求同一视角，仍无法验收");
                 viewAdjustments++;
                 report("[施工 " + mod.id() + "] 正在切换 Ponder 镜头至 " + activePreset.name() + "。");
                 continue;
             }
             lastIssue = reviewIssue(verdict);
             if ("GEOMETRY_ISSUE".equals(verdict.verdict())) {
-                if (repaintOnly) return stopConstruction(mod.id(), "模型发现需要修改建筑脚本的问题。" + lastIssue);
-                if (!budget.canRetryGeo(mod.id())) return stopConstruction(mod.id(), "建筑修订次数已用完。" + lastIssue);
+                if (repaintOnly) return rejectConstruction(mod.id(), "模型发现需要修改建筑脚本的问题。" + lastIssue);
+                if (!budget.canRetryGeo(mod.id())) return rejectConstruction(mod.id(), "建筑修订次数已用完。" + lastIssue);
                 budget.consumeGeoRetry(mod.id());
                 pendingGeoFeedback = lastIssue;
                 repairDraftInPlace = true;
                 needGeoPass = true;
                 needPaintPass = true;
             } else if ("COLOR_ISSUE".equals(verdict.verdict())) {
-                if (!budget.canRetryPaint(mod.id())) return stopConstruction(mod.id(), "配色修订次数已用完。" + lastIssue);
+                if (!budget.canRetryPaint(mod.id())) return rejectConstruction(mod.id(), "配色修订次数已用完。" + lastIssue);
                 budget.consumePaintRetry(mod.id());
                 pendingColorFeedback = lastIssue;
                 colorFeedbackTags = requestedPaintTags.isEmpty() ? verdict.targetPartTags() : requestedPaintTags;
                 needPaintPass = true;
             } else {
-                return stopConstruction(mod.id(), lastIssue);
+                return rejectConstruction(mod.id(), lastIssue);
             }
         }
-        if (!approved) return stopConstruction(mod.id(), "施工和评审达到循环上限。" + lastIssue);
+        if (!approved) return rejectConstruction(mod.id(), "施工和评审达到循环上限。" + lastIssue);
 
         // Commit accepted candidate layer & detect drifted anchors
         LayeredVoxelStore.ModuleLayer finalCandidate = store.getActiveCandidate();
@@ -972,9 +973,8 @@ public final class MasterArchitectOrchestrator {
         return anchors;
     }
 
-    private boolean stopConstruction(String stepId, String reason) {
+    private boolean rejectConstruction(String stepId, String reason) {
         pendingReasons.put(stepId, reason);
-        stop("施工「" + stepId + "」已停止。" + reason + "。请按原因调整建造要求后重试。");
         return false;
     }
 
@@ -1303,7 +1303,8 @@ public final class MasterArchitectOrchestrator {
                 Walkable anchors use PLAYER FOOT Y. Use the same anchor coordinates on both sides of a connection.
                 Consult terrain for difficult sites.
                 Write direct construction instructions with a chosen position, never ask the script to search for layouts.
-                A failed revision preserves the accepted version.
+                A failed construction attempt preserves the accepted scene. Use the tool result and any attached draft
+                screenshot to choose a different approach or continue with another part of the build.
                 Finish when the whole design meets the player's request. Use inspection or targeted views when useful.
                 """.formatted(MasterArchitectSkill.planningTools());
     }
@@ -1351,11 +1352,11 @@ public final class MasterArchitectOrchestrator {
                 return edited;
             } catch (IOException e) {
                 SmartBuilderDebugLog.logError("Could not save revised geometry draft " + nextScript, e);
-                stopConstruction(stepId, "无法保存脚本 " + nextScript + "：" + abbreviated(e.getMessage(), 300));
+                rejectConstruction(stepId, "无法保存脚本 " + nextScript + "：" + abbreviated(e.getMessage(), 300));
                 return null;
             } catch (RuntimeException e) {
                 if (!correction.isEmpty()) {
-                    stopConstruction(stepId, "两次工具调用未能应用脚本修改。" + abbreviated(e.getMessage(), 300));
+                    rejectConstruction(stepId, "两次工具调用未能应用脚本修改。" + abbreviated(e.getMessage(), 300));
                     return null;
                 }
                 correction = "\nPrevious tool reply rejected. " + abbreviated(e.getMessage(), 400);

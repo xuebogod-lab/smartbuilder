@@ -390,62 +390,86 @@ class MasterArchitectAgentTest {
     // ==================== 5. No-Progress Stop, Capture Timeout & Global Budget Cutoff ====================
 
     @Test
-    void stopsOnRepeatedRejectionAndRespectsGlobalBudgetAndCaptureTimeout() {
+    void replansAfterRepeatedColorRejection() {
         SelectionBox box = new SelectionBox(BlockPos.ZERO, new BlockPos(31, 31, 31));
         TerrainSnapshot flat = TerrainSnapshot.synthetic(32, 32, 32, (x, z) -> 1);
-
-        // Case A: Floating geometry reaches the model. A second explicit rejection exhausts the repair budget.
-        AtomicInteger callsA = new AtomicInteger(0);
-        MasterArchitectOrchestrator.LlmGateway repeatBadLlm = (msgs, userText, img, cb) -> {
-            callsA.incrementAndGet();
-            String sys = msgs.get(0).content();
-            if (sys.contains("You are the SmartBuilder building agent")) {
-                assertEquals(1, callsA.get(), "Review failure should stop before another planner turn");
-                String plan = """
-                        {"title":"Loop Test","summary":"test","global_style":"stone","modules":[{
-                          "id":"m1","name":"M1","purpose":"test",
-                          "bounds":{"min_x":4,"min_y":0,"min_z":4,"max_x":20,"max_y":15,"max_z":20},
-                          "depends_on":[],"input_anchors":[],"output_anchors":[],
-                          "terrain_constraint":{"support_mode":"flat_grounded","allow_floating":false,"require_ground_access":false}
-                        }]}
-                        """;
-                return CompletableFuture.completedFuture(reply(buildAction(plan, 0)));
+        String rejectedDraft = "{\"action\":\"build\",\"step\":{\"id\":\"volcano_landform\"}}";
+        String replacement = "{\"action\":\"build\",\"step\":{\"id\":\"volcano_landform\"},\"instructions\":\"Start with a simpler dark rock shell\"}";
+        String palette = "{\"palette\":{\"wall_main\":{\"color\":\"#707478\",\"texture\":\"stone\"}}}";
+        String rejection = "{\"verdict\":\"COLOR_ISSUE\",\"issue\":\"外坡还是棕色\",\"fix\":\"换成深色岩石\"}";
+        AtomicInteger decisions = new AtomicInteger();
+        AtomicInteger rejectedReviews = new AtomicInteger();
+        MasterArchitectOrchestrator.LlmGateway model = (messages, input, image, progress) -> {
+            String system = messages.getFirst().content();
+            String answer;
+            if (system.contains("SmartBuilder building agent")) {
+                answer = switch (decisions.incrementAndGet()) {
+                    case 1 -> rejectedDraft;
+                    case 2 -> {
+                        assertTrue(input.contains("Construction rejected for volcano_landform: 配色修订次数已用完"), input);
+                        assertTrue(input.contains("外坡还是棕色"));
+                        assertTrue(input.contains("换成深色岩石"));
+                        assertTrue(input.contains("unaccepted draft volcano_landform v36"), input);
+                        assertNotNull(image);
+                        yield replacement;
+                    }
+                    case 3 -> {
+                        assertTrue(input.contains("Accepted volcano_landform"));
+                        yield "{\"action\":\"finish\"}";
+                    }
+                    case 4 -> "{\"action\":\"finish\"}";
+                    default -> throw new AssertionError("Unexpected planner call");
+                };
+            } else if (system.contains("Visual Reviewer")) {
+                if (decisions.get() == 1) {
+                    rejectedReviews.incrementAndGet();
+                    answer = rejection;
+                } else {
+                    answer = "{\"verdict\":\"PASS\"}";
+                }
+            } else if (system.contains("Colorist")) {
+                answer = palette;
+            } else if (system.contains("Procedural Voxel Architect")) {
+                answer = decisions.get() == 1
+                        ? "box(8, 2, 8, 14, 12, 14, 'wall_main');"
+                        : "box(16, 2, 16, 20, 8, 20, 'wall_main');";
+            } else {
+                throw new AssertionError(system);
             }
-            if (sys.contains("Visual Reviewer")) {
-                assertFalse(sys.contains("headroom"));
-                assertNotNull(img);
-                return CompletableFuture.completedFuture(reply("{\"verdict\":\"GEOMETRY_ISSUE\",\"issue\":\"浮空平台没有入口\",\"fix\":\"给出入口方向\"}"));
-            }
-            if (sys.contains("Colorist")) return CompletableFuture.completedFuture(reply("{\"palette\":{\"wall_main\":{\"color\":\"#707478\",\"texture\":\"stone\"}}}"));
-            return CompletableFuture.completedFuture(reply(userText.contains("SCRIPT REPAIR")
-                    ? lineEdit("m1-v33.js", 1, 1, "box(8, 11, 8, 14, 13, 14, 'wall_main');")
-                    : "box(8, 10, 8, 14, 12, 14, 'wall_main');"));
+            return CompletableFuture.completedFuture(reply(answer));
         };
+        PonderCaptureCoordinator.CaptureGateway capture = (job, id, version, preset, focus, anchor, facing, terrain, blocks) ->
+                CompletableFuture.completedFuture(new PonderCaptureCoordinator.CaptureResult(id, version, preset, 45f, 30f, 1f, "iVBORw0KGgo=", null));
+        var orchestrator = new MasterArchitectOrchestrator(box, flat, model, capture,
+                new MasterArchitectOrchestrator.Options(new AgentBudgetTracker.Config(24, 100_000, 30_000L, 1, 3, 1),
+                        ModpackBlockMatcher.Scope.SURVIVAL, true, 500L, null), null);
 
+        var result = orchestrator.run("Build a volcanic island", null);
+        assertEquals(4, rejectedReviews.get(), "Initial review and three paint retries");
+        assertEquals(List.of("volcano_landform"), result.acceptedModuleIds());
+        assertTrue(result.pendingModulesWithReasons().isEmpty());
+        assertFalse(result.stoppedByBudgetOrTimeout());
+        assertFalse(result.compiledBlocks().containsKey(new BlockPos(8, 2, 8)));
+        assertTrue(result.compiledBlocks().containsKey(new BlockPos(16, 2, 16)));
+    }
+
+    @Test
+    void respectsGlobalBudgetAndReturnsCaptureFailureToPlanner() {
+        SelectionBox box = new SelectionBox(BlockPos.ZERO, new BlockPos(31, 31, 31));
+        TerrainSnapshot flat = TerrainSnapshot.synthetic(32, 32, 32, (x, z) -> 1);
         PonderCaptureCoordinator.CaptureGateway successCapture = (job, id, version, preset, focus, anchor, facing, terrain, blocks) ->
                 CompletableFuture.completedFuture(new PonderCaptureCoordinator.CaptureResult(id, version, preset, 45f, 30f, 1f, "iVBORw0KGgo=", null));
-        PonderCaptureCoordinator.CaptureGateway timeoutCapture = (tId, mId, ver, preset, focus, anc, f, terr, blks) -> new CompletableFuture<>();
+        PonderCaptureCoordinator.CaptureGateway timeoutCapture = (job, id, version, preset, focus, anchor, facing, terrain, blocks) ->
+                new CompletableFuture<>();
 
-        MasterArchitectOrchestrator orchA = new MasterArchitectOrchestrator(
-                box, flat, repeatBadLlm, successCapture,
-                new MasterArchitectOrchestrator.Options(
-                        new AgentBudgetTracker.Config(15, 100_000, 30_000L, 1, 2, 1),
-                        ModpackBlockMatcher.Scope.SURVIVAL, true, 500L, null),
-                null
-        );
-        MasterArchitectOrchestrator.MasterRunResult resA = orchA.run("test", null);
-        assertTrue(resA.acceptedModuleIds().isEmpty());
-        assertTrue(resA.pendingModulesWithReasons().containsKey("m1"));
-        assertEquals(6, callsA.get(), "Two candidates must reach the model, then stop without returning to the planner");
-        assertTrue(resA.stoppedByBudgetOrTimeout());
-        assertTrue(resA.summary().contains("浮空平台没有入口"));
-        assertTrue(resA.summary().contains("给出入口方向"));
-        assertTrue(resA.compiledBlocks().isEmpty());
-
-        // Case B: Budget is exhausted while starting the second step. Previously accepted work remains available.
         MasterArchitectOrchestrator.LlmGateway twoModLlm = (msgs, userText, img, cb) -> {
             String sys = msgs.get(0).content();
             if (sys.contains("You are the SmartBuilder building agent")) {
+                if (userText.contains("Construction rejected for m1")) {
+                    assertTrue(userText.contains("Ponder 截图失败"));
+                    assertNull(img);
+                    return CompletableFuture.completedFuture(reply("{\"action\":\"terrain\",\"min_x\":4,\"max_x\":14,\"min_z\":4,\"max_z\":14}"));
+                }
                 String plan = """
                         {"title":"Budget Test","summary":"2 modules","global_style":"stone","modules":[
                           {"id":"m1","name":"M1","purpose":"base","bounds":{"min_x":4,"min_y":0,"min_z":4,"max_x":14,"max_y":8,"max_z":14},"depends_on":[],"input_anchors":[],"output_anchors":[],"terrain_constraint":{"support_mode":"flat_grounded","allow_floating":false,"require_ground_access":false}},
@@ -478,10 +502,10 @@ class MasterArchitectAgentTest {
         assertFalse(resB.compiledBlocks().isEmpty(), "Accepted m1 compiled blocks must remain available for preview & blueprint");
 
         var orchC = new MasterArchitectOrchestrator(box, flat, twoModLlm, timeoutCapture,
-                new MasterArchitectOrchestrator.Options(new AgentBudgetTracker.Config(10, 100_000, 30_000L, 1, 1, 1),
+                new MasterArchitectOrchestrator.Options(new AgentBudgetTracker.Config(4, 100_000, 30_000L, 1, 1, 1),
                         ModpackBlockMatcher.Scope.SURVIVAL, true, 100L, null), null);
         var resC = orchC.run("2 modules", null);
-        assertEquals(3, orchC.budget().getApiCallsUsed());
+        assertEquals(4, orchC.budget().getApiCallsUsed(), "Capture failure must return to the planner before budget exhaustion");
         assertTrue(resC.summary().contains("Ponder 截图失败"));
         assertTrue(resC.compiledBlocks().isEmpty());
     }
