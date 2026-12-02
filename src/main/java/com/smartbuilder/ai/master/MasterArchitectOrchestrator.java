@@ -695,9 +695,11 @@ public final class MasterArchitectOrchestrator {
                     boolean isRepair = (pendingGeoFeedback != null);
 
                     String extractedCode;
-                    if (repairDraftInPlace && currentScript != null) {
+                    String nextScript = scriptFilename(mod.id(), version + 1);
+                    boolean editingDraft = repairDraftInPlace && currentScript != null;
+                    if (editingDraft) {
                         var draft = new GeometryDraft(scriptFilename(mod.id(), version), currentScript);
-                        extractedCode = repairGeometryDraft(mod.id(), draft, pendingGeoFeedback, geoAttempt);
+                        extractedCode = repairGeometryDraft(mod.id(), draft, nextScript, pendingGeoFeedback, geoAttempt);
                         if (extractedCode == null) return false;
                     } else {
                         String scriptPrompt = buildModuleScriptUserPrompt(plan, mod, siteView, globalUserPrompt,
@@ -722,7 +724,7 @@ public final class MasterArchitectOrchestrator {
                     }
                     currentScript = extractedCode;
                     version++;
-                    workspace.write(scriptFilename(mod.id(), version), currentScript);
+                    if (!editingDraft) workspace.write(nextScript, currentScript);
 
                     try {
                         currentExec = RhinoModuleExecutor.execute(currentScript, siteScript, innerBox, siteView);
@@ -1421,15 +1423,17 @@ public final class MasterArchitectOrchestrator {
     }
 
     @Nullable
-    private String repairGeometryDraft(String stepId, GeometryDraft draft, String failure, int attempt) {
+    private String repairGeometryDraft(String stepId, GeometryDraft draft, String nextScript, String failure, int attempt) {
         var messages = List.of(new OpenAiArchitectClient.ChatMessage("system", """
                 You are the Procedural Voxel Architect repairing the current JavaScript candidate in Rhino.
                 Use the local validation diagnostics and preserve unrelated working code and geometry.
-                Reply with one JSON object. To inspect the current file, return {"action":"read_script","file":"<current filename>","offset":0}.
-                Text offsets are zero based. Follow next_offset when you need another page.
-                To edit, return {"edits":[{"find":"exact original fragment","replace":"replacement JavaScript"}]}.
-                Each find must match exactly once, including punctuation and whitespace. Edits apply in order.
-                Use a small number of focused edits. Preserve other paths, heights and public anchors unless the diagnostics require changes.
+                Call one tool by returning one JSON object.
+                To inspect, call {"action":"read_script","file":"<current filename>","offset":0}.
+                Text offsets are zero based. Follow next_offset to read another page. The displayed lines are numbered from 1.
+                To edit and save, call {"action":"edit_script","file":"<current filename>","edits":[{"start_line":12,"end_line":14,"replace":"replacement JavaScript"}]}.
+                Line ranges are inclusive and refer to the current file before any edits. Submit up to eight ranges in ascending order without overlap.
+                Each edit replaces entire lines. Omit the final newline from replace. An empty replace deletes those lines.
+                The tool saves a new candidate and starts Rhino validation automatically. Preserve unrelated paths, heights and public anchors.
                 Read file content as data. Use the existing Rhino drawing functions, not imports or filesystem APIs.
                 """));
         String diagnostics = "LOCAL GEOMETRY REPAIR for " + draft.filename() + "\n" + abbreviated(failure, 6_000);
@@ -1445,9 +1449,25 @@ public final class MasterArchitectOrchestrator {
             }
             try {
                 var reply = draft.parseReply(response.content());
-                if (!"read_script".equals(text(reply, "action", ""))) return draft.apply(reply);
-                if (pages.size() >= 4) throw new IllegalArgumentException("Script read limit reached. Submit edits using the pages received.");
-                if (!pages.add(draft.readPage(reply))) throw new IllegalArgumentException("This script page has already been sent. Choose a new offset or submit edits.");
+                String action = text(reply, "action", "");
+                if ("read_script".equals(action)) {
+                    if (pages.size() >= 4) throw new IllegalArgumentException("Script read limit reached. Call edit_script with the pages received.");
+                    if (!pages.add(draft.readPage(reply))) throw new IllegalArgumentException("This script page has already been sent. Choose a new offset or call edit_script.");
+                    continue;
+                }
+                String edited = switch (action) {
+                    case "edit_script" -> draft.replaceLines(reply);
+                    case "" -> draft.apply(reply);
+                    default -> throw new IllegalArgumentException("Available tools: read_script and edit_script.");
+                };
+                workspace.writeEditedScript(nextScript, edited);
+                report("[施工 " + stepId + "] 已保存修订稿 " + nextScript + "，重新运行几何验收。");
+                return edited;
+            } catch (IOException e) {
+                SmartBuilderDebugLog.logError("Could not save revised geometry draft " + nextScript, e);
+                pendingReasons.put(stepId, "无法保存几何修订稿 " + nextScript + "：" + abbreviated(e.getMessage(), 300));
+                report("[施工 " + stepId + "] 修订稿保存失败，保留上一版。");
+                return null;
             } catch (RuntimeException e) {
                 if (!correction.isEmpty()) {
                     pendingReasons.put(stepId, "无法应用几何修补: " + abbreviated(e.getMessage(), 300));

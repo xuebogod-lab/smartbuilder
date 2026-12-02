@@ -38,6 +38,18 @@ final class AgentWorkspace {
         save(name, path -> Files.writeString(path, content));
     }
 
+    void writeEditedScript(String filename, String content) throws IOException {
+        if (directory == null) return;
+        Files.createDirectories(directory);
+        Path temporary = Files.createTempFile(directory, "script-", ".tmp");
+        try {
+            Files.writeString(temporary, content);
+            Files.move(temporary, directory.resolve(filename));
+        } finally {
+            Files.deleteIfExists(temporary);
+        }
+    }
+
     void recordResponse(int call, String module, String stage, int attempt,
                         List<OpenAiArchitectClient.ChatMessage> messages, String input, boolean imageAttached, String output) {
         if (directory == null || writeFailed) return;

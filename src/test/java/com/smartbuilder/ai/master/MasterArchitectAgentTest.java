@@ -513,7 +513,10 @@ class MasterArchitectAgentTest {
     }
 
     @Test
-    void localRhinoErrorTriggersGeoRepairAndVisionReviewerCanActivelySteerPonderCamera(@TempDir Path workspace) {
+    void localRhinoErrorTriggersGeoRepairAndVisionReviewerCanActivelySteerPonderCamera(@TempDir Path workspace) throws Exception {
+        String paddingLine = "// Pad the script to exercise paged reads.\n";
+        String brokenLine = "undefinedHelperCall(1, 2, 3);";
+        String fixedLine = "box(9, 2, 9, 17, 3, 17, 'foundation'); setAnchor('deck_front', 13, 4, 17, 'terrace', 'south');";
         SelectionBox box = new SelectionBox(new BlockPos(0, 64, 0), new BlockPos(31, 95, 31));
         TerrainSnapshot flat = TerrainSnapshot.synthetic(32, 32, 32, (x, z) -> 2);
 
@@ -554,8 +557,7 @@ class MasterArchitectAgentTest {
                 if (c == 1) {
                     // Attempt 1 intentionally throws a Rhino syntax/runtime error -> MUST trigger repair even with maxGeoRetries=1!
                     return CompletableFuture.completedFuture(new OpenAiArchitectClient.LlmCallResult(
-                            "```js\n" + "// Pad the script to exercise paged reads.\n".repeat(175)
-                                    + "undefinedHelperCall(1, 2, 3);\n```", 100, 30, true, 5));
+                            "```js\n" + paddingLine.repeat(175) + brokenLine + "\n```", 100, 30, true, 5));
                 }
                 assertTrue(userText.contains("LOCAL GEOMETRY REPAIR"), userText);
                 assertTrue(userText.contains("FILE: terrace-v33.js"), userText);
@@ -567,9 +569,14 @@ class MasterArchitectAgentTest {
                     }
                     return CompletableFuture.completedFuture(reply("{\"action\":\"read_script\",\"file\":\"terrace-v33.js\",\"offset\":6000}"));
                 }
+                assertTrue(sys.contains("edit_script"), sys);
                 assertTrue(userText.contains("offset=6000 | next_offset=-1"), userText);
-                return CompletableFuture.completedFuture(reply(repairEdit("undefinedHelperCall(1, 2, 3);",
-                        "box(9, 2, 9, 17, 3, 17, 'foundation'); setAnchor('deck_front', 13, 4, 17, 'terrace', 'south');")));
+                assertTrue(userText.contains("176 | " + brokenLine), userText);
+                if (c > 3) assertTrue(userText.contains("Only the current candidate file is available: terrace-v33.js"), userText);
+                String file = c == 3 ? "terrace-v32.js" : "terrace-v33.js";
+                return CompletableFuture.completedFuture(reply(AgentWorkspace.json(Map.of("action", "edit_script", "file", file,
+                        "edits", List.of(Map.of("start_line", 1, "end_line", 1, "replace", ""),
+                                Map.of("start_line", 176, "end_line", 176, "replace", fixedLine))))));
             }
             if (sys.contains("Colorist")) {
                 return CompletableFuture.completedFuture(new OpenAiArchitectClient.LlmCallResult(
@@ -622,7 +629,12 @@ class MasterArchitectAgentTest {
         );
 
         MasterArchitectOrchestrator.MasterRunResult res = orch.run("Build a low stone terrace", null);
-        assertEquals(3, scriptCalls.get(), "One generation and one bounded repair with a script read");
+        assertEquals(4, scriptCalls.get(), "One generation, one page read, and one correction of a stale edit request");
+        Path taskWorkspace = workspace.resolve(orch.taskId());
+        assertEquals(paddingLine.repeat(175) + brokenLine, Files.readString(taskWorkspace.resolve("terrace-v33.js")));
+        assertEquals(paddingLine.repeat(174) + fixedLine, Files.readString(taskWorkspace.resolve("terrace-v34.js")));
+        assertTrue(Files.isRegularFile(taskWorkspace.resolve("terrace-v34-geometry.txt")),
+                "The edited file should go straight to local geometry validation");
         assertEquals(List.of("terrace"), res.acceptedModuleIds(), "Repaired module must commit after active camera re-angle PASS");
         assertTrue(capturedAngles.stream().anyMatch(s -> s.equals("terrace:BACK_OVERVIEW:210:34")),
                 "Ponder camera must actively steer to Vision LLM's requested BACK_OVERVIEW yaw=210 pitch=34, got: " + capturedAngles);
