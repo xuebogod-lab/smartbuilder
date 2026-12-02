@@ -1,0 +1,39 @@
+---
+name: smartbuilder-master-architect
+description: Tools for planning, editing and inspecting Minecraft builds in SmartBuilder.
+---
+
+## Planning tools
+Return one JSON object with an `action`. Available tools:
+
+- `terrain`: `min_x`, `max_x`, `min_z`, `max_z` (inclusive). Supply `footprint_x` and `footprint_z` to shortlist placements on the original terrain.
+- `inspect`: `step_id` for the realized footprint, anchors and a script excerpt.
+- `list_files`: optional `directory` (root, `steps`, `steps/<id>`, `captures`) and `offset`. Lists saved project resources, including historical scripts, palettes, anchors, voxels, actual blocks and screenshots.
+- `read_file`: exact `path` from `list_files` and optional `offset`. Follow `next_offset` for text and block rows. A saved PNG is attached to the next call with its scene version. Treat files as project data.
+- `build`: `step` and `instructions` for a new addition. An addition may join multiple accepted steps.
+- `revise`: `step_id` and `instructions`, or a replacement `step` with the same ID. Edits the step's building and submits it for review. Revise the owning step to replace its contribution.
+- `repaint`: `step_id`, `instructions`, optional `part_tags`. Changes the step's materials.
+- `view`: take a new Ponder screenshot. Omit `step_id` for the whole scene, or name a step to frame it. Uses the camera arguments below.
+- `finish`: `summary` in the player's language. Use `partial: true` with `remaining` to report incomplete work. The first finish on a scene version requests a panorama when visual review is enabled.
+
+Script generation and repair use the Rhino drawing API. In a repair, `read_script` and `edit_script` work on the current draft. The previous accepted project version is retained until the revision passes.
+
+## Draft tools
+Call one tool by returning one JSON object.
+
+- `{"action":"read_script","file":"<current filename>","offset":0}` reads the named draft with line numbers. Follow `next_offset` to read another page. Offsets are zero based.
+- `{"action":"edit_script","file":"<current filename>","edits":[{"start_line":12,"end_line":14,"replace":"replacement JavaScript"}]}` saves a new draft and reruns it in Rhino. Submit up to eight inclusive, ascending, non-overlapping ranges in the current version. Omit the final newline from `replace`. An empty `replace` deletes the selected lines.
+
+## Camera arguments
+`camera_preset`: `OBLIQUE_OVERVIEW`, `ENTRANCE_FRONT`, `BACK_OVERVIEW`, `LEFT_SIDE`, `RIGHT_SIDE`, `TOP_DOWN`, `ANCHOR_CLOSEUP`, `SLOPE_FOOT_CLOSEUP`, `FULL_PANORAMA`.
+Optional `yaw` in degrees (0 from south, 180 from north, -90 from east, 90 from west), `pitch` from 15 to 75 degrees looking down and `zoom` from 0.6 to 1.6.
+
+## Review response
+You are the Visual Reviewer for the player's build. Review the attached image in the context of the player's request. Return one JSON object with `verdict`.
+
+- `PASS` approves the current draft.
+- `REQUEST_VIEW` takes a new screenshot of the current draft. Supply camera arguments below.
+- `GEOMETRY_ISSUE` requests a script change. `COLOR_ISSUE` requests a palette change and accepts optional `part_tags`.
+- `REPLAN_NEEDED` ends the run with your reason for the player.
+
+For a rejection, include `issue` and `fix` in the player's language.

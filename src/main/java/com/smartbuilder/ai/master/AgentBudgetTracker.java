@@ -62,9 +62,6 @@ public final class AgentBudgetTracker {
     // No-progress evidence trackers per module
     private final Map<String, Set<Long>> seenGeoHashes = new HashMap<>();
     private final Map<String, Set<String>> seenGeoErrorSigs = new HashMap<>();
-    private final Map<String, Set<Long>> seenMaterialHashes = new HashMap<>();
-    private final Map<String, Set<String>> seenColorIssueSigs = new HashMap<>();
-    private final Map<String, String> reviewCache = new HashMap<>();
 
     private final List<CallLogEntry> callLog = new ArrayList<>();
 
@@ -177,30 +174,6 @@ public final class AgentBudgetTracker {
             sameErr = !sigs.add(errorSig);
         }
         return sameGeo || sameErr;
-    }
-
-    /**
-     * Records a paint attempt's compiled real-block fingerprint & color issue signature.
-     * Returns true if NO PROGRESS was made (identical actual blocks OR repeated identical color issue).
-     */
-    public synchronized boolean recordAndCheckPaintNoProgress(String moduleId, long materialHash, String issueSig) {
-        Set<Long> hashes = seenMaterialHashes.computeIfAbsent(moduleId, k -> new HashSet<>());
-        boolean sameMat = !hashes.add(materialHash);
-
-        boolean sameIssue = false;
-        if (issueSig != null && !issueSig.isBlank()) {
-            Set<String> sigs = seenColorIssueSigs.computeIfAbsent(moduleId, k -> new HashSet<>());
-            sameIssue = !sigs.add(issueSig);
-        }
-        return sameMat || sameIssue;
-    }
-
-    public synchronized String getCachedReview(String cacheKey) {
-        return reviewCache.get(cacheKey);
-    }
-
-    public synchronized void putCachedReview(String cacheKey, String rawVerdict) {
-        reviewCache.put(cacheKey, rawVerdict);
     }
 
     public synchronized String summaryLine() {

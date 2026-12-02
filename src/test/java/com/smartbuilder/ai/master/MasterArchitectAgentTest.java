@@ -298,7 +298,7 @@ class MasterArchitectAgentTest {
 
         // Scripted mock LLM simulating Section 8 Test Case 3:
         // 1) Plan (1 module: gate)
-        // 2) Gate JS v1 -> passes local check, painted -> Ponder capture #1 -> Vision returns GEOMETRY_ISSUE (eave overhang too low)
+        // 2) Gate JS v1 -> Rhino executes, then paints -> Ponder capture #1 -> Vision returns GEOMETRY_ISSUE (eave overhang too low)
         // 3) Gate JS v2 (ONLY geometry reworked, palette reused!) -> Ponder capture #2 (same ENTRANCE_FRONT, new version!) -> Vision returns COLOR_ISSUE (roof too light)
         // 4) Gate Paint v2 (ONLY roof_main repainted, NO new script call!) -> Ponder capture #3 (same ENTRANCE_FRONT!) -> Vision returns PASS
         // 5) Panorama capture -> Vision returns PASS
@@ -333,9 +333,9 @@ class MasterArchitectAgentTest {
             }
             if (sys.contains("Procedural Voxel Architect")) {
                 int sc = scriptCalls.incrementAndGet();
-                String js = (sc == 1)
-                        ? "```js\nbox(12, 2, 16, 13, 6, 16, 'wall_main');\nbox(17, 2, 16, 18, 6, 16, 'wall_main');\nbox(12, 7, 15, 18, 7, 17, 'roof_main');\nsetAnchor('gate_entry', 15, 2, 18, 'entrance', 'south');\n```"
-                        : "```js\nbox(12, 2, 16, 13, 7, 16, 'wall_main');\nbox(17, 2, 16, 18, 7, 16, 'wall_main');\nbox(12, 8, 15, 18, 8, 17, 'roof_main');\nstairs(12, 8, 18, 'roof_main', 'north', 'bottom');\nsetAnchor('gate_entry', 15, 2, 18, 'entrance', 'south');\n```";
+                String js = sc == 1
+                        ? "box(12, 2, 16, 13, 6, 16, 'wall_main');\nbox(17, 2, 16, 18, 6, 16, 'wall_main');\nbox(12, 7, 15, 18, 7, 17, 'roof_main');\nsetAnchor('gate_entry', 15, 2, 18, 'entrance', 'south');"
+                        : lineEdit("gate-v33.js", 1, 3, "box(12, 2, 16, 13, 7, 16, 'wall_main');\nbox(17, 2, 16, 18, 7, 16, 'wall_main');\nbox(12, 8, 15, 18, 8, 17, 'roof_main');\nstairs(12, 8, 18, 'roof_main', 'north', 'bottom');");
                 return CompletableFuture.completedFuture(new OpenAiArchitectClient.LlmCallResult(js, 400, 150, true, 10));
             }
             if (sys.contains("Architectural Colorist")) {
@@ -390,17 +390,17 @@ class MasterArchitectAgentTest {
     // ==================== 5. No-Progress Stop, Capture Timeout & Global Budget Cutoff ====================
 
     @Test
-    void stopsImmediatelyOnNoProgressAndRespectsGlobalBudgetAndCaptureTimeout() {
+    void stopsOnRepeatedRejectionAndRespectsGlobalBudgetAndCaptureTimeout() {
         SelectionBox box = new SelectionBox(BlockPos.ZERO, new BlockPos(31, 31, 31));
         TerrainSnapshot flat = TerrainSnapshot.synthetic(32, 32, 32, (x, z) -> 1);
 
-        // Case A: Mock LLM repeats the exact same floating script forever -> No-progress rule MUST stop after 2nd identical attempt!
+        // Case A: Floating geometry reaches the model. A second explicit rejection exhausts the repair budget.
         AtomicInteger callsA = new AtomicInteger(0);
         MasterArchitectOrchestrator.LlmGateway repeatBadLlm = (msgs, userText, img, cb) -> {
             callsA.incrementAndGet();
             String sys = msgs.get(0).content();
             if (sys.contains("You are the SmartBuilder building agent")) {
-                if (callsA.get() > 1) return CompletableFuture.failedFuture(new IllegalStateException("Mock provider disconnected after receiving the rejection"));
+                assertEquals(1, callsA.get(), "Review failure should stop before another planner turn");
                 String plan = """
                         {"title":"Loop Test","summary":"test","global_style":"stone","modules":[{
                           "id":"m1","name":"M1","purpose":"test",
@@ -411,29 +411,38 @@ class MasterArchitectAgentTest {
                         """;
                 return CompletableFuture.completedFuture(reply(buildAction(plan, 0)));
             }
-            String badScript = "box(8, 10, 8, 14, 12, 14, 'wall_main');";
-            // A syntactically valid patch produces the exact same floating voxels.
-            return CompletableFuture.completedFuture(reply(userText.contains("LOCAL GEOMETRY REPAIR")
-                    ? repairEdit(badScript, "/* no geometric change */ " + badScript) : badScript));
+            if (sys.contains("Visual Reviewer")) {
+                assertFalse(sys.contains("headroom"));
+                assertNotNull(img);
+                return CompletableFuture.completedFuture(reply("{\"verdict\":\"GEOMETRY_ISSUE\",\"issue\":\"浮空平台没有入口\",\"fix\":\"给出入口方向\"}"));
+            }
+            if (sys.contains("Colorist")) return CompletableFuture.completedFuture(reply("{\"palette\":{\"wall_main\":{\"color\":\"#707478\",\"texture\":\"stone\"}}}"));
+            return CompletableFuture.completedFuture(reply(userText.contains("SCRIPT REPAIR")
+                    ? lineEdit("m1-v33.js", 1, 1, "box(8, 11, 8, 14, 13, 14, 'wall_main');")
+                    : "box(8, 10, 8, 14, 12, 14, 'wall_main');"));
         };
 
-        PonderCaptureCoordinator.CaptureGateway timeoutCapture = (tId, mId, ver, preset, focus, anc, f, terr, blks) ->
-                new CompletableFuture<>(); // Never completes -> triggers timeout fallback!
+        PonderCaptureCoordinator.CaptureGateway successCapture = (job, id, version, preset, focus, anchor, facing, terrain, blocks) ->
+                CompletableFuture.completedFuture(new PonderCaptureCoordinator.CaptureResult(id, version, preset, 45f, 30f, 1f, "iVBORw0KGgo=", null));
+        PonderCaptureCoordinator.CaptureGateway timeoutCapture = (tId, mId, ver, preset, focus, anc, f, terr, blks) -> new CompletableFuture<>();
 
         MasterArchitectOrchestrator orchA = new MasterArchitectOrchestrator(
-                box, flat, repeatBadLlm, timeoutCapture,
+                box, flat, repeatBadLlm, successCapture,
                 new MasterArchitectOrchestrator.Options(
-                        new AgentBudgetTracker.Config(15, 100_000, 30_000L, 3, 2, 1),
+                        new AgentBudgetTracker.Config(15, 100_000, 30_000L, 1, 2, 1),
                         ModpackBlockMatcher.Scope.SURVIVAL, true, 500L, null),
                 null
         );
         MasterArchitectOrchestrator.MasterRunResult resA = orchA.run("test", null);
         assertTrue(resA.acceptedModuleIds().isEmpty());
         assertTrue(resA.pendingModulesWithReasons().containsKey("m1"));
-        assertEquals(4, callsA.get(), "Two script calls, followed by one planner turn after rejecting the repeated failure");
-        assertTrue(resA.pendingModulesWithReasons().get("m1").contains("无进展"));
+        assertEquals(6, callsA.get(), "Two candidates must reach the model, then stop without returning to the planner");
+        assertTrue(resA.stoppedByBudgetOrTimeout());
+        assertTrue(resA.summary().contains("浮空平台没有入口"));
+        assertTrue(resA.summary().contains("给出入口方向"));
+        assertTrue(resA.compiledBlocks().isEmpty());
 
-        // Case B: Tight global API budget (maxApiCalls = 3) with 2 modules -> accepts m1, stops cleanly on m2, preserves m1!
+        // Case B: Budget is exhausted while starting the second step. Previously accepted work remains available.
         MasterArchitectOrchestrator.LlmGateway twoModLlm = (msgs, userText, img, cb) -> {
             String sys = msgs.get(0).content();
             if (sys.contains("You are the SmartBuilder building agent")) {
@@ -449,23 +458,32 @@ class MasterArchitectAgentTest {
                 return CompletableFuture.completedFuture(new OpenAiArchitectClient.LlmCallResult(
                         "```js\nbox(6, 2, 6, 12, 2, 12, 'foundation');\n```", 100, 50, true, 5));
             }
+            if (sys.contains("Visual Reviewer")) return CompletableFuture.completedFuture(reply("{\"verdict\":\"PASS\"}"));
             return CompletableFuture.completedFuture(new OpenAiArchitectClient.LlmCallResult(
                     "{\"palette\":{\"foundation\":{\"color\":\"#707478\",\"texture\":\"stone\",\"variation\":false}}}", 80, 40, true, 5));
         };
 
         MasterArchitectOrchestrator orchB = new MasterArchitectOrchestrator(
-                box, flat, twoModLlm, timeoutCapture, // capture timeout MUST NOT crash or hang!
+                box, flat, twoModLlm, successCapture,
                 new MasterArchitectOrchestrator.Options(
-                        new AgentBudgetTracker.Config(4, 100_000, 30_000L, 1, 1, 1),
+                        new AgentBudgetTracker.Config(5, 100_000, 30_000L, 1, 1, 1),
                         ModpackBlockMatcher.Scope.SURVIVAL, true, 500L, null),
                 null
         );
         MasterArchitectOrchestrator.MasterRunResult resB = orchB.run("2 modules", null);
-        assertEquals(4, orchB.budget().getApiCallsUsed(), "Must strictly obey maxApiCalls=4");
+        assertEquals(5, orchB.budget().getApiCallsUsed(), "Must strictly obey maxApiCalls=5");
         assertTrue(resB.stoppedByBudgetOrTimeout(), "Must report budget stop");
         assertEquals(List.of("m1"), resB.acceptedModuleIds(), "Already-accepted module m1 must be preserved on budget stop");
         assertTrue(resB.pendingModulesWithReasons().containsKey("m2"), "Unfinished module m2 must be listed with stop reason");
         assertFalse(resB.compiledBlocks().isEmpty(), "Accepted m1 compiled blocks must remain available for preview & blueprint");
+
+        var orchC = new MasterArchitectOrchestrator(box, flat, twoModLlm, timeoutCapture,
+                new MasterArchitectOrchestrator.Options(new AgentBudgetTracker.Config(10, 100_000, 30_000L, 1, 1, 1),
+                        ModpackBlockMatcher.Scope.SURVIVAL, true, 100L, null), null);
+        var resC = orchC.run("2 modules", null);
+        assertEquals(3, orchC.budget().getApiCallsUsed());
+        assertTrue(resC.summary().contains("Ponder 截图失败"));
+        assertTrue(resC.compiledBlocks().isEmpty());
     }
 
     @Test
@@ -559,7 +577,7 @@ class MasterArchitectAgentTest {
                     return CompletableFuture.completedFuture(new OpenAiArchitectClient.LlmCallResult(
                             "```js\n" + paddingLine.repeat(175) + brokenLine + "\n```", 100, 30, true, 5));
                 }
-                assertTrue(userText.contains("LOCAL GEOMETRY REPAIR"), userText);
+                assertTrue(userText.contains("SCRIPT REPAIR"), userText);
                 assertTrue(userText.contains("FILE: terrace-v33.js"), userText);
                 if (c == 2) {
                     try (var savedDraft = Files.walk(workspace)) {
@@ -633,8 +651,8 @@ class MasterArchitectAgentTest {
         Path taskWorkspace = workspace.resolve(orch.taskId());
         assertEquals(paddingLine.repeat(175) + brokenLine, Files.readString(taskWorkspace.resolve("terrace-v33.js")));
         assertEquals(paddingLine.repeat(174) + fixedLine, Files.readString(taskWorkspace.resolve("terrace-v34.js")));
-        assertTrue(Files.isRegularFile(taskWorkspace.resolve("terrace-v34-geometry.txt")),
-                "The edited file should go straight to local geometry validation");
+        assertTrue(res.callLog().stream().anyMatch(call -> call.stage().equals("VISUAL_REVIEW")),
+                "A successfully edited file must reach the model for screenshot review");
         assertEquals(List.of("terrace"), res.acceptedModuleIds(), "Repaired module must commit after active camera re-angle PASS");
         assertTrue(capturedAngles.stream().anyMatch(s -> s.equals("terrace:BACK_OVERVIEW:210:34")),
                 "Ponder camera must actively steer to Vision LLM's requested BACK_OVERVIEW yaw=210 pitch=34, got: " + capturedAngles);
@@ -674,8 +692,9 @@ class MasterArchitectAgentTest {
         assertFalse(disconnected.issues().stream().anyMatch(i -> i.code().equals("UNREACHABLE_ENTRANCE") && i.message().contains("harbor_shore")));
     }
 
-    private static String repairEdit(String find, String replace) {
-        return AgentWorkspace.json(Map.of("edits", List.of(Map.of("find", find, "replace", replace))));
+    private static String lineEdit(String file, int start, int end, String replace) {
+        return AgentWorkspace.json(Map.of("action", "edit_script", "file", file,
+                "edits", List.of(Map.of("start_line", start, "end_line", end, "replace", replace))));
     }
 
     @Test
@@ -755,7 +774,7 @@ class MasterArchitectAgentTest {
     }
 
     @Test
-    void buildsAndRevisesAcrossTheSharedSiteAndRollsBackBrokenConnections(@TempDir Path workspace) throws Exception {
+    void buildsAndRevisesAcrossTheSharedSiteUsingDeclaredConnections(@TempDir Path workspace) throws Exception {
         SelectionBox box = new SelectionBox(BlockPos.ZERO, new BlockPos(31, 15, 31));
         TerrainSnapshot terrain = TerrainSnapshot.synthetic(32, 16, 32, (x, z) -> 1);
         AtomicInteger decision = new AtomicInteger();
@@ -766,6 +785,7 @@ class MasterArchitectAgentTest {
                 box(10, 2, 10, 20, 3, 19, 'foundation');
                 box(10, 2, 20, 20, 2, 20, 'foundation');
                 box(14, 3, 20, 16, 3, 20, 'foundation');
+                setAnchor('terrace_entry', 15, 4, 20, 'walkway', 'south');
                 """;
         MasterArchitectOrchestrator.LlmGateway model = (messages, input, image, progress) -> {
             String system = messages.getFirst().content();
@@ -796,18 +816,14 @@ class MasterArchitectAgentTest {
                                  "output_anchors":[{"name":"road_top","x":15,"y":4,"z":21,"role":"road"}]}}
                                 """;
                     }
-                    case 4 -> """
-                            {"action":"revise","module_id":"terrace","instructions":"Lower the courtyard floor by a block."}
-                            """;
-                    case 5 -> {
-                        assertTrue(input.contains("Keep live connection terrace_entry unchanged"), input);
+                    case 4 -> {
                         assertTrue(input.contains("\"id\":\"road\""));
                         yield """
                                 {"action":"revise","step_id":"terrace","instructions":"Extend the courtyard west and add a low parapet while preserving the floor and exit."}
                                 """;
                     }
-                    case 6 -> "{\"action\":\"finish\"}";
-                    case 7 -> {
+                    case 5 -> "{\"action\":\"finish\"}";
+                    case 6 -> {
                         assertNotNull(image, "Finish must receive the panorama of the final composite");
                         assertTrue(input.contains("Attached Ponder view of accepted scene v3"));
                         yield "{\"action\":\"finish\",\"summary\":\"Courtyard and approach ready\"}";
@@ -828,8 +844,7 @@ class MasterArchitectAgentTest {
                 } else {
                     output = switch (terraceScripts.incrementAndGet()) {
                         case 1 -> terrace;
-                        case 2 -> "box(10, 2, 10, 20, 2, 20, 'foundation');";
-                        case 3 -> terrace + "box(8, 2, 10, 9, 3, 19, 'foundation'); box(10, 4, 10, 10, 4, 16, 'parapet');";
+                        case 2 -> terrace + "box(8, 2, 10, 9, 3, 19, 'foundation'); box(10, 4, 10, 10, 4, 16, 'parapet');";
                         default -> throw new AssertionError("Unexpected terrace script");
                     };
                 }
@@ -867,9 +882,8 @@ class MasterArchitectAgentTest {
         assertEquals(result.compiledBlocks().size(), savedScene.getAsJsonArray("blocks").size());
         assertTrue(Files.isRegularFile(artifacts.resolve("api-calls.json")));
         assertTrue(Files.isRegularFile(artifacts.resolve("layout-modules.json")));
-        String geometry = Files.readString(artifacts.resolve("terrace-v161-geometry.txt"));
-        assertTrue(geometry.contains("VALIDATION PASSED"), geometry);
-        assertTrue(geometry.contains("Realized extent: [8..20, 2..4, 10..20]"), geometry);
+        assertTrue(Files.isRegularFile(artifacts.resolve("terrace-v129.js")));
+        assertFalse(Files.exists(artifacts.resolve("terrace-v129-geometry.txt")));
     }
 
 }
