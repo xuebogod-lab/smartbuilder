@@ -1,35 +1,119 @@
 package com.smartbuilder.ai;
 
+import com.smartbuilder.ai.master.AgentBudgetTracker;
+import com.smartbuilder.ai.master.MasterArchitectOrchestrator;
+import com.smartbuilder.ai.master.PonderCaptureCoordinator;
+import com.smartbuilder.ai.master.TerrainSnapshot;
+import com.smartbuilder.config.SmartBuilderConfig;
 import com.smartbuilder.data.SelectionBox;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 
 /**
- * Placeholder hook between Master Builder Wand AI requests and Ponder 3D rendering.
- * The previous small built-in Rhino agent has been intentionally removed and left empty here
- * so a new agent architecture can be plugged in cleanly later.
+ * Runtime entry point wiring SmartBuilder's Master Mode (Master Builder Wand Page 2)
+ * to the modular MasterArchitectOrchestrator (Chief Architect -> Rhino Modules ->
+ * Geometry/Terrain Validator -> Coherent Material Compilation -> Ponder Targeted Visual Review).
  */
 public final class MasterArchitectAgent {
+
+    private static final ExecutorService AGENT_EXECUTOR = Executors.newCachedThreadPool(r -> {
+        Thread t = new Thread(r, "SmartBuilder-MasterAgent");
+        t.setDaemon(true);
+        return t;
+    });
+
+    public record ActiveTask(
+            String taskId,
+            MasterArchitectOrchestrator orchestrator,
+            CompletableFuture<OpenAiArchitectClient.ShapePlan> future
+    ) {
+        public void cancel() {
+            orchestrator.cancel();
+        }
+    }
 
     private MasterArchitectAgent() {}
 
     public static String buildMasterSystemPrompt(SelectionBox innerBox, boolean soloMode, String worldContextJson) {
-        // TODO: plug in next-generation Master Agent system prompt here
-        return "";
+        return "SmartBuilder Master Architect Orchestrator Session (" + innerBox.sizeX() + "x" + innerBox.sizeY() + "x" + innerBox.sizeZ() + ")";
     }
 
     public static String buildMasterFollowUpSystemPrompt(String conversationId, SelectionBox innerBox) {
-        // TODO: plug in next-generation Master Agent follow-up prompt here
-        return "";
+        return "SmartBuilder Master Architect Follow-Up (" + conversationId + ")";
     }
 
     /**
-     * Entry point invoked when the player sends a build/edit request inside Master Mode.
-     * Currently left empty (stub) between request submission and Ponder rendering.
+     * Launches an asynchronous, cancellable modular Master Architect task.
+     * IMPORTANT: Must be invoked on the main client thread so TerrainSnapshot is captured thread-safely!
+     */
+    public static ActiveTask launchMasterTask(
+            OpenAiArchitectClient client,
+            String userPrompt,
+            @Nullable String screenshotBase64,
+            SelectionBox innerBox,
+            boolean soloMode,
+            @Nullable Level level,
+            ModpackBlockMatcher.Scope paletteScope,
+            @Nullable Player player,
+            PonderCaptureCoordinator.CaptureGateway captureGateway,
+            @Nullable Consumer<String> progressCallback
+    ) {
+        // Capture immutable site terrain snapshot safely on the Minecraft main thread
+        TerrainSnapshot terrainSnapshot = TerrainSnapshot.capture(level, innerBox, soloMode);
+
+        AgentBudgetTracker.Config budgetCfg = new AgentBudgetTracker.Config(
+                SmartBuilderConfig.CLIENT.masterAgentMaxApiCalls.get(),
+                SmartBuilderConfig.CLIENT.masterAgentMaxTotalTokens.get(),
+                SmartBuilderConfig.CLIENT.masterAgentTaskTimeoutSeconds.get() * 1000L,
+                SmartBuilderConfig.CLIENT.masterAgentMaxGeoRetries.get(),
+                SmartBuilderConfig.CLIENT.masterAgentMaxPaintRetries.get(),
+                1
+        );
+
+        MasterArchitectOrchestrator.Options opts = new MasterArchitectOrchestrator.Options(
+                budgetCfg,
+                paletteScope,
+                SmartBuilderConfig.CLIENT.masterAgentEnableVisualReview.get(),
+                6_000L,
+                player
+        );
+
+        MasterArchitectOrchestrator.LlmGateway llmGateway =
+                (messages, userText, imgBase64, cb) -> client.sendDetailedCompletion(messages, userText, imgBase64, cb);
+
+        MasterArchitectOrchestrator orchestrator = new MasterArchitectOrchestrator(
+                innerBox,
+                terrainSnapshot,
+                llmGateway,
+                captureGateway,
+                opts,
+                progressCallback
+        );
+
+        CompletableFuture<OpenAiArchitectClient.ShapePlan> future = CompletableFuture.supplyAsync(() -> {
+            MasterArchitectOrchestrator.MasterRunResult runResult = orchestrator.run(userPrompt, screenshotBase64);
+            return new OpenAiArchitectClient.ShapePlan(
+                    runResult.title(),
+                    runResult.summary(),
+                    runResult.combinedScript(),
+                    runResult.compositeVoxels(),
+                    runResult.sharedPalette(),
+                    runResult.compiledBlocks()
+            );
+        }, AGENT_EXECUTOR);
+
+        return new ActiveTask(orchestrator.taskId(), orchestrator, future);
+    }
+
+    /**
+     * Fallback compatibility bridge if called via OpenAiArchitectClient without explicit capture gateway.
      */
     public static CompletableFuture<OpenAiArchitectClient.ShapePlan> runAgentLoop(
             OpenAiArchitectClient client,
@@ -40,12 +124,10 @@ public final class MasterArchitectAgent {
             @Nullable Level level,
             @Nullable Consumer<String> progressCallback
     ) {
-        // TODO: implement the new Master Mode request -> Ponder voxel generation pipeline here
-        if (progressCallback != null) {
-            progressCallback.accept("[大师模式] 请求至 Ponder 渲染的 Agent 模块当前已留空，等待接入新方案。");
-        }
-        return CompletableFuture.failedFuture(
-                new UnsupportedOperationException("大师模式 Agent 逻辑当前已留空（待接入新方案）")
-        );
+        PonderCaptureCoordinator.CaptureGateway headlessGateway = (tId, mId, ver, preset, box, anc, f, terr, blks) ->
+                CompletableFuture.completedFuture(new PonderCaptureCoordinator.CaptureResult(
+                        mId, ver, preset, 45f, 28f, 1f, null, "No active Ponder capture gateway"));
+        return launchMasterTask(client, userText, screenshotBase64, innerBox, level == null, level,
+                ModpackBlockMatcher.Scope.SURVIVAL, null, headlessGateway, progressCallback).future();
     }
 }

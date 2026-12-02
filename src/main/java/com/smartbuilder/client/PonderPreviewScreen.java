@@ -11,6 +11,7 @@ import com.smartbuilder.ai.LitematicExporter;
 import com.smartbuilder.ai.ModpackBlockMatcher;
 import com.smartbuilder.ai.OpenAiArchitectClient;
 import com.smartbuilder.ai.SmartBuilderDebugLog;
+import com.smartbuilder.ai.master.PonderCaptureCoordinator;
 import com.smartbuilder.config.SmartBuilderConfig;
 import com.smartbuilder.data.BlueprintData;
 import com.smartbuilder.data.MasterWandData;
@@ -79,6 +80,9 @@ public class PonderPreviewScreen extends Screen {
     // Transient UI state
     private boolean showingSettings = false;
     private boolean pendingCaptureScreenshot = false;
+    private boolean renderedAgentCaptureThisFrame = false;
+    @Nullable
+    private PonderCaptureCoordinator.CameraPose activeAgentCapturePose = null;
     private String attachedScreenshotBase64 = null;
     private int chatScrollLines = 0;
     private int maxChatScroll = 0;
@@ -162,7 +166,9 @@ public class PonderPreviewScreen extends Screen {
     }
 
     private void rebuildPreviewBlocksFromSession() {
-        if (session.currentShape == null) {
+        if (!session.whiteboxMode && session.compiledMasterBlocks != null && !session.compiledMasterBlocks.isEmpty()) {
+            plannedInnerBlocks = new HashMap<>(session.compiledMasterBlocks);
+        } else if (session.currentShape == null) {
             plannedInnerBlocks = new HashMap<>();
         } else if (session.whiteboxMode || session.currentPalette.isEmpty()) {
             plannedInnerBlocks = BlueprintDslCompiler.renderWhitebox(session.currentShape.voxels());
@@ -334,6 +340,7 @@ public class PonderPreviewScreen extends Screen {
                 scopeBtnLabel(),
                 b -> {
                     session.paletteScope = session.paletteScope.next();
+                    session.compiledMasterBlocks = null; // Re-compile using newly chosen palette scope
                     rebuildPreviewBlocksFromSession();
                 }).bounds(bx, barY2, lastW, 18).build());
 
@@ -539,6 +546,7 @@ public class PonderPreviewScreen extends Screen {
         return switch (session.paletteScope) {
             case SURVIVAL -> Component.translatable("screen.smartbuilder.ponder.scope_survival");
             case ALL_VANILLA -> Component.translatable("screen.smartbuilder.ponder.scope_all_vanilla");
+            case ALL_MODPACK -> Component.translatable("screen.smartbuilder.ponder.scope_all_modpack");
         };
     }
 
@@ -560,6 +568,17 @@ public class PonderPreviewScreen extends Screen {
     }
 
     private void performViewportScreenshotCapture() {
+        String encoded = captureViewportPngBase64();
+        if (encoded != null) {
+            attachedScreenshotBase64 = encoded;
+            if (captureButton != null) captureButton.setMessage(captureBtnLabel());
+            session.chatLog.add(Component.translatable("screen.smartbuilder.ponder.screenshot_captured", 640, 480)
+                    .withStyle(ChatFormatting.AQUA));
+        }
+    }
+
+    @Nullable
+    private String captureViewportPngBase64() {
         Minecraft mc = Minecraft.getInstance();
         try (NativeImage full = Screenshot.takeScreenshot(mc.getMainRenderTarget())) {
             double guiScale = mc.getWindow().getGuiScale();
@@ -568,7 +587,7 @@ public class PonderPreviewScreen extends Screen {
             int srcW = Math.min(full.getWidth() - srcX, (int) Math.round((vpW - 2) * guiScale));
             int srcH = Math.min(full.getHeight() - srcY, (int) Math.round((vpH - 68) * guiScale));
 
-            if (srcW <= 4 || srcH <= 4) return;
+            if (srcW <= 4 || srcH <= 4) return null;
 
             int maxDim = 640;
             int dstW = srcW, dstH = srcH;
@@ -587,13 +606,11 @@ public class PonderPreviewScreen extends Screen {
                     }
                 }
                 byte[] pngBytes = cropped.asByteArray();
-                attachedScreenshotBase64 = Base64.getEncoder().encodeToString(pngBytes);
-                if (captureButton != null) captureButton.setMessage(captureBtnLabel());
-                session.chatLog.add(Component.translatable("screen.smartbuilder.ponder.screenshot_captured", dstW, dstH)
-                        .withStyle(ChatFormatting.AQUA));
+                return Base64.getEncoder().encodeToString(pngBytes);
             }
         } catch (Exception e) {
-            session.chatLog.add(Component.literal("Screenshot error: " + e.getMessage()).withStyle(ChatFormatting.RED));
+            SmartBuilderDebugLog.logError("Ponder screenshot capture failed", e);
+            return null;
         }
     }
 
@@ -755,8 +772,10 @@ public class PonderPreviewScreen extends Screen {
 
         // Viewport top overlay info + compass legend
         graphics.fill(vpX + 1, vpY + 1, vpX + vpW - 1, vpY + 22, 0xCC0B1018);
+        String headerLabel = (session.activeModuleStatus != null && !session.activeModuleStatus.isBlank())
+                ? session.activeModuleStatus : "SmartBuilder";
         Component vpHeader = Component.translatable("screen.smartbuilder.ponder.viewport_header",
-                "SmartBuilder", currentDiffCount, session.layerSliceMaxY - outerBox.min().getY() + 1, outerBox.sizeY());
+                headerLabel, currentDiffCount, session.layerSliceMaxY - outerBox.min().getY() + 1, outerBox.sizeY());
         graphics.drawString(this.font, vpHeader, vpX + 8, vpY + 7, 0xFFE6F1FF, false);
 
         // Compass legend for player & multimodal AI screenshot
@@ -781,11 +800,34 @@ public class PonderPreviewScreen extends Screen {
 
     @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+        renderedAgentCaptureThisFrame = false;
+        activeAgentCapturePose = null;
+
         super.render(graphics, mouseX, mouseY, partialTick);
 
         if (pendingCaptureScreenshot) {
             pendingCaptureScreenshot = false;
             performViewportScreenshotCapture();
+        }
+
+        // Complete version-bound Master Architect Agent capture after its framed 3D scene has rendered!
+        PonderCaptureCoordinator.CaptureRequest req = session.pendingAgentCapture;
+        if (req != null && renderedAgentCaptureThisFrame && activeAgentCapturePose != null) {
+            session.pendingAgentCapture = null;
+            String base64 = captureViewportPngBase64();
+            if (base64 != null) {
+                req.future().complete(new PonderCaptureCoordinator.CaptureResult(
+                        req.moduleId(), req.candidateVersion(), req.preset(),
+                        activeAgentCapturePose.yaw(), activeAgentCapturePose.pitch(), activeAgentCapturePose.zoom(),
+                        base64, null
+                ));
+            } else {
+                req.future().complete(new PonderCaptureCoordinator.CaptureResult(
+                        req.moduleId(), req.candidateVersion(), req.preset(),
+                        activeAgentCapturePose.yaw(), activeAgentCapturePose.pitch(), activeAgentCapturePose.zoom(),
+                        null, "Framebuffer crop returned empty PNG"
+                ));
+            }
         }
     }
 
@@ -845,17 +887,40 @@ public class PonderPreviewScreen extends Screen {
         double centerX = (focusBox.min().getX() + focusBox.max().getX() + 1) * 0.5;
         double centerY = (focusBox.min().getY() + focusBox.max().getY() + 1) * 0.5;
         double centerZ = (focusBox.min().getZ() + focusBox.max().getZ() + 1) * 0.5;
-
         float maxDim = Math.max(1, Math.max(focusBox.sizeX(), Math.max(focusBox.sizeY(), focusBox.sizeZ())));
+        float yaw = session.camYaw;
+        float pitch = session.camPitch;
+        float zoom = session.camZoom;
+        float panX = session.panX;
+        float panY = session.panY;
+
+        // If Master Architect Agent requested a targeted per-module screenshot, temporarily frame that module & anchor!
+        PonderCaptureCoordinator.CaptureRequest agentReq = session.pendingAgentCapture;
+        if (agentReq != null) {
+            PonderCaptureCoordinator.CameraPose pose = PonderCaptureCoordinator.computePose(
+                    agentReq.preset(), agentReq.worldFocusBox(), agentReq.worldTargetAnchor(), agentReq.anchorFacing());
+            centerX = pose.focusWorldX();
+            centerY = pose.focusWorldY();
+            centerZ = pose.focusWorldZ();
+            maxDim = pose.focusMaxDim();
+            yaw = pose.yaw();
+            pitch = pose.pitch();
+            zoom = pose.zoom();
+            panX = 0.0f;
+            panY = 0.0f;
+            activeAgentCapturePose = pose;
+            renderedAgentCaptureThisFrame = true;
+        }
+
         float baseScale = (Math.min(vpW, vpH - 72) * 0.54f) / maxDim;
-        float scale = baseScale * session.camZoom;
+        float scale = baseScale * zoom;
 
         PoseStack poseStack = graphics.pose();
         poseStack.pushPose();
-        poseStack.translate(vpX + vpW * 0.5f + session.panX, vpY + (vpH - 36) * 0.52f + session.panY, 450.0f);
+        poseStack.translate(vpX + vpW * 0.5f + panX, vpY + (vpH - 36) * 0.52f + panY, 450.0f);
         poseStack.scale(scale, -scale, scale);
-        poseStack.mulPose(Axis.XP.rotationDegrees(session.camPitch));
-        poseStack.mulPose(Axis.YP.rotationDegrees(session.camYaw));
+        poseStack.mulPose(Axis.XP.rotationDegrees(pitch));
+        poseStack.mulPose(Axis.YP.rotationDegrees(yaw));
         poseStack.translate(-centerX, -centerY, -centerZ);
 
         RenderSystem.enableDepthTest();

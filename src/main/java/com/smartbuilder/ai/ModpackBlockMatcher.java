@@ -51,10 +51,15 @@ public final class ModpackBlockMatcher {
 
     public enum Scope {
         SURVIVAL,
-        ALL_VANILLA;
+        ALL_VANILLA,
+        ALL_MODPACK;
 
         public Scope next() {
-            return this == SURVIVAL ? ALL_VANILLA : SURVIVAL;
+            return switch (this) {
+                case SURVIVAL -> ALL_VANILLA;
+                case ALL_VANILLA -> ALL_MODPACK;
+                case ALL_MODPACK -> SURVIVAL;
+            };
         }
     }
 
@@ -85,10 +90,19 @@ public final class ModpackBlockMatcher {
     private record BlockEntry(
             Block block,
             ResourceLocation id,
+            String familyKey,
             boolean isVanilla,
             int r, int g, int b,
             BlockShape shape,
             TextureFeel feel
+    ) {}
+
+    public record TagMaterialSelection(
+            String partTag,
+            String familyKey,
+            Map<BlockShape, List<Block>> blocksByShape,
+            boolean approximateColor,
+            String provenanceNote
     ) {}
 
     private static final Map<BlockShape, List<BlockEntry>> BY_SHAPE = new EnumMap<>(BlockShape.class);
@@ -121,10 +135,137 @@ public final class ModpackBlockMatcher {
             int b = rgb & 0xFF;
             boolean isVanilla = "minecraft".equals(id.getNamespace());
             TextureFeel feel = detectTextureFeel(block, state, id);
+            String familyKey = extractMaterialFamily(id);
 
-            BY_SHAPE.get(shape).add(new BlockEntry(block, id, isVanilla, r, g, b, shape, feel));
+            BY_SHAPE.get(shape).add(new BlockEntry(block, id, familyKey, isVanilla, r, g, b, shape, feel));
         }
         initialized = true;
+    }
+
+    /**
+     * Extracts a normalized material family key so BLOCK + STAIRS + SLAB + WALL + FENCE
+     * belonging to the same material series (vanilla or modded) are grouped together.
+     * Examples:
+     *   minecraft:deepslate_brick_stairs -> minecraft:deepslate_brick
+     *   minecraft:deepslate_bricks       -> minecraft:deepslate_brick
+     *   minecraft:spruce_planks          -> minecraft:spruce
+     *   minecraft:spruce_stairs          -> minecraft:spruce
+     */
+    public static String extractMaterialFamily(ResourceLocation id) {
+        String p = id.getPath().toLowerCase(Locale.ROOT);
+        String[] suffixes = {
+                "_stairs", "_slab", "_wall", "_fence_gate", "_fence",
+                "_trapdoor", "_door", "_planks", "_log", "_wood",
+                "_stem", "_hyphae", "_carpet", "_wool", "_glass_pane",
+                "_glass", "_tiles", "_tile", "_bricks", "_brick"
+        };
+        for (String suf : suffixes) {
+            if (p.endsWith(suf) && p.length() > suf.length()) {
+                if ("_bricks".equals(suf) || "_brick".equals(suf)) {
+                    p = p.substring(0, p.length() - suf.length()) + "_brick";
+                } else if ("_tiles".equals(suf) || "_tile".equals(suf)) {
+                    p = p.substring(0, p.length() - suf.length()) + "_tile";
+                } else {
+                    p = p.substring(0, p.length() - suf.length());
+                }
+                break;
+            }
+        }
+        if (p.startsWith("stripped_")) {
+            p = p.substring("stripped_".length());
+        }
+        return id.getNamespace() + ":" + p;
+    }
+
+    public static boolean isTopFaceFocusedTag(String partTag) {
+        if (partTag == null) return false;
+        String t = partTag.toLowerCase(Locale.ROOT);
+        return t.contains("roof") || t.contains("floor") || t.contains("path")
+                || t.contains("terrace") || t.contains("ground") || t.contains("plaza")
+                || t.contains("deck") || t.contains("bridge") || t.contains("stair")
+                || t.contains("grass") || t.contains("courtyard");
+    }
+
+    /**
+     * Coherent material-family matcher (Sections 3 & 4 of Master Architect Spec):
+     * For a single partTag used across multiple shapes (e.g., roof_main with BLOCK + STAIRS + SLAB),
+     * prefers a single compatible material family using linear-RGB top/side surface colors!
+     */
+    public static TagMaterialSelection matchCoherentFamilyForTag(
+            String partTag,
+            Set<BlockShape> shapes,
+            String hexColor,
+            TextureFeel preferredFeel,
+            Scope scope,
+            @Nullable Player player,
+            boolean variation
+    ) {
+        ensureInitialized();
+        boolean preferTopFace = isTopFaceFocusedTag(partTag);
+        int[] targetRgb = parseHexRgb(hexColor);
+        int topK = variation ? 3 : 1;
+
+        // Gather family candidates across all series-capable shapes used by this tag
+        Set<BlockShape> familyShapes = new HashSet<>();
+        for (BlockShape s : shapes) {
+            if (s == BlockShape.BLOCK || s == BlockShape.STAIRS || s == BlockShape.SLAB
+                    || s == BlockShape.WALL || s == BlockShape.FENCE || s == BlockShape.TRAPDOOR
+                    || s == BlockShape.DOOR || s == BlockShape.PILLAR) {
+                familyShapes.add(s);
+            }
+        }
+
+        String bestFamily = null;
+        if (familyShapes.size() >= 2) {
+            Map<String, Map<BlockShape, BlockEntry>> families = new java.util.HashMap<>();
+            for (BlockShape s : familyShapes) {
+                List<BlockEntry> pool = new ArrayList<>();
+                addFiltered(pool, BY_SHAPE.get(s), scope);
+                for (BlockEntry e : pool) {
+                    families.computeIfAbsent(e.familyKey(), k -> new EnumMap<>(BlockShape.class))
+                            .putIfAbsent(s, e);
+                }
+            }
+
+            double bestScore = Double.POSITIVE_INFINITY;
+            for (Map.Entry<String, Map<BlockShape, BlockEntry>> fe : families.entrySet()) {
+                Map<BlockShape, BlockEntry> covered = fe.getValue();
+                if (covered.size() < 2) continue;
+                int missing = familyShapes.size() - covered.size();
+                double avgDist = 0.0;
+                for (BlockEntry entry : covered.values()) {
+                    avgDist += entryScore(entry, targetRgb, preferredFeel, preferTopFace);
+                }
+                avgDist /= covered.size();
+                // Reward full family coverage heavily so stairs + slabs + blocks stay visually unified
+                double totalScore = avgDist + missing * 18000.0;
+                if (totalScore < bestScore) {
+                    bestScore = totalScore;
+                    bestFamily = fe.getKey();
+                }
+            }
+        }
+
+        Map<BlockShape, List<Block>> resolved = new EnumMap<>(BlockShape.class);
+        boolean anyApprox = false;
+        StringBuilder notes = new StringBuilder();
+        if (bestFamily != null) {
+            notes.append("family=").append(bestFamily);
+        } else {
+            notes.append("per_shape_match");
+        }
+
+        for (BlockShape shape : shapes) {
+            List<Block> chosen = matchBlocksByShapeInternal(
+                    shape, hexColor, preferredFeel, scope, player, topK, preferTopFace, bestFamily);
+            resolved.put(shape, chosen);
+            if (!chosen.isEmpty()) {
+                BlockSurfaceColorIndex.SurfaceColor sc = BlockSurfaceColorIndex.getSurfaceColor(chosen.get(0));
+                if (sc.approximate()) anyApprox = true;
+            }
+        }
+
+        return new TagMaterialSelection(partTag, bestFamily != null ? bestFamily : "mixed", resolved, anyApprox, notes.toString());
     }
 
     private static boolean isExcludedBlock(Block block, ResourceLocation id) {
@@ -133,15 +274,20 @@ public final class ModpackBlockMatcher {
             return true;
         }
         String p = id.getPath();
-        if (p.contains("air") || p.contains("command") || p.contains("structure") || p.contains("jigsaw")
-                || p.contains("barrier") || p.contains("spawner") || p.contains("tnt") || p.contains("bed")
-                || p.contains("shulker") || p.contains("infested") || p.contains("ore") || p.contains("piston")
+        if (p.equals("air") || p.endsWith("_air") || p.contains("command") || p.contains("structure") || p.contains("jigsaw")
+                || p.contains("barrier") || p.contains("spawner") || p.contains("tnt")
+                || p.equals("bed") || p.endsWith("_bed")
+                || p.contains("shulker") || p.contains("infested")
+                || p.endsWith("_ore") || p.contains("_ore_")
+                || p.contains("piston")
                 || p.contains("hopper") || p.contains("chest") || p.contains("furnace") || p.contains("button")
                 || p.contains("pressure_plate") || p.contains("sign") || p.contains("banner") || p.contains("coral")
-                || p.contains("ice") || p.contains("sand") && !p.contains("sandstone") || p.contains("gravel")
+                || p.equals("ice") || p.endsWith("_ice")
+                || (p.contains("sand") && !p.contains("sandstone")) || p.contains("gravel")
                 || p.contains("powder") || p.contains("anvil") || p.contains("sculk") || p.contains("portal")
                 || p.contains("fire") || p.contains("water") || p.contains("lava") || p.contains("cake")
-                || p.contains("rail") || p.contains("candle") || p.contains("head") || p.contains("skull")
+                || p.equals("rail") || p.endsWith("_rail")
+                || p.contains("candle") || p.endsWith("_head") || p.endsWith("_wall_head") || p.contains("skull")
                 || p.contains("sapling") || p.contains("waxed_") || p.contains("glazed_terracotta")
                 || p.contains("farmland") || p.contains("dirt_path") || p.contains("sponge")
                 || p.contains("dropper") || p.contains("dispenser") || p.contains("observer")
@@ -238,6 +384,19 @@ public final class ModpackBlockMatcher {
             @Nullable Player player,
             int topK
     ) {
+        return matchBlocksByShapeInternal(shape, hexColor, preferredFeel, scope, player, topK, false, null);
+    }
+
+    private static List<Block> matchBlocksByShapeInternal(
+            BlockShape shape,
+            String hexColor,
+            TextureFeel preferredFeel,
+            Scope scope,
+            @Nullable Player player,
+            int topK,
+            boolean preferTopFace,
+            @Nullable String preferredFamily
+    ) {
         ensureInitialized();
 
         // Universal single-purpose shapes
@@ -274,11 +433,11 @@ public final class ModpackBlockMatcher {
             return List.of(defaultFallback(shape));
         }
 
-        // Sort by perceptual RGB distance + texture feel bonus (matching feel gets strong preference)
+        // Sort by sampled surface linear-RGB distance + texture feel + coherent family preference
         pool.sort(Comparator.comparingDouble(e -> {
-            double dist = colorDistanceSq(rgb[0], rgb[1], rgb[2], e.r(), e.g(), e.b());
-            if (preferredFeel != TextureFeel.ANY && e.feel() != preferredFeel) {
-                dist += 22000.0; // strong penalty for wrong material texture feel
+            double dist = entryScore(e, rgb, preferredFeel, preferTopFace);
+            if (preferredFamily != null && preferredFamily.equals(e.familyKey())) {
+                dist -= 60000.0; // strict coherent family preference so stairs/slabs/blocks stay unified
             }
             return dist;
         }));
@@ -288,6 +447,18 @@ public final class ModpackBlockMatcher {
             results.add(pool.get(i).block());
         }
         return results;
+    }
+
+    private static double entryScore(BlockEntry e, int[] targetRgb, TextureFeel preferredFeel, boolean preferTopFace) {
+        BlockSurfaceColorIndex.SurfaceColor sc = BlockSurfaceColorIndex.getSurfaceColor(e.block());
+        int er = preferTopFace ? sc.topR() : sc.sideR();
+        int eg = preferTopFace ? sc.topG() : sc.sideG();
+        int eb = preferTopFace ? sc.topB() : sc.sideB();
+        double dist = colorDistanceSq(targetRgb[0], targetRgb[1], targetRgb[2], er, eg, eb);
+        if (preferredFeel != TextureFeel.ANY && e.feel() != preferredFeel) {
+            dist += 22000.0; // strong penalty for wrong material texture feel
+        }
+        return dist;
     }
 
     /**
@@ -360,7 +531,7 @@ public final class ModpackBlockMatcher {
     ) {
         if (source == null) return;
         for (BlockEntry entry : source) {
-            if (!entry.isVanilla()) continue;
+            if (scope != Scope.ALL_MODPACK && !entry.isVanilla()) continue;
             if (scope == Scope.SURVIVAL && !isSurvivalCommonBlock(entry.id().getPath())) continue;
             target.add(entry);
         }

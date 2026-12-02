@@ -179,8 +179,8 @@ public final class BlueprintDslCompiler {
     }
 
     /**
-     * Stage 2 Painted renderer: maps each (partTag, BlockShape) pair to the closest real block
-     * matching the exact geometry + material texture feel + RGB hex color in the active Modpack scope.
+     * Stage 2 Painted renderer: maps each (partTag, BlockShape) pair to a coherent material family
+     * matching the exact geometry + material texture feel + sampled surface RGB in the active scope.
      */
     public static Map<BlockPos, BlockState> renderPainted(
             Map<BlockPos, VoxelScriptEngine.TaggedVoxel> voxels,
@@ -188,8 +188,42 @@ public final class BlueprintDslCompiler {
             ModpackBlockMatcher.Scope scope,
             @Nullable Player player
     ) {
-        Map<String, List<Block>> candidateCache = new HashMap<>();
+        return renderPaintedWithProvenance(voxels, palette, scope, player).blocks();
+    }
 
+    public record CompiledPaintResult(
+            Map<BlockPos, BlockState> blocks,
+            Map<String, ModpackBlockMatcher.TagMaterialSelection> selections,
+            List<String> adjacencyWarnings
+    ) {}
+
+    public static CompiledPaintResult renderPaintedWithProvenance(
+            Map<BlockPos, VoxelScriptEngine.TaggedVoxel> voxels,
+            Map<String, PaletteEntry> palette,
+            ModpackBlockMatcher.Scope scope,
+            @Nullable Player player
+    ) {
+        // 1. Collect all shapes used per partTag so multi-shape parts pick a coherent family
+        Map<String, java.util.Set<BlockShape>> shapesByTag = new HashMap<>();
+        for (VoxelScriptEngine.TaggedVoxel tv : voxels.values()) {
+            if (tv.shape() == BlockShape.AIR || tv.shape() == BlockShape.DECOR) continue;
+            shapesByTag.computeIfAbsent(tv.partTag(), k -> new java.util.LinkedHashSet<>()).add(tv.shape());
+        }
+
+        Map<String, ModpackBlockMatcher.TagMaterialSelection> selections = new LinkedHashMap<>();
+        for (Map.Entry<String, java.util.Set<BlockShape>> e : shapesByTag.entrySet()) {
+            String tag = e.getKey();
+            PaletteEntry pe = palette.get(tag);
+            String hex = pe != null ? pe.hexColor() : "#A89880";
+            ModpackBlockMatcher.TextureFeel feel = pe != null
+                    ? pe.feel()
+                    : ModpackBlockMatcher.TextureFeel.parse(guessFeelName(tag));
+            boolean variation = pe != null && pe.variation();
+            selections.put(tag, ModpackBlockMatcher.matchCoherentFamilyForTag(
+                    tag, e.getValue(), hex, feel, scope, player, variation));
+        }
+
+        // 2. Resolve each voxel to its BlockState
         Map<BlockPos, BlockState> out = new HashMap<>(voxels.size());
         for (Map.Entry<BlockPos, VoxelScriptEngine.TaggedVoxel> e : voxels.entrySet()) {
             BlockPos pos = e.getKey();
@@ -207,21 +241,35 @@ public final class BlueprintDslCompiler {
             }
 
             PaletteEntry pe = palette.get(tv.partTag());
-            String hex = pe != null ? pe.hexColor() : "#A89880";
-            ModpackBlockMatcher.TextureFeel feel = pe != null
-                    ? pe.feel()
-                    : ModpackBlockMatcher.TextureFeel.parse(guessFeelName(tv.partTag()));
             boolean variation = pe != null && pe.variation();
-
-            String cacheKey = tv.partTag() + "|" + tv.shape().name();
-            List<Block> candidates = candidateCache.computeIfAbsent(cacheKey, k ->
-                    ModpackBlockMatcher.matchBlocksByShape(tv.shape(), hex, feel, scope, player, variation ? 3 : 1));
+            ModpackBlockMatcher.TagMaterialSelection sel = selections.get(tv.partTag());
+            List<Block> candidates = (sel != null && sel.blocksByShape().containsKey(tv.shape()))
+                    ? sel.blocksByShape().get(tv.shape())
+                    : List.of(Blocks.STONE_BRICKS);
 
             BlockState state = ModpackBlockMatcher.resolveVoxelState(
                     candidates, variation, pos.getX(), pos.getY(), pos.getZ(), tv);
             out.put(pos, state);
         }
-        return out;
+
+        // 3. Adjacency-aware check (doors, hanging lanterns, fences/walls connection hints)
+        List<String> warnings = new ArrayList<>();
+        for (Map.Entry<BlockPos, VoxelScriptEngine.TaggedVoxel> e : voxels.entrySet()) {
+            BlockPos pos = e.getKey();
+            VoxelScriptEngine.TaggedVoxel tv = e.getValue();
+            if (tv.shape() == BlockShape.LANTERN && tv.openOrHanging()) {
+                BlockState above = out.get(pos.above());
+                if (above == null || above.isAir()) {
+                    warnings.add("Hanging lantern at " + pos.toShortString() + " has no ceiling/chain directly above.");
+                }
+            } else if (tv.shape() == BlockShape.DOOR && !tv.topHalf()) {
+                BlockState below = out.get(pos.below());
+                if (below != null && below.isAir()) {
+                    warnings.add("Door base at " + pos.toShortString() + " sits on air.");
+                }
+            }
+        }
+        return new CompiledPaintResult(out, selections, warnings);
     }
 
     /**

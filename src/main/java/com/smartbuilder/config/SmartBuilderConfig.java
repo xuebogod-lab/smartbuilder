@@ -26,7 +26,12 @@ public class SmartBuilderConfig {
         public final ModConfigSpec.ConfigValue<String> modelName;
         public final ModConfigSpec.DoubleValue temperature;
         public final ModConfigSpec.IntValue requestTimeoutSeconds;
-        public final ModConfigSpec.IntValue masterAgentMaxRefinements;
+        public final ModConfigSpec.IntValue masterAgentMaxApiCalls;
+        public final ModConfigSpec.IntValue masterAgentMaxTotalTokens;
+        public final ModConfigSpec.IntValue masterAgentTaskTimeoutSeconds;
+        public final ModConfigSpec.IntValue masterAgentMaxGeoRetries;
+        public final ModConfigSpec.IntValue masterAgentMaxPaintRetries;
+        public final ModConfigSpec.BooleanValue masterAgentEnableVisualReview;
 
         public Client(ModConfigSpec.Builder builder) {
             builder.comment("SmartBuilder AI Client Settings (OpenAI-compatible Chat Completions API)")
@@ -52,9 +57,29 @@ public class SmartBuilderConfig {
                     .comment("HTTP request timeout in seconds (default 1200 = 20 minutes, range 15-3600)")
                     .defineInRange("requestTimeoutSeconds", 1200, 15, 3600);
 
-            masterAgentMaxRefinements = builder
-                    .comment("Maximum automatic self-critique & repair passes for the Master Builder Wand Agent (0 = single pass, 1-2 = auto-inspect & polish)")
-                    .defineInRange("masterAgentMaxRefinements", 1, 0, 2);
+            masterAgentMaxApiCalls = builder
+                    .comment("Maximum total LLM API calls per Master Architect task (plan + modules + paint + visual reviews + retries)")
+                    .defineInRange("masterAgentMaxApiCalls", 20, 2, 100);
+
+            masterAgentMaxTotalTokens = builder
+                    .comment("Maximum cumulative token budget (prompt + completion) per Master Architect task")
+                    .defineInRange("masterAgentMaxTotalTokens", 180000, 10000, 2000000);
+
+            masterAgentTaskTimeoutSeconds = builder
+                    .comment("Overall wall-clock deadline (seconds) for one Master Architect task")
+                    .defineInRange("masterAgentTaskTimeoutSeconds", 600, 30, 3600);
+
+            masterAgentMaxGeoRetries = builder
+                    .comment("Maximum geometry repair retries per module")
+                    .defineInRange("masterAgentMaxGeoRetries", 1, 0, 3);
+
+            masterAgentMaxPaintRetries = builder
+                    .comment("Maximum color/material repair retries per module")
+                    .defineInRange("masterAgentMaxPaintRetries", 1, 0, 3);
+
+            masterAgentEnableVisualReview = builder
+                    .comment("Enable automatic Ponder per-module screenshot capture & multimodal vision review (requires vision-capable model)")
+                    .define("masterAgentEnableVisualReview", true);
 
             builder.pop();
         }

@@ -1,25 +1,31 @@
 package com.smartbuilder.client;
 
 import com.smartbuilder.ai.BlueprintDslCompiler;
+import com.smartbuilder.ai.MasterArchitectAgent;
 import com.smartbuilder.ai.ModpackBlockMatcher;
 import com.smartbuilder.ai.OpenAiArchitectClient;
 import com.smartbuilder.ai.SmartBuilderDebugLog;
 import com.smartbuilder.ai.VoxelScriptEngine;
 import com.smartbuilder.ai.WorldContextExtractor;
+import com.smartbuilder.ai.master.PonderCaptureCoordinator;
 import com.smartbuilder.data.SelectionBox;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
+import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.state.BlockState;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * Persists the active 3D Ponder preview, AI conversation, undo history,
@@ -52,6 +58,15 @@ public class PonderSessionState {
     @Nullable
     public VoxelScriptEngine.ScriptResult currentShape = null;
     public Map<String, BlueprintDslCompiler.PaletteEntry> currentPalette = new LinkedHashMap<>();
+    @Nullable
+    public Map<BlockPos, BlockState> compiledMasterBlocks = null;
+    @Nullable
+    public volatile PonderCaptureCoordinator.CaptureRequest pendingAgentCapture = null;
+    @Nullable
+    private MasterArchitectAgent.ActiveTask activeMasterTask = null;
+    @Nullable
+    private String activeMasterTaskId = null;
+    public String activeModuleStatus = "";
 
     public boolean whiteboxMode = true;
     public ModpackBlockMatcher.Scope paletteScope = ModpackBlockMatcher.Scope.SURVIVAL;
@@ -166,11 +181,107 @@ public class PonderSessionState {
         lastLineWasStream = false;
         chatLog.add(Component.literal(prefix + prompt).withStyle(ChatFormatting.WHITE));
         isThinking = true;
+        activeModuleStatus = masterMode ? "总设计师规划中..." : "";
         notifyUiRefresh();
 
-        notifyGameChat("已开始后台生成造型（可随时关闭界面继续游玩，完成后将通知你）", ChatFormatting.GRAY);
-
         Level level = Minecraft.getInstance().level;
+        if (masterMode) {
+            if (activeMasterTask != null) {
+                activeMasterTask.cancel();
+            }
+            notifyGameChat("已启动大师建筑 Agent（总图规划 → 模块建模/地形体检 → 配色 → Ponder 定点验收）", ChatFormatting.LIGHT_PURPLE);
+
+            PonderCaptureCoordinator.CaptureGateway gateway = new PonderCaptureCoordinator.CaptureGateway() {
+                @Override
+                public CompletableFuture<PonderCaptureCoordinator.CaptureResult> capture(
+                        String taskId, String moduleId, int candidateVersion,
+                        PonderCaptureCoordinator.CameraPreset preset, SelectionBox worldFocusBox,
+                        @Nullable BlockPos worldTargetAnchor, String anchorFacing,
+                        boolean includeSurroundingTerrain, Map<BlockPos, BlockState> previewInnerBlocks
+                ) {
+                    CompletableFuture<PonderCaptureCoordinator.CaptureResult> fut = new CompletableFuture<>();
+                    Minecraft.getInstance().execute(() -> {
+                        if (!taskId.equals(activeMasterTaskId)) {
+                            fut.complete(new PonderCaptureCoordinator.CaptureResult(
+                                    moduleId, candidateVersion, preset, 45f, 28f, 1f, null, "任务已过期/取消"));
+                            return;
+                        }
+                        if (!(Minecraft.getInstance().screen instanceof PonderPreviewScreen)) {
+                            fut.complete(new PonderCaptureCoordinator.CaptureResult(
+                                    moduleId, candidateVersion, preset, 45f, 28f, 1f, null, "Ponder 窗口未打开"));
+                            return;
+                        }
+                        compiledMasterBlocks = new HashMap<>(previewInnerBlocks);
+                        whiteboxMode = false;
+                        activeModuleStatus = "取景评审: " + moduleId + " v" + candidateVersion + " (" + preset.name() + ")";
+                        pendingAgentCapture = new PonderCaptureCoordinator.CaptureRequest(
+                                taskId, moduleId, candidateVersion, preset, worldFocusBox,
+                                worldTargetAnchor, anchorFacing, includeSurroundingTerrain,
+                                previewInnerBlocks, fut
+                        );
+                        notifyUiRefresh();
+                    });
+                    return fut;
+                }
+
+                @Override
+                public void publishLivePreview(
+                        String statusLabel,
+                        Map<BlockPos, BlockState> compositeCompiledBlocks,
+                        VoxelScriptEngine.ScriptResult compositeVoxels,
+                        Map<String, BlueprintDslCompiler.PaletteEntry> palette
+                ) {
+                    Minecraft.getInstance().execute(() -> {
+                        activeModuleStatus = statusLabel;
+                        currentShape = compositeVoxels;
+                        currentPalette = new LinkedHashMap<>(palette);
+                        compiledMasterBlocks = new HashMap<>(compositeCompiledBlocks);
+                        whiteboxMode = compositeCompiledBlocks.isEmpty();
+                        notifyUiRefresh();
+                    });
+                }
+            };
+
+            MasterArchitectAgent.ActiveTask task = MasterArchitectAgent.launchMasterTask(
+                    aiClient,
+                    prompt,
+                    screenshotBase64,
+                    innerBox,
+                    soloMode,
+                    level,
+                    paletteScope,
+                    Minecraft.getInstance().player,
+                    gateway,
+                    this::handleProgressCallback
+            );
+            activeMasterTask = task;
+            activeMasterTaskId = task.taskId();
+            final String launchedTaskId = task.taskId();
+
+            task.future().whenComplete((plan, error) -> Minecraft.getInstance().execute(() -> {
+                if (!launchedTaskId.equals(activeMasterTaskId)) {
+                    return; // Discard late results from cancelled/superseded task!
+                }
+                isThinking = false;
+                lastLineWasStream = false;
+                pendingAgentCapture = null;
+                activeModuleStatus = "";
+                activeMasterTask = null;
+                if (error != null) {
+                    Throwable cause = error.getCause() != null ? error.getCause() : error;
+                    SmartBuilderDebugLog.logError("Master Agent error", cause);
+                    String errText = "大师建筑 Agent 失败: " + cause.getMessage();
+                    chatLog.add(Component.literal(errText).withStyle(ChatFormatting.RED));
+                    notifyGameChat(errText, ChatFormatting.RED);
+                } else {
+                    applyShapePlan(plan);
+                }
+                notifyUiRefresh();
+            }));
+            return;
+        }
+
+        notifyGameChat("已开始后台生成造型（可随时关闭界面继续游玩，完成后将通知你）", ChatFormatting.GRAY);
         aiClient.requestShapeScript(prompt, screenshotBase64, level, this::handleProgressCallback)
                 .whenComplete((plan, error) -> Minecraft.getInstance().execute(() -> {
                     isThinking = false;
@@ -189,7 +300,8 @@ public class PonderSessionState {
     }
 
     private void applyShapePlan(OpenAiArchitectClient.ShapePlan plan) {
-        if (plan.scriptResult().voxels().isEmpty()) {
+        if (plan.scriptResult().voxels().isEmpty()
+                && (plan.compiledBlocks() == null || plan.compiledBlocks().isEmpty())) {
             String warn = "警告：AI 脚本执行后生成了 0 个有效方块（越界丢弃 "
                     + plan.scriptResult().outOfBoundsCount() + " 个，未知函数 "
                     + plan.scriptResult().unknownFunctions() + "）";
@@ -201,8 +313,11 @@ public class PonderSessionState {
         pushUndoSnapshot();
         currentTitle = plan.title();
         currentShape = plan.scriptResult();
+        compiledMasterBlocks = plan.compiledBlocks() != null ? new HashMap<>(plan.compiledBlocks()) : null;
         if (plan.optionalPalette() != null && !plan.optionalPalette().isEmpty()) {
-            currentPalette = plan.optionalPalette();
+            currentPalette = new LinkedHashMap<>(plan.optionalPalette());
+            whiteboxMode = false;
+        } else if (compiledMasterBlocks != null && !compiledMasterBlocks.isEmpty()) {
             whiteboxMode = false;
         } else if (currentPalette.isEmpty()) {
             whiteboxMode = true;
@@ -214,8 +329,8 @@ public class PonderSessionState {
                     plan.scriptResult().usedTags().size(), plan.scriptResult().voxels().size())
                     .withStyle(ChatFormatting.AQUA));
         }
-        notifyGameChat("白模「" + plan.title() + "」已生成完毕（共 " + plan.scriptResult().voxels().size()
-                + " 个体素）！右键建筑权杖即可查看成果或进行 AI 涂装。", ChatFormatting.GREEN);
+        notifyGameChat((masterMode ? "大师建筑「" : "白模「") + plan.title() + "」已就绪（共 "
+                + plan.scriptResult().voxels().size() + " 个体素）！打开预览即可确认并生成蓝图。", ChatFormatting.GREEN);
         playCompletionDing();
     }
 
@@ -244,6 +359,7 @@ public class PonderSessionState {
                     } else {
                         pushUndoSnapshot();
                         currentPalette = paintPlan.palette();
+                        compiledMasterBlocks = null; // Re-compile from updated palette
                         whiteboxMode = false;
                         chatLog.add(Component.literal("[涂装完成] " + paintPlan.summary()).withStyle(ChatFormatting.GREEN));
                         notifyGameChat("AI 涂装已完成（" + paintPlan.palette().size()
@@ -279,6 +395,7 @@ public class PonderSessionState {
         this.currentTitle = snap.title();
         this.currentShape = snap.shape();
         this.currentPalette = new LinkedHashMap<>(snap.palette());
+        this.compiledMasterBlocks = null;
         this.whiteboxMode = snap.whiteboxMode();
         this.aiClient.rollbackHistoryTo(snap.aiHistorySize());
         chatLog.add(Component.translatable("screen.smartbuilder.ponder.undone").withStyle(ChatFormatting.YELLOW));
@@ -287,10 +404,23 @@ public class PonderSessionState {
     }
 
     public void clearAll() {
+        if (activeMasterTask != null) {
+            activeMasterTask.cancel();
+            activeMasterTask = null;
+        }
+        activeMasterTaskId = null;
+        if (pendingAgentCapture != null) {
+            pendingAgentCapture.future().complete(new PonderCaptureCoordinator.CaptureResult(
+                    pendingAgentCapture.moduleId(), pendingAgentCapture.candidateVersion(),
+                    pendingAgentCapture.preset(), 45f, 28f, 1f, null, "会话已清空"));
+            pendingAgentCapture = null;
+        }
         pushUndoSnapshot();
         isThinking = false;
         lastLineWasStream = false;
+        activeModuleStatus = "";
         currentShape = null;
+        compiledMasterBlocks = null;
         currentPalette.clear();
         currentTitle = "AI Architecture";
         whiteboxMode = true;

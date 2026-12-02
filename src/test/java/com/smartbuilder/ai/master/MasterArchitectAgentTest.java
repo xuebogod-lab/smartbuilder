@@ -1,0 +1,443 @@
+package com.smartbuilder.ai.master;
+
+import com.smartbuilder.ai.BlueprintDslCompiler;
+import com.smartbuilder.ai.BlockSurfaceColorIndex;
+import com.smartbuilder.ai.ModpackBlockMatcher;
+import com.smartbuilder.ai.OpenAiArchitectClient;
+import com.smartbuilder.ai.VoxelScriptEngine;
+import com.smartbuilder.data.SelectionBox;
+import net.minecraft.SharedConstants;
+import net.minecraft.core.BlockPos;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.Bootstrap;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockState;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * Automated verification suite covering Section 8 acceptance scenarios of
+ * SmartBuilder Master Architect Agent Specification:
+ * 1. DAG validation & cycle detection
+ * 2. Flat-ground & slope terrain adaptation, floating & exposed-wall rejection, measured anchor drift, layer retraction
+ * 3. Material family coherence & surface color cache reload invalidation
+ * 4. Targeted Ponder capture + Geometry vs Color rework separation
+ * 5. No-progress stopping rule, capture timeout resilience, and global API call budget cutoff.
+ */
+class MasterArchitectAgentTest {
+
+    @BeforeAll
+    static void bootstrapMinecraftRegistries() {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+    }
+
+    // ==================== 1. MasterPlan DAG Validation & Cycle Detection ====================
+
+    @Test
+    void masterPlanRejectsCyclesAndUnknownReferences() {
+        SelectionBox box = new SelectionBox(BlockPos.ZERO, new BlockPos(31, 31, 31));
+        TerrainSnapshot flat = TerrainSnapshot.synthetic(32, 32, 32, (x, z) -> 1);
+
+        String cyclicJson = """
+                {
+                  "title": "Cyclic Test",
+                  "summary": "bad plan",
+                  "global_style": "stone",
+                  "modules": [
+                    {"id": "a", "name": "A", "bounds": {"min_x":0,"min_y":0,"min_z":0,"max_x":10,"max_y":10,"max_z":10}, "depends_on": ["b"]},
+                    {"id": "b", "name": "B", "bounds": {"min_x":11,"min_y":0,"min_z":0,"max_x":20,"max_y":10,"max_z":10}, "depends_on": ["a"]}
+                  ]
+                }
+                """;
+        MasterPlan plan = MasterPlan.parse(cyclicJson, 1, box, flat);
+        MasterPlan.ValidationResult res = MasterPlan.validateAndToposort(plan, box);
+        assertFalse(res.valid(), "Cyclic dependency must fail validation");
+        assertTrue(res.errors().stream().anyMatch(e -> e.contains("Cyclic dependency")), "Must report cycle: " + res.errors());
+    }
+
+    // ==================== 2. Terrain Adaptation, Rejection, Anchor Drift & Layer Retraction ====================
+
+    @Test
+    void rejectsFloatingAndExposedTallPedestalWhileAcceptingLowFlatTerrace() {
+        SelectionBox box = new SelectionBox(BlockPos.ZERO, new BlockPos(31, 31, 31));
+        TerrainSnapshot flat = TerrainSnapshot.synthetic(32, 32, 32, (x, z) -> 1);
+        LayeredVoxelStore store = new LayeredVoxelStore(flat);
+        LayeredVoxelStore.LayeredSiteView view = store.createReadOnlyUpstreamView("terrace");
+
+        MasterPlan.ModuleBounds bounds = new MasterPlan.ModuleBounds(4, 0, 4, 24, 16, 24);
+        MasterPlan.TerrainConstraint flatConstraint = new MasterPlan.TerrainConstraint(
+                "flat_grounded", 2, 2, 2, 4, false, true);
+        MasterPlan.ModuleSpec mod = new MasterPlan.ModuleSpec(
+                "terrace", "Terrace", "Low flat base", bounds, List.of(), List.of(),
+                List.of(new MasterPlan.AnchorSpec("terrace_entry", 14, 3, 20, "terrace", "south")),
+                flatConstraint, List.of("Grounded low base"), "SLOPE_FOOT_CLOSEUP");
+
+        // Case A: Floating candidate -> MUST BE REJECTED
+        String floatingJs = "box(8, 8, 8, 18, 9, 18, 'foundation');";
+        RhinoModuleExecutor.ModuleExecResult floatExec = RhinoModuleExecutor.execute(floatingJs, mod, box, view);
+        ModuleGeometryValidator.ValidationReport floatReport = ModuleGeometryValidator.validate(mod, floatExec, box, view);
+        assertFalse(floatReport.passed(), "Floating platform must be rejected");
+        assertTrue(floatReport.issues().stream().anyMatch(i -> "FLOATING_STRUCTURE".equals(i.code())));
+
+        // Case B: Grounded at bottom, but 6-block tall exposed pedestal on flat grass -> MUST BE REJECTED
+        String tallPedestalJs = "box(6, 2, 6, 20, 7, 20, 'foundation');";
+        RhinoModuleExecutor.ModuleExecResult tallExec = RhinoModuleExecutor.execute(tallPedestalJs, mod, box, view);
+        ModuleGeometryValidator.ValidationReport tallReport = ModuleGeometryValidator.validate(mod, tallExec, box, view);
+        assertFalse(tallReport.passed(), "6-block tall exposed pedestal on flat grass must be rejected");
+        assertTrue(tallReport.issues().stream().anyMatch(i ->
+                "EXPOSED_WALL_EXCEEDED".equals(i.code()) || "FILL_THICKNESS_EXCEEDED".equals(i.code())),
+                "Expected exposed wall or fill rejection, got: " + tallReport.issues());
+
+        // Case C: Low 1-block stepped terrace grounded directly on flat grass (y=2, origY=1) -> MUST PASS
+        String lowTerraceJs = """
+                box(8, 2, 8, 20, 2, 20, 'foundation');
+                setAnchor('terrace_entry', 14, 3, 20, 'terrace', 'south');
+                """;
+        RhinoModuleExecutor.ModuleExecResult lowExec = RhinoModuleExecutor.execute(lowTerraceJs, mod, box, view);
+        ModuleGeometryValidator.ValidationReport lowReport = ModuleGeometryValidator.validate(mod, lowExec, box, view);
+        assertTrue(lowReport.passed(), "Low 1-block terrace on flat grass should pass, issues: " + lowReport.issues());
+        assertEquals(3, lowReport.measuredAnchors().get("terrace_entry").y());
+    }
+
+    @Test
+    void slopeRejectsFlatTallCliffAndAcceptsSteppedTerraces() {
+        SelectionBox box = new SelectionBox(BlockPos.ZERO, new BlockPos(31, 31, 31));
+        // Terrain rises steadily from z=24 (y=1) to z=8 (y=9)
+        TerrainSnapshot slope = TerrainSnapshot.synthetic(32, 32, 32, (x, z) -> Math.max(1, Math.min(9, 1 + (24 - z) / 2)));
+        LayeredVoxelStore store = new LayeredVoxelStore(slope);
+        LayeredVoxelStore.LayeredSiteView view = store.createReadOnlyUpstreamView("slope_terrace");
+
+        MasterPlan.ModuleBounds bounds = new MasterPlan.ModuleBounds(6, 0, 6, 24, 20, 24);
+        MasterPlan.TerrainConstraint slopeConstraint = new MasterPlan.TerrainConstraint(
+                "sloped_terraced", 3, 3, 3, 4, false, false);
+        MasterPlan.ModuleSpec mod = new MasterPlan.ModuleSpec(
+                "slope_terrace", "Slope Terrace", "Stepped mountain terrace", bounds, List.of(), List.of(),
+                List.of(), slopeConstraint, List.of(), "SLOPE_FOOT_CLOSEUP");
+
+        // Flat cliff pedestal filled from origGroundY up to y=9 all the way to z=22 (8-block exposed cliff!) -> REJECT
+        String flatCliffJs = """
+                for (var x = 8; x <= 22; x++) {
+                  for (var z = 8; z <= 22; z++) {
+                    var g = origGroundY(x, z);
+                    for (var y = g + 1; y <= 9; y++) set(x, y, z, 'terrace');
+                  }
+                }
+                """;
+        ModuleGeometryValidator.ValidationReport cliffReport = ModuleGeometryValidator.validate(
+                mod, RhinoModuleExecutor.execute(flatCliffJs, mod, box, view), box, view);
+        assertFalse(cliffReport.passed(), "Un-terraced tall retaining cliff on slope must be rejected");
+
+        // Stepped terraces following slope contour (only 1-2 blocks above local ground!) -> PASS
+        String steppedJs = """
+                for (var x = 8; x <= 22; x++) {
+                  for (var z = 8; z <= 22; z++) {
+                    var g = origGroundY(x, z);
+                    var stepTop = g + 1;
+                    set(x, stepTop, z, 'terrace');
+                  }
+                }
+                """;
+        ModuleGeometryValidator.ValidationReport steppedReport = ModuleGeometryValidator.validate(
+                mod, RhinoModuleExecutor.execute(steppedJs, mod, box, view), box, view);
+        assertTrue(steppedReport.passed(), "Stepped terrace following slope should pass, issues: " + steppedReport.issues());
+    }
+
+    @Test
+    void measuredAnchorDriftPropagatesToDownstreamRoadAndLayerRetractionRemovesOldEaves() {
+        SelectionBox box = new SelectionBox(BlockPos.ZERO, new BlockPos(31, 31, 31));
+        TerrainSnapshot flat = TerrainSnapshot.synthetic(32, 32, 32, (x, z) -> 1);
+        LayeredVoxelStore store = new LayeredVoxelStore(flat);
+
+        // 1. Terrace planned at y=3, but script builds it 1 block HIGHER (solid blocks at y=2..3 -> footY = 4!)
+        MasterPlan.ModuleBounds terraceBounds = new MasterPlan.ModuleBounds(8, 0, 8, 22, 16, 20);
+        MasterPlan.ModuleSpec terraceMod = new MasterPlan.ModuleSpec(
+                "terrace", "Terrace", "Raised pad", terraceBounds, List.of(), List.of(),
+                List.of(new MasterPlan.AnchorSpec("terrace_entry", 15, 3, 20, "terrace", "south")),
+                new MasterPlan.TerrainConstraint("flat_grounded", 2, 3, 3, 4, false, true),
+                List.of(), "OBLIQUE_OVERVIEW");
+
+        String terraceJs = """
+                box(10, 2, 10, 20, 3, 20, 'foundation');
+                stairs(15, 2, 21, 'stair_stone', 'north', 'bottom');
+                """;
+        // Note: stairs at z=21 is outside terraceBounds (maxZ=20), so keep step inside bounds at z=20 and deck z=10..19:
+        String terraceJsClean = """
+                box(10, 2, 10, 20, 3, 19, 'foundation');
+                box(10, 2, 20, 20, 2, 20, 'foundation');
+                box(14, 3, 20, 16, 3, 20, 'foundation');
+                """;
+        RhinoModuleExecutor.ModuleExecResult tExec = RhinoModuleExecutor.execute(terraceJsClean, terraceMod, box, store.createReadOnlyUpstreamView("terrace"));
+        ModuleGeometryValidator.ValidationReport tRep = ModuleGeometryValidator.validate(terraceMod, tExec, box, store.createReadOnlyUpstreamView("terrace"));
+        // Verify measured anchor snapped to ACTUAL realized footY=4 (1 block higher than planned y=3!)
+        assertEquals(4, tRep.measuredAnchors().get("terrace_entry").y(), "Validator must snap anchor to actual realized surface + 1");
+
+        store.commitCandidate(new LayeredVoxelStore.ModuleLayer(
+                "terrace", 1, terraceJsClean, tExec.voxels(), tRep.measuredAnchors(), Map.of(), Map.of(), 1L, 1L));
+
+        // 2. Downstream road reads upstream anchor("terrace_entry").y -> MUST see actual measured y = 4!
+        MasterPlan.ModuleBounds roadBounds = new MasterPlan.ModuleBounds(12, 0, 21, 18, 10, 26);
+        MasterPlan.ModuleSpec roadMod = new MasterPlan.ModuleSpec(
+                "road", "Approach Road", "Stairs to terrace", roadBounds, List.of("terrace"),
+                List.of("terrace_entry"), List.of(new MasterPlan.AnchorSpec("road_top", 15, 3, 21, "road", "north")),
+                new MasterPlan.TerrainConstraint("flat_grounded", 2, 3, 3, 4, false, true),
+                List.of(), "ENTRANCE_FRONT");
+
+        String roadJs = """
+                var a = anchor('terrace_entry');
+                // Build step directly to actual measured height a.y - 1 (which is 3, NOT planned 2!)
+                box(14, 2, 21, 16, a.y - 1, 21, 'stair_stone');
+                box(14, 2, 22, 16, 2, 23, 'path_stone');
+                setAnchor('road_top', 15, a.y, 21, 'road', 'north');
+                """;
+        LayeredVoxelStore.LayeredSiteView roadView = store.createReadOnlyUpstreamView("road");
+        RhinoModuleExecutor.ModuleExecResult rExec = RhinoModuleExecutor.execute(roadJs, roadMod, box, roadView);
+        assertTrue(rExec.voxels().containsKey(new BlockPos(15, 3, 21)),
+                "Downstream road must read actual measured terrace height (y=4 -> step at y=3)");
+
+        // 3. Test layer retraction: roof v1 places eaves at z=20, v2 shortens eaves to z=19 -> z=20 MUST vanish!
+        MasterPlan.ModuleBounds gateBounds = new MasterPlan.ModuleBounds(10, 2, 10, 20, 15, 21);
+        MasterPlan.ModuleSpec gateMod = new MasterPlan.ModuleSpec(
+                "gate", "Gate", "Gatehouse", gateBounds, List.of("terrace"), List.of(), List.of(),
+                new MasterPlan.TerrainConstraint("flat_grounded", 2, 3, 3, 4, false, false),
+                List.of(), "ENTRANCE_FRONT");
+
+        String gateV1 = "box(12, 8, 18, 18, 8, 21, 'roof_main');";
+        String gateV2 = "box(12, 8, 18, 18, 8, 19, 'roof_main');";
+        RhinoModuleExecutor.ModuleExecResult g1 = RhinoModuleExecutor.execute(gateV1, gateMod, box, store.createReadOnlyUpstreamView("gate"));
+        store.commitCandidate(new LayeredVoxelStore.ModuleLayer("gate", 1, gateV1, g1.voxels(), Map.of(), Map.of(), Map.of(), 10L, 10L));
+        assertTrue(store.compositeVoxels(false).containsKey(new BlockPos(15, 8, 21)), "v1 eave should exist at z=21");
+
+        RhinoModuleExecutor.ModuleExecResult g2 = RhinoModuleExecutor.execute(gateV2, gateMod, box, store.createReadOnlyUpstreamView("gate"));
+        store.commitCandidate(new LayeredVoxelStore.ModuleLayer("gate", 2, gateV2, g2.voxels(), Map.of(), Map.of(), Map.of(), 20L, 20L));
+        assertFalse(store.compositeVoxels(false).containsKey(new BlockPos(15, 8, 21)), "v2 shortened eave must cleanly retract old z=21 blocks");
+        assertTrue(store.compositeVoxels(false).containsKey(new BlockPos(15, 8, 19)), "v2 eave at z=19 must remain");
+    }
+
+    // ==================== 3. Material Family Coherence & Texture Cache Reload ====================
+
+    @Test
+    void coherentFamilyMatchingUnifiesRoofStairsSlabsAndBlocksAndInvalidatesCacheOnReload() {
+        assertEquals("minecraft:deepslate_brick", ModpackBlockMatcher.extractMaterialFamily(ResourceLocation.parse("minecraft:deepslate_bricks")));
+        assertEquals("minecraft:deepslate_brick", ModpackBlockMatcher.extractMaterialFamily(ResourceLocation.parse("minecraft:deepslate_brick_stairs")));
+        assertEquals("minecraft:deepslate_brick", ModpackBlockMatcher.extractMaterialFamily(ResourceLocation.parse("minecraft:deepslate_brick_slab")));
+        assertEquals("minecraft:spruce", ModpackBlockMatcher.extractMaterialFamily(ResourceLocation.parse("minecraft:spruce_planks")));
+        assertEquals("minecraft:spruce", ModpackBlockMatcher.extractMaterialFamily(ResourceLocation.parse("minecraft:spruce_stairs")));
+
+        // Match a roof tag using BLOCK + STAIRS + SLAB -> should pick a coherent family across all 3 shapes!
+        ModpackBlockMatcher.TagMaterialSelection sel = ModpackBlockMatcher.matchCoherentFamilyForTag(
+                "roof_main",
+                Set.of(VoxelScriptEngine.BlockShape.BLOCK, VoxelScriptEngine.BlockShape.STAIRS, VoxelScriptEngine.BlockShape.SLAB),
+                "#3B3F46",
+                ModpackBlockMatcher.TextureFeel.STONE,
+                ModpackBlockMatcher.Scope.ALL_VANILLA,
+                null,
+                false
+        );
+        Block bBlock = sel.blocksByShape().get(VoxelScriptEngine.BlockShape.BLOCK).get(0);
+        Block bStairs = sel.blocksByShape().get(VoxelScriptEngine.BlockShape.STAIRS).get(0);
+        Block bSlab = sel.blocksByShape().get(VoxelScriptEngine.BlockShape.SLAB).get(0);
+        assertEquals(
+                ModpackBlockMatcher.extractMaterialFamily(net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(bStairs)),
+                ModpackBlockMatcher.extractMaterialFamily(net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(bSlab)),
+                "Roof stairs and slabs must come from the same coherent material family"
+        );
+        assertNotNull(bBlock);
+
+        // Verify resource reload bumps cache version cleanly
+        int vBefore = BlockSurfaceColorIndex.getResourceVersion();
+        BlockSurfaceColorIndex.invalidateOnResourceReload();
+        assertEquals(vBefore + 1, BlockSurfaceColorIndex.getResourceVersion());
+
+        // Verify linear RGB math round-trip
+        double lin = BlockSurfaceColorIndex.srgbToLinear(0.5);
+        assertEquals(0.5, BlockSurfaceColorIndex.linearToSrgb(lin), 1e-5);
+    }
+
+    // ==================== 4. Targeted Ponder Capture + Geometry & Color Rework Isolation ====================
+
+    @Test
+    void orchestratorRoutesVisualGeometryAndColorReworkIndependentlyWithSameCamera() {
+        SelectionBox box = new SelectionBox(BlockPos.ZERO, new BlockPos(31, 31, 31));
+        TerrainSnapshot flat = TerrainSnapshot.synthetic(32, 32, 32, (x, z) -> 1);
+
+        List<String> captureLog = new ArrayList<>();
+        AtomicInteger llmStep = new AtomicInteger(0);
+        AtomicInteger scriptCalls = new AtomicInteger(0);
+        AtomicInteger paintCalls = new AtomicInteger(0);
+
+        // Scripted mock LLM simulating Section 8 Test Case 3:
+        // 1) Plan (1 module: gate)
+        // 2) Gate JS v1 -> passes local check, painted -> Ponder capture #1 -> Vision returns GEOMETRY_ISSUE (eave overhang too low)
+        // 3) Gate JS v2 (ONLY geometry reworked, palette reused!) -> Ponder capture #2 (same ENTRANCE_FRONT, new version!) -> Vision returns COLOR_ISSUE (roof too light)
+        // 4) Gate Paint v2 (ONLY roof_main repainted, NO new script call!) -> Ponder capture #3 (same ENTRANCE_FRONT!) -> Vision returns PASS
+        // 5) Panorama capture -> Vision returns PASS
+        MasterArchitectOrchestrator.LlmGateway mockLlm = (msgs, userText, img, cb) -> {
+            int step = llmStep.incrementAndGet();
+            String sys = msgs.get(0).content();
+            if (sys.contains("Chief Architect")) {
+                String plan = """
+                        {
+                          "title": "Mountain Gate Test",
+                          "summary": "Gate test",
+                          "global_style": "Dark slate & warm wood",
+                          "shared_part_tags": {"roof_main": "dark slate roof", "wall_main": "stone"},
+                          "modules": [{
+                            "id": "gate",
+                            "name": "Mountain Gate",
+                            "purpose": "Entrance gate",
+                            "bounds": {"min_x": 8, "min_y": 0, "min_z": 8, "max_x": 22, "max_y": 14, "max_z": 22},
+                            "depends_on": [],
+                            "input_anchors": [],
+                            "output_anchors": [{"name": "gate_entry", "x": 15, "y": 2, "z": 18, "role": "entrance", "facing": "south"}],
+                            "terrain_constraint": {"support_mode": "flat_grounded", "max_cut_depth": 2, "max_fill_thickness": 2, "max_exposed_wall_height": 2, "max_exposed_wall_run": 4, "allow_floating": false, "require_ground_access": true},
+                            "acceptance_criteria": ["Clear doorway", "Dark roof tiles"],
+                            "camera_preset": "ENTRANCE_FRONT"
+                          }]
+                        }
+                        """;
+                return CompletableFuture.completedFuture(new OpenAiArchitectClient.LlmCallResult(plan, 300, 200, true, 10));
+            }
+            if (sys.contains("Procedural Voxel Architect")) {
+                int sc = scriptCalls.incrementAndGet();
+                String js = (sc == 1)
+                        ? "```js\nbox(12, 2, 16, 13, 6, 16, 'wall_main');\nbox(17, 2, 16, 18, 6, 16, 'wall_main');\nbox(12, 7, 15, 18, 7, 17, 'roof_main');\nsetAnchor('gate_entry', 15, 2, 18, 'entrance', 'south');\n```"
+                        : "```js\nbox(12, 2, 16, 13, 7, 16, 'wall_main');\nbox(17, 2, 16, 18, 7, 16, 'wall_main');\nbox(12, 8, 15, 18, 8, 17, 'roof_main');\nstairs(12, 8, 18, 'roof_main', 'north', 'bottom');\nsetAnchor('gate_entry', 15, 2, 18, 'entrance', 'south');\n```";
+                return CompletableFuture.completedFuture(new OpenAiArchitectClient.LlmCallResult(js, 400, 150, true, 10));
+            }
+            if (sys.contains("Architectural Colorist")) {
+                int pc = paintCalls.incrementAndGet();
+                String pal = (pc == 1)
+                        ? "{\"palette\": {\"wall_main\": {\"color\": \"#A8A8A8\", \"texture\": \"stone\", \"variation\": false}, \"roof_main\": {\"color\": \"#E0E0E0\", \"texture\": \"stone\", \"variation\": false}}}"
+                        : "{\"palette\": {\"roof_main\": {\"color\": \"#262B33\", \"texture\": \"stone\", \"variation\": false}}}";
+                return CompletableFuture.completedFuture(new OpenAiArchitectClient.LlmCallResult(pal, 200, 100, true, 10));
+            }
+            if (sys.contains("Visual Reviewer")) {
+                if (userText.contains("FULL PANORAMA")) {
+                    return CompletableFuture.completedFuture(new OpenAiArchitectClient.LlmCallResult("{\"verdict\":\"PASS\"}", 500, 40, true, 10));
+                }
+                if (scriptCalls.get() == 1) {
+                    return CompletableFuture.completedFuture(new OpenAiArchitectClient.LlmCallResult(
+                            "{\"verdict\":\"GEOMETRY_ISSUE\",\"module_id\":\"gate\",\"issue\":\"Roof eave too low\",\"fix\":\"Raise roof by 1 block\"}",
+                            500, 80, true, 10));
+                }
+                if (paintCalls.get() == 1) {
+                    return CompletableFuture.completedFuture(new OpenAiArchitectClient.LlmCallResult(
+                            "{\"verdict\":\"COLOR_ISSUE\",\"module_id\":\"gate\",\"part_tags\":[\"roof_main\"],\"issue\":\"Roof tiles too light\",\"fix\":\"Make roof_main dark slate\"}",
+                            500, 80, true, 10));
+                }
+                return CompletableFuture.completedFuture(new OpenAiArchitectClient.LlmCallResult("{\"verdict\":\"PASS\"}", 500, 40, true, 10));
+            }
+            throw new AssertionError("Unexpected LLM call at step " + step);
+        };
+
+        PonderCaptureCoordinator.CaptureGateway mockCapture = (tId, mId, ver, preset, focus, anc, f, terr, blks) -> {
+            captureLog.add(mId + ":v" + ver + ":" + preset.name());
+            return CompletableFuture.completedFuture(new PonderCaptureCoordinator.CaptureResult(
+                    mId, ver, preset, 14f, 16f, 1.45f, "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB", null));
+        };
+
+        MasterArchitectOrchestrator orch = new MasterArchitectOrchestrator(
+                box, flat, mockLlm, mockCapture,
+                new MasterArchitectOrchestrator.Options(
+                        new AgentBudgetTracker.Config(20, 180_000, 60_000L, 2, 2, 1),
+                        ModpackBlockMatcher.Scope.ALL_VANILLA, true, 2_000L, null),
+                null
+        );
+
+        MasterArchitectOrchestrator.MasterRunResult res = orch.run("Build a mountain gate", null);
+        assertEquals(List.of("gate"), res.acceptedModuleIds());
+        assertEquals(2, scriptCalls.get(), "Geometry rework must call script exactly twice (initial + 1 geo fix, NOT during color fix!)");
+        assertEquals(2, paintCalls.get(), "Color rework must repaint only affected tag after geometry rework");
+        assertTrue(captureLog.stream().filter(s -> s.startsWith("gate:") && s.endsWith(":ENTRANCE_FRONT")).count() >= 3,
+                "All 3 module reviews must re-capture from the same ENTRANCE_FRONT camera preset: " + captureLog);
+        assertFalse(res.compiledBlocks().isEmpty(), "Single-source compiled BlockStates must be non-empty");
+    }
+
+    // ==================== 5. No-Progress Stop, Capture Timeout & Global Budget Cutoff ====================
+
+    @Test
+    void stopsImmediatelyOnNoProgressAndRespectsGlobalBudgetAndCaptureTimeout() {
+        SelectionBox box = new SelectionBox(BlockPos.ZERO, new BlockPos(31, 31, 31));
+        TerrainSnapshot flat = TerrainSnapshot.synthetic(32, 32, 32, (x, z) -> 1);
+
+        // Case A: Mock LLM repeats the exact same floating script forever -> No-progress rule MUST stop after 2nd identical attempt!
+        AtomicInteger callsA = new AtomicInteger(0);
+        MasterArchitectOrchestrator.LlmGateway repeatBadLlm = (msgs, userText, img, cb) -> {
+            callsA.incrementAndGet();
+            String sys = msgs.get(0).content();
+            if (sys.contains("Chief Architect")) {
+                String plan = """
+                        {"title":"Loop Test","summary":"test","global_style":"stone","modules":[{
+                          "id":"m1","name":"M1","purpose":"test",
+                          "bounds":{"min_x":4,"min_y":0,"min_z":4,"max_x":20,"max_y":15,"max_z":20},
+                          "depends_on":[],"input_anchors":[],"output_anchors":[],
+                          "terrain_constraint":{"support_mode":"flat_grounded","allow_floating":false,"require_ground_access":false}
+                        }]}
+                        """;
+                return CompletableFuture.completedFuture(new OpenAiArchitectClient.LlmCallResult(plan, 100, 100, true, 5));
+            }
+            // Always return the EXACT same floating script
+            return CompletableFuture.completedFuture(new OpenAiArchitectClient.LlmCallResult(
+                    "```js\nbox(8, 10, 8, 14, 12, 14, 'wall_main');\n```", 100, 50, true, 5));
+        };
+
+        PonderCaptureCoordinator.CaptureGateway timeoutCapture = (tId, mId, ver, preset, focus, anc, f, terr, blks) ->
+                new CompletableFuture<>(); // Never completes -> triggers timeout fallback!
+
+        MasterArchitectOrchestrator orchA = new MasterArchitectOrchestrator(
+                box, flat, repeatBadLlm, timeoutCapture,
+                new MasterArchitectOrchestrator.Options(
+                        new AgentBudgetTracker.Config(15, 100_000, 30_000L, 3, 2, 1),
+                        ModpackBlockMatcher.Scope.SURVIVAL, true, 500L, null),
+                null
+        );
+        MasterArchitectOrchestrator.MasterRunResult resA = orchA.run("test", null);
+        assertTrue(resA.acceptedModuleIds().isEmpty());
+        assertTrue(resA.pendingModulesWithReasons().containsKey("m1"));
+        assertTrue(callsA.get() <= 3, "No-progress detector must stop repeating retries early (actual calls=" + callsA.get() + ")");
+
+        // Case B: Tight global API budget (maxApiCalls = 3) with 2 modules -> accepts m1, stops cleanly on m2, preserves m1!
+        MasterArchitectOrchestrator.LlmGateway twoModLlm = (msgs, userText, img, cb) -> {
+            String sys = msgs.get(0).content();
+            if (sys.contains("Chief Architect")) {
+                String plan = """
+                        {"title":"Budget Test","summary":"2 modules","global_style":"stone","modules":[
+                          {"id":"m1","name":"M1","purpose":"base","bounds":{"min_x":4,"min_y":0,"min_z":4,"max_x":14,"max_y":8,"max_z":14},"depends_on":[],"input_anchors":[],"output_anchors":[],"terrain_constraint":{"support_mode":"flat_grounded","allow_floating":false,"require_ground_access":false}},
+                          {"id":"m2","name":"M2","purpose":"tower","bounds":{"min_x":16,"min_y":0,"min_z":4,"max_x":26,"max_y":12,"max_z":14},"depends_on":["m1"],"input_anchors":[],"output_anchors":[],"terrain_constraint":{"support_mode":"flat_grounded","allow_floating":false,"require_ground_access":false}}
+                        ]}
+                        """;
+                return CompletableFuture.completedFuture(new OpenAiArchitectClient.LlmCallResult(plan, 100, 100, true, 5));
+            }
+            if (sys.contains("Procedural Voxel Architect")) {
+                return CompletableFuture.completedFuture(new OpenAiArchitectClient.LlmCallResult(
+                        "```js\nbox(6, 2, 6, 12, 2, 12, 'foundation');\n```", 100, 50, true, 5));
+            }
+            return CompletableFuture.completedFuture(new OpenAiArchitectClient.LlmCallResult(
+                    "{\"palette\":{\"foundation\":{\"color\":\"#707478\",\"texture\":\"stone\",\"variation\":false}}}", 80, 40, true, 5));
+        };
+
+        MasterArchitectOrchestrator orchB = new MasterArchitectOrchestrator(
+                box, flat, twoModLlm, timeoutCapture, // capture timeout MUST NOT crash or hang!
+                new MasterArchitectOrchestrator.Options(
+                        new AgentBudgetTracker.Config(3, 100_000, 30_000L, 1, 1, 1),
+                        ModpackBlockMatcher.Scope.SURVIVAL, true, 500L, null),
+                null
+        );
+        MasterArchitectOrchestrator.MasterRunResult resB = orchB.run("2 modules", null);
+        assertEquals(3, orchB.budget().getApiCallsUsed(), "Must strictly obey maxApiCalls=3");
+        assertTrue(resB.stoppedByBudgetOrTimeout(), "Must report budget stop");
+        assertEquals(List.of("m1"), resB.acceptedModuleIds(), "Already-accepted module m1 must be preserved on budget stop");
+        assertTrue(resB.pendingModulesWithReasons().containsKey("m2"), "Unfinished module m2 must be listed with stop reason");
+        assertFalse(resB.compiledBlocks().isEmpty(), "Accepted m1 compiled blocks must remain available for preview & blueprint");
+    }
+}

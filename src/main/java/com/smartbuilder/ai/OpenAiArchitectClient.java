@@ -39,13 +39,32 @@ public class OpenAiArchitectClient {
 
     public record ChatMessage(String role, String content) {}
 
+    public record LlmCallResult(
+            String content,
+            int promptTokens,
+            int completionTokens,
+            boolean usageReported,
+            long elapsedMs
+    ) {}
+
     public record ShapePlan(
             String title,
             String summary,
             String script,
             VoxelScriptEngine.ScriptResult scriptResult,
-            @Nullable Map<String, BlueprintDslCompiler.PaletteEntry> optionalPalette
-    ) {}
+            @Nullable Map<String, BlueprintDslCompiler.PaletteEntry> optionalPalette,
+            @Nullable Map<net.minecraft.core.BlockPos, net.minecraft.world.level.block.state.BlockState> compiledBlocks
+    ) {
+        public ShapePlan(
+                String title,
+                String summary,
+                String script,
+                VoxelScriptEngine.ScriptResult scriptResult,
+                @Nullable Map<String, BlueprintDslCompiler.PaletteEntry> optionalPalette
+        ) {
+            this(title, summary, script, scriptResult, optionalPalette, null);
+        }
+    }
 
     public record PaintPlan(
             String summary,
@@ -375,6 +394,15 @@ public class OpenAiArchitectClient {
         }
     }
 
+    public CompletableFuture<LlmCallResult> sendDetailedCompletion(
+            List<ChatMessage> priorMessages,
+            String userText,
+            @Nullable String screenshotBase64,
+            @Nullable Consumer<String> progressCallback
+    ) {
+        return sendChatCompletionDetailed(priorMessages, userText, screenshotBase64, progressCallback);
+    }
+
     CompletableFuture<String> sendRawCompletion(
             List<ChatMessage> priorMessages,
             String userText,
@@ -385,6 +413,16 @@ public class OpenAiArchitectClient {
     }
 
     private CompletableFuture<String> sendChatCompletion(
+            List<ChatMessage> priorMessages,
+            String userText,
+            @Nullable String screenshotBase64,
+            @Nullable Consumer<String> progressCallback
+    ) {
+        return sendChatCompletionDetailed(priorMessages, userText, screenshotBase64, progressCallback)
+                .thenApply(LlmCallResult::content);
+    }
+
+    private CompletableFuture<LlmCallResult> sendChatCompletionDetailed(
             List<ChatMessage> priorMessages,
             String userText,
             @Nullable String screenshotBase64,
@@ -404,14 +442,21 @@ public class OpenAiArchitectClient {
         payload.addProperty("model", model);
         payload.addProperty("temperature", temperature);
         payload.addProperty("stream", true);
+        JsonObject streamOpts = new JsonObject();
+        streamOpts.addProperty("include_usage", true);
+        payload.add("stream_options", streamOpts);
 
         JsonArray messagesArr = new JsonArray();
+        int estimatedPromptChars = 0;
         for (ChatMessage msg : priorMessages) {
             JsonObject m = new JsonObject();
             m.addProperty("role", msg.role());
             m.addProperty("content", msg.content());
             messagesArr.add(m);
+            estimatedPromptChars += msg.content() != null ? msg.content().length() : 0;
         }
+        estimatedPromptChars += userText != null ? userText.length() : 0;
+        final int estPromptTokens = Math.max(1, estimatedPromptChars / 3) + (screenshotBase64 != null && !screenshotBase64.isEmpty() ? 1000 : 0);
 
         JsonObject userMsgObj = new JsonObject();
         userMsgObj.addProperty("role", "user");
@@ -438,8 +483,8 @@ public class OpenAiArchitectClient {
         payload.add("messages", messagesArr);
 
         byte[] bodyBytes = payload.toString().getBytes(StandardCharsets.UTF_8);
-
         int effectiveTimeoutSec = Math.max(15, timeoutSec);
+        long startMs = System.currentTimeMillis();
 
         return CompletableFuture.supplyAsync(() -> {
             HttpURLConnection conn = null;
@@ -471,12 +516,15 @@ public class OpenAiArchitectClient {
                     throw new RuntimeException("HTTP " + status + ": " + truncate(errBody, 240));
                 }
 
-                report(progressCallback, "[1.5/4] 已连接服务器 (HTTP 200)，等待模型输出...");
+                report(progressCallback, "[STREAM]已连接服务器 (HTTP 200)，等待模型输出...");
 
                 StringBuilder contentBuilder = new StringBuilder();
                 StringBuilder reasoningBuilder = new StringBuilder();
                 StringBuilder rawFallback = new StringBuilder();
                 boolean isSse = false;
+                boolean usageReported = false;
+                int promptTokens = estPromptTokens;
+                int completionTokens = 0;
                 long lastReportMs = System.currentTimeMillis();
 
                 try (BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
@@ -491,6 +539,17 @@ public class OpenAiArchitectClient {
                             if ("[DONE]".equals(data)) break;
                             try {
                                 JsonObject chunk = JsonParser.parseString(data).getAsJsonObject();
+                                if (chunk.has("usage") && chunk.get("usage").isJsonObject()) {
+                                    JsonObject u = chunk.getAsJsonObject("usage");
+                                    if (u.has("prompt_tokens") && !u.get("prompt_tokens").isJsonNull()) {
+                                        promptTokens = u.get("prompt_tokens").getAsInt();
+                                        usageReported = true;
+                                    }
+                                    if (u.has("completion_tokens") && !u.get("completion_tokens").isJsonNull()) {
+                                        completionTokens = u.get("completion_tokens").getAsInt();
+                                        usageReported = true;
+                                    }
+                                }
                                 JsonArray choices = chunk.getAsJsonArray("choices");
                                 if (choices != null && !choices.isEmpty()) {
                                     JsonObject c0 = choices.get(0).getAsJsonObject();
@@ -513,7 +572,7 @@ public class OpenAiArchitectClient {
                             if (now - lastReportMs >= 2000) {
                                 lastReportMs = now;
                                 if (contentBuilder.length() > 0) {
-                                    report(progressCallback, "[STREAM]正在接收建筑脚本... 已生成 " + contentBuilder.length() + " 字");
+                                    report(progressCallback, "[STREAM]正在接收输出... 已生成 " + contentBuilder.length() + " 字");
                                 } else if (reasoningBuilder.length() > 0) {
                                     report(progressCallback, "[STREAM]AI 深度思考中... 已思考 " + reasoningBuilder.length() + " 字");
                                 }
@@ -529,25 +588,44 @@ public class OpenAiArchitectClient {
                             truncate(reasoningBuilder.toString(), 2000));
                 }
 
+                long elapsedMs = System.currentTimeMillis() - startMs;
                 if (isSse) {
                     String finalContent = contentBuilder.toString();
                     if (finalContent.isBlank()) {
                         throw new RuntimeException("AI stream ended with empty content (reasoning chars: " + reasoningBuilder.length() + ")");
                     }
-                    return finalContent;
+                    if (!usageReported) {
+                        completionTokens = Math.max(1, (finalContent.length() + reasoningBuilder.length()) / 3);
+                    }
+                    return new LlmCallResult(finalContent, promptTokens, completionTokens, usageReported, elapsedMs);
                 }
 
                 // Non-streaming JSON fallback
                 String respBody = rawFallback.toString();
                 JsonObject body = JsonParser.parseString(respBody).getAsJsonObject();
+                if (body.has("usage") && body.get("usage").isJsonObject()) {
+                    JsonObject u = body.getAsJsonObject("usage");
+                    if (u.has("prompt_tokens") && !u.get("prompt_tokens").isJsonNull()) {
+                        promptTokens = u.get("prompt_tokens").getAsInt();
+                        usageReported = true;
+                    }
+                    if (u.has("completion_tokens") && !u.get("completion_tokens").isJsonNull()) {
+                        completionTokens = u.get("completion_tokens").getAsInt();
+                        usageReported = true;
+                    }
+                }
                 JsonArray choices = body.getAsJsonArray("choices");
                 if (choices == null || choices.isEmpty()) {
                     SmartBuilderDebugLog.logSection("EMPTY AI CHOICES", respBody);
                     throw new RuntimeException("AI returned empty choices");
                 }
-                return choices.get(0).getAsJsonObject()
+                String msgContent = choices.get(0).getAsJsonObject()
                         .getAsJsonObject("message")
                         .get("content").getAsString();
+                if (!usageReported) {
+                    completionTokens = Math.max(1, msgContent.length() / 3);
+                }
+                return new LlmCallResult(msgContent, promptTokens, completionTokens, usageReported, elapsedMs);
             } catch (Throwable t) {
                 SmartBuilderDebugLog.logError("HTTP request failed", t);
                 throw (t instanceof RuntimeException re) ? re : new RuntimeException(t.getMessage(), t);

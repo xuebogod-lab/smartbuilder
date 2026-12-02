@@ -2,7 +2,6 @@ package com.smartbuilder.network;
 
 import com.smartbuilder.SmartBuilderMod;
 import io.netty.buffer.ByteBuf;
-import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.network.codec.StreamCodec;
@@ -29,8 +28,9 @@ public record CannonProjectilePayload(BlockPos from, BlockPos to) implements Cus
 
     public static void handleOnClient(CannonProjectilePayload payload, IPayloadContext context) {
         context.enqueueWork(() -> {
-            Level level = Minecraft.getInstance().level;
-            if (level == null) return;
+            if (context.player() == null) return;
+            Level level = context.player().level();
+            if (level == null || !level.isClientSide()) return;
 
             double sx = payload.from().getX() + 0.5;
             double sy = payload.from().getY() + 1.05;
