@@ -570,6 +570,74 @@ class MasterArchitectAgentTest {
     }
 
     @Test
+    void fillColumnProtectsAcceptedBlocksAndClearanceAndClipsToBounds() {
+        TerrainSnapshot terrain = TerrainSnapshot.synthetic(8, 8, 8, (x, z) -> 0);
+        LayeredVoxelStore store = new LayeredVoxelStore(terrain);
+        var rock = new VoxelScriptEngine.TaggedVoxel(VoxelScriptEngine.BlockShape.BLOCK, "rock", null, null, false, false);
+        var air = new VoxelScriptEngine.TaggedVoxel(VoxelScriptEngine.BlockShape.AIR, "air", null, null, false, false);
+        store.commitCandidate(new LayeredVoxelStore.ModuleLayer("previous", 1, "",
+                Map.of(new BlockPos(3, 3, 4), rock, new BlockPos(3, 5, 4), air),
+                Map.of(), Map.of(), Map.of(), 0L, 0L));
+        var bounds = new MasterPlan.ModuleBounds(2, 2, 2, 6, 9, 6);
+        var module = new MasterPlan.ModuleSpec("new", "Terrain", "", bounds, List.of(), List.of(), List.of(),
+                new MasterPlan.TerrainConstraint("auto", 0, 0, 0, 0, false, false), List.of(), "OBLIQUE_OVERVIEW");
+        var result = RhinoModuleExecutor.execute("""
+                fillColumn(3, 4, -100, 100, ' ROCK ');
+                fillColumn(3, 4, 3, 3, 'not_written');
+                fillColumn(3, 4, 6, 2, 'empty');
+                fillColumn(0, 4, 2, 6, 'outside');
+                fillColumn(3, 4, 7, 7, 'air');
+                """, module, terrain.innerBox(), store.createReadOnlyUpstreamView("new"));
+        assertEquals(Map.of(new BlockPos(3, 2, 4), rock, new BlockPos(3, 4, 4), rock,
+                new BlockPos(3, 6, 4), rock, new BlockPos(3, 7, 4), air), result.voxels());
+        assertEquals(Set.of("rock"), result.usedTags());
+        assertEquals(Map.of("rock", Set.of(VoxelScriptEngine.BlockShape.BLOCK)), result.tagShapes());
+    }
+
+    @Test
+    void repeatedRhinoLimitAllowsAnotherInPlaceRepairOfChangedDraft(@TempDir Path workspace) throws Exception {
+        TerrainSnapshot terrain = TerrainSnapshot.synthetic(16, 16, 16, (x, z) -> 1);
+        AtomicInteger repairs = new AtomicInteger();
+        String plan = """
+                {"title":"Script limit","global_style":"stone","modules":[
+                  {"id":"landform","name":"Landform","purpose":"Fill terrain"}
+                ]}
+                """;
+        MasterArchitectOrchestrator.LlmGateway llm = (messages, input, img, cb) -> {
+            String system = messages.getFirst().content();
+            if (system.contains("You are the SmartBuilder building agent")) {
+                assertFalse(input.contains("Construction rejected"), input);
+                return CompletableFuture.completedFuture(reply(input.contains("Accepted landform")
+                        ? "{\"action\":\"finish\"}" : buildAction(plan, 0)));
+            }
+            if (system.contains("writing JavaScript")) {
+                assertTrue(system.contains("fillColumn"));
+                return CompletableFuture.completedFuture(reply("```js\nwhile (true) { var first = 1; }\n```"));
+            }
+            if (system.contains("editing a JavaScript candidate")) {
+                int attempt = repairs.incrementAndGet();
+                assertTrue(input.contains("safety instruction limit (100000000)"), input);
+                assertTrue(input.contains("fillColumn"), input);
+                assertTrue(input.contains(attempt == 1 ? "var first" : "var second"), input);
+                String file = input.substring("SCRIPT REPAIR for ".length(), input.indexOf('\n'));
+                String patch = attempt == 1 ? "while (true) { var second = 2; }" : "fillColumn(6, 6, 2, 6, 'rock');";
+                return CompletableFuture.completedFuture(reply(AgentWorkspace.json(Map.of("action", "edit_script", "file", file,
+                        "edits", List.of(Map.of("start_line", 1, "end_line", 1, "replace", patch))))));
+            }
+            return CompletableFuture.completedFuture(reply("{\"palette\":{\"rock\":{\"color\":\"#707478\",\"texture\":\"stone\"}}}"));
+        };
+        PonderCaptureCoordinator.CaptureGateway capture = (job, id, version, preset, focus, anchor, facing, includeTerrain, blocks) ->
+                CompletableFuture.failedFuture(new AssertionError("Visual review is disabled"));
+        var orchestrator = new MasterArchitectOrchestrator(terrain.innerBox(), terrain, llm, capture,
+                new MasterArchitectOrchestrator.Options(new AgentBudgetTracker.Config(12, 100_000, 60_000L, 2, 1, 1),
+                        ModpackBlockMatcher.Scope.SURVIVAL, false, 500L, null, workspace), null);
+        var result = orchestrator.run("Build a small stone landform", null);
+        assertEquals(2, repairs.get());
+        assertEquals(List.of("landform"), result.acceptedModuleIds(), result.summary());
+        assertEquals(5, result.compiledBlocks().size());
+    }
+
+    @Test
     void localRhinoErrorTriggersGeoRepairAndVisionReviewerCanActivelySteerPonderCamera(@TempDir Path workspace) throws Exception {
         String paddingLine = "// Pad the script to exercise paged reads.\n";
         String brokenLine = "undefinedHelperCall(1, 2, 3);";

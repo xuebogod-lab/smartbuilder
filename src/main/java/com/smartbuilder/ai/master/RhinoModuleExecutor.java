@@ -30,7 +30,7 @@ import java.util.regex.Pattern;
  * Sandboxed Mozilla Rhino 1.9.2 module executor (Sections 2 & 3 of Master Architect Spec).
  *
  * Enforces:
- * - Strict ClassShutter (zero host Java access) + 12M instruction watchdog
+ * - Strict ClassShutter (zero host Java access) + instruction and time watchdogs
  * - ES6 const/for-of compatibility preprocessor
  * - Strict module write-bounds enforcement (tracks unauthorized overwrites with exact sample coordinates!)
  * - Read-only access to original terrain + accepted upstream modules + measured upstream anchors
@@ -38,7 +38,9 @@ import java.util.regex.Pattern;
  */
 public final class RhinoModuleExecutor {
 
-    private static final int MAX_INSTRUCTIONS = 100_000_000;
+    private static final int BASE_INSTRUCTIONS = 100_000_000;
+    private static final int MAX_INSTRUCTIONS = 300_000_000;
+    private static final int INSTRUCTIONS_PER_COLUMN = 12_000;
     private static final long MAX_EXEC_MS = 4_000L;
     private static final int WATCHDOG_THRESHOLD = 100_000;
     private static final SandboxContextFactory CONTEXT_FACTORY = new SandboxContextFactory();
@@ -69,7 +71,10 @@ public final class RhinoModuleExecutor {
             cx.setLanguageVersion(Context.VERSION_ES6);
             cx.setInstructionObserverThreshold(WATCHDOG_THRESHOLD);
             cx.setClassShutter(SANDBOX_SHUTTER);
-            cx.resetBudget(MAX_INSTRUCTIONS);
+            // Terrain scripts commonly perform substantial profile math once per XZ column.
+            long columns = (long) innerBox.sizeX() * innerBox.sizeZ();
+            int instructionLimit = (int) Math.clamp(columns * INSTRUCTIONS_PER_COLUMN, BASE_INSTRUCTIONS, MAX_INSTRUCTIONS);
+            cx.resetBudget(instructionLimit);
 
             ScriptableObject scope = cx.initSafeStandardObjects();
 
@@ -85,10 +90,11 @@ public final class RhinoModuleExecutor {
             ScriptableObject.putProperty(scope, "MAX_Z", module.bounds().maxZ());
             ScriptableObject.putProperty(scope, "PI", Math.PI);
 
-            registerApi(scope, canvas);
+            registerApi(scope, canvas, cx);
 
             String prepared = preprocessJsForRhino(jsCode);
             cx.evaluateString(scope, prepared, "module_" + module.id() + ".js", 1, null);
+            cx.checkDeadline();
         } finally {
             Context.exit();
         }
@@ -108,13 +114,25 @@ public final class RhinoModuleExecutor {
 
     private static final ClassShutter SANDBOX_SHUTTER = fullClassName -> false;
 
+    static final class ScriptLimitException extends RuntimeException {
+        private ScriptLimitException(String message) { super(message); }
+    }
+
     private static final class SandboxContext extends Context {
-        private int remaining = MAX_INSTRUCTIONS;
-        private long deadlineMs = Long.MAX_VALUE;
+        private int instructionLimit;
+        private int remaining;
+        private long deadlineNanos;
         SandboxContext(ContextFactory factory) { super(factory); }
-        void resetBudget(int max) {
-            this.remaining = max;
-            this.deadlineMs = System.currentTimeMillis() + MAX_EXEC_MS;
+        void resetBudget(int limit) {
+            this.instructionLimit = limit;
+            this.remaining = limit;
+            this.deadlineNanos = System.nanoTime() + MAX_EXEC_MS * 1_000_000L;
+        }
+
+        void checkDeadline() {
+            if (System.nanoTime() - deadlineNanos >= 0) {
+                throw new ScriptLimitException("Module script exceeded execution time limit (" + MAX_EXEC_MS + "ms)");
+            }
         }
     }
 
@@ -125,11 +143,9 @@ public final class RhinoModuleExecutor {
             SandboxContext scx = (SandboxContext) cx;
             scx.remaining -= count;
             if (scx.remaining <= 0) {
-                throw new RuntimeException("Module script exceeded safety instruction limit (" + MAX_INSTRUCTIONS + ")");
+                throw new ScriptLimitException("Module script exceeded safety instruction limit (" + scx.instructionLimit + ")");
             }
-            if (System.currentTimeMillis() > scx.deadlineMs) {
-                throw new RuntimeException("Module script exceeded execution time limit (" + MAX_EXEC_MS + "ms)");
-            }
+            scx.checkDeadline();
         }
     }
 
@@ -261,14 +277,47 @@ public final class RhinoModuleExecutor {
                 if (sampleOutOfBounds.size() < 8) sampleOutOfBounds.add(new BlockPos(x, y, z));
                 return;
             }
-            String cleanTag = (tag == null || tag.isBlank()) ? "wall" : tag.trim().toLowerCase(Locale.ROOT);
+            String cleanTag = cleanTag(tag);
             if ("air".equals(cleanTag) || shape == BlockShape.AIR) {
                 voxels.put(new BlockPos(x, y, z), new TaggedVoxel(BlockShape.AIR, "air", null, null, false, false));
                 return;
             }
             voxels.put(new BlockPos(x, y, z), new TaggedVoxel(shape, cleanTag, facing, axis, topHalf, openOrHanging));
-            usedTags.add(cleanTag);
-            tagShapes.computeIfAbsent(cleanTag, k -> new LinkedHashSet<>()).add(shape);
+            trackTag(cleanTag, shape);
+        }
+
+        void fillColumn(SandboxContext cx, int x, int z, int bottom, int top, String tag) {
+            if (x < 0 || x >= innerBox.sizeX() || z < 0 || z >= innerBox.sizeZ()
+                    || x < moduleBounds.minX() || x > moduleBounds.maxX()
+                    || z < moduleBounds.minZ() || z > moduleBounds.maxZ()) return;
+
+            int low = Math.max(bottom, Math.max(0, moduleBounds.minY()));
+            int high = Math.min(top, Math.min(innerBox.sizeY() - 1, moduleBounds.maxY()));
+            if (low > high) return;
+
+            String cleanTag = cleanTag(tag);
+            BlockShape shape = "air".equals(cleanTag) ? BlockShape.AIR : BlockShape.BLOCK;
+            TaggedVoxel voxel = new TaggedVoxel(shape, cleanTag, null, null, false, false);
+            Map<BlockPos, TaggedVoxel> upstream = siteView.upstreamVoxels();
+            boolean wrote = false;
+            for (int y = low; y <= high; y++) {
+                if ((y - low) % 256 == 0) cx.checkDeadline();
+                BlockPos pos = new BlockPos(x, y, z);
+                // Protect every accepted edit, including AIR used to reserve clearance.
+                if (upstream.containsKey(pos)) continue;
+                voxels.put(pos, voxel);
+                wrote = true;
+            }
+            if (wrote && shape != BlockShape.AIR) trackTag(cleanTag, shape);
+        }
+
+        private static String cleanTag(String tag) {
+            return (tag == null || tag.isBlank()) ? "wall" : tag.trim().toLowerCase(Locale.ROOT);
+        }
+
+        private void trackTag(String tag, BlockShape shape) {
+            usedTags.add(tag);
+            tagShapes.computeIfAbsent(tag, k -> new LinkedHashSet<>()).add(shape);
         }
 
         @Nullable
@@ -290,7 +339,7 @@ public final class RhinoModuleExecutor {
         });
     }
 
-    private static void registerApi(ScriptableObject scope, ModuleCanvas c) {
+    private static void registerApi(ScriptableObject scope, ModuleCanvas c, SandboxContext cx) {
         // ---- Upstream Read-Only Site & Anchor Queries ----
         def(scope, "groundY", a -> c.siteView.effectiveGroundY(toInt(a, 0), toInt(a, 1)));
         def(scope, "origGroundY", a -> {
@@ -362,6 +411,10 @@ public final class RhinoModuleExecutor {
         };
         def(scope, "box", boxFn);
         def(scope, "fill", boxFn);
+        def(scope, "fillColumn", a -> {
+            c.fillColumn(cx, toInt(a, 0), toInt(a, 1), toInt(a, 2), toInt(a, 3), toStr(a, 4, "wall"));
+            return 0;
+        });
 
         def(scope, "hollowBox", a -> {
             int x1 = Math.min(toInt(a, 0), toInt(a, 3)), x2 = Math.max(toInt(a, 0), toInt(a, 3));

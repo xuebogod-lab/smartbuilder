@@ -736,18 +736,20 @@ public final class MasterArchitectOrchestrator {
                         SmartBuilderDebugLog.logSection("MODULE " + mod.id() + " FAILED JS",
                                 currentScript.length() > 3500 ? currentScript.substring(0, 3500) + "\n...[truncated]" : currentScript);
                         String rawErr = jsErr.getMessage() != null ? jsErr.getMessage() : jsErr.getClass().getSimpleName();
-                        String errSig = "JS_ERR:" + rawErr;
+                        boolean isLimitErr = jsErr instanceof RhinoModuleExecutor.ScriptLimitException;
+                        // Different scripts can hit the same limit while making real progress.
+                        String errSig = isLimitErr ? null : "JS_ERR:" + rawErr;
                         if (budget.recordAndCheckGeoNoProgress(mod.id(), currentScript.hashCode(), errSig)) {
                             return rejectConstruction(mod.id(), "脚本修复无进展，重复报错：" + rawErr);
                         }
-                        boolean isLimitErr = rawErr.contains("instruction limit") || rawErr.contains("time limit");
-                        repairDraftInPlace = !isLimitErr;
+                        repairDraftInPlace = true;
                         if (isLimitErr) {
-                            // Drop bloated DP/search script so repair rewrites cleanly instead of burning tokens patching a broken solver
-                            currentScript = null;
                             pendingGeoFeedback = "Rhino JS execution failed: " + rawErr
-                                    + "\nCRITICAL FIX: Your previous script ran heavy dynamic programming (DP), brute-force candidate search, or deeply nested optimization loops inside the interpreted Rhino sandbox."
-                                    + "\nRewrite from scratch as a CONCISE, DIRECT O(volume) procedural builder (~80-220 lines): NO DP, NO candidate-ranking/search loops, NO nested scoring tables — directly read groundY(x,z)/anchor(name) and draw geometry cleanly!";
+                                    + "\nInspect the saved draft for high-frequency loops and API calls. "
+                                    + "Replace vertical loops around acceptedAt() / box() with fillColumn(x,z,bottom,top,tag) "
+                                    + "once per material band. Compute profile and noise once per XZ column. "
+                                    + "Use box() for uniform spans that intentionally overwrite earlier edits. "
+                                    + "Preserve the intended footprint, heights, tags and connections when editing.";
                         } else {
                             pendingGeoFeedback = "Rhino JS execution failed: " + rawErr
                                     + "\nFix the JS syntax/runtime error (and never throw custom Errors on minor anchor coordinate offsets — adapt gracefully).";
@@ -1409,6 +1411,10 @@ public final class MasterArchitectOrchestrator {
                   * anchor(name) -> {x, y, z, role, facing} of realized upstream anchor (y = player foot Y!)
                   * setAnchor(name, x, y, z, role, facing) -> declare this module's realized anchor (foot Y!)
                     Use dock_landing for dry boat access next to open water. Set its foot Y one or two blocks above waterY.
+                - Bulk terrain writes:
+                  * fillColumn(x,z,bottom,top,tag) fills an inclusive vertical material band, clipped to the build bounds.
+                    It skips all edits from other accepted steps, including AIR clearance. bottom > top is a no-op.
+                    Use one call per material band instead of a per-Y loop calling acceptedAt() or set().
                 - 19 Block Shapes (use shared semantic part tags, NEVER raw block IDs):
                   set(x,y,z,tag), box(x1,y1,z1,x2,y2,z2,tag), hollowBox(...), clear(x1,y1,z1,x2,y2,z2),
                   pillar(x,y,z,tag,axis), pillarDown(x,startY,z,tag), stairs(x,y,z,tag,facing,half),

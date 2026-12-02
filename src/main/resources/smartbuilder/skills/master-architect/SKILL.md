@@ -24,6 +24,8 @@ Call one tool by returning one JSON object.
 - `{"action":"read_script","file":"<current filename>","offset":0}` reads the named draft with line numbers. Follow `next_offset` to read another page. Offsets are zero based.
 - `{"action":"edit_script","file":"<current filename>","edits":[{"start_line":12,"end_line":14,"replace":"replacement JavaScript"}]}` saves a new draft and reruns it in Rhino. Submit up to eight inclusive, ascending, non-overlapping ranges in the current version. Omit the final newline from `replace`. An empty `replace` deletes the selected lines.
 
+For terrain, `fillColumn(x,z,bottom,top,tag)` fills an inclusive vertical band inside the build bounds. It skips earlier accepted edits, including AIR clearance, and does nothing when `bottom > top`. Use it once per contiguous material band to avoid per-Y `acceptedAt()` calls.
+
 ## Camera arguments
 `camera_preset`: `OBLIQUE_OVERVIEW`, `ENTRANCE_FRONT`, `BACK_OVERVIEW`, `LEFT_SIDE`, `RIGHT_SIDE`, `TOP_DOWN`, `ANCHOR_CLOSEUP`, `SLOPE_FOOT_CLOSEUP`, `FULL_PANORAMA`.
 Optional `yaw` in degrees (0 from south, 180 from north, -90 from east, 90 from west), `pitch` from 15 to 75 degrees looking down and `zoom` from 0.6 to 1.6.
