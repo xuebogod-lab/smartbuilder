@@ -60,21 +60,32 @@ public final class MasterProjectArchive {
     public record Site(String worldId, String dimension, SelectionBox outer, SelectionBox inner, boolean solo) {}
     public record Turn(String request, String acceptedSummary) {}
     record LayerRef(String artifactId, String stepId, int version) {}
+    record DraftRef(LayerRef layer, MasterPlan.ModuleSpec spec, String supportMode) {}
     record Shot(String id, String stepId, int stepVersion, int sceneVersion,
                 PonderCaptureCoordinator.CameraPreset preset, float yaw, float pitch, float zoom) {}
     record Manifest(int schema, String projectId, int sceneVersion, Site site, String originalBrief,
                     MasterPlan plan, String layout, Map<String, MasterPlan.ModuleSpec> specs,
                     Map<String, String> supportModes, Map<String, String> reviews, Map<String, String> pending,
                     Map<String, PaletteEntry> sharedPalette, List<LayerRef> activeLayers, List<LayerRef> layerHistory,
-                    List<Shot> shots, List<Turn> turns, String summary) {
+                    List<Shot> shots, List<Turn> turns, String summary, List<DraftRef> drafts) {
+        Manifest {
+            // Older checkpoints have no draft index.
+            drafts = drafts == null ? List.of() : List.copyOf(drafts);
+        }
+
+        Manifest withDrafts(List<DraftRef> updated) {
+            return new Manifest(schema, projectId, sceneVersion, site, originalBrief, plan, layout, specs, supportModes, reviews,
+                    pending, sharedPalette, activeLayers, layerHistory, shots, turns, summary, updated);
+        }
+
         Manifest withShots(List<Shot> updated) {
             return new Manifest(schema, projectId, sceneVersion, site, originalBrief, plan, layout, specs, supportModes, reviews,
-                    pending, sharedPalette, activeLayers, layerHistory, updated, turns, summary);
+                    pending, sharedPalette, activeLayers, layerHistory, updated, turns, summary, drafts);
         }
     }
     public record Checkpoint(String projectId, String id, int sceneVersion) {}
     public record Snapshot(Checkpoint checkpoint, Manifest manifest, TerrainSnapshot terrain,
-                           Map<String, LayeredVoxelStore.ModuleLayer> layers) {
+                           Map<String, LayeredVoxelStore.ModuleLayer> layers, List<Draft> drafts) {
         public String projectId() { return checkpoint.projectId(); }
         public String title() { return manifest.plan().title(); }
         public String summary() { return manifest.summary(); }
@@ -89,6 +100,7 @@ public final class MasterProjectArchive {
             return store;
         }
     }
+    public record Draft(LayeredVoxelStore.ModuleLayer layer, MasterPlan.ModuleSpec spec, String supportMode) {}
     private record LayerData(String script, Map<BlockPos, TaggedVoxel> voxels,
                              Map<String, MasterPlan.AnchorSpec> anchors, Map<String, PaletteEntry> palette,
                              List<JsonElement> states, Map<BlockPos, Integer> blocks, long geometry, long material) {}
@@ -123,7 +135,11 @@ public final class MasterProjectArchive {
         TerrainSnapshot terrain = new TerrainSnapshot(site.inner(), site.solo(), td.ground(), td.water(), td.surfaces(), td.reserved());
         Map<String, LayeredVoxelStore.ModuleLayer> layers = new LinkedHashMap<>();
         for (LayerRef ref : manifest.activeLayers()) layers.put(ref.stepId(), loadLayer(head.projectId(), ref));
-        return new Snapshot(head, manifest, terrain, layers);
+        List<Draft> drafts = new ArrayList<>();
+        for (DraftRef ref : manifest.drafts()) {
+            drafts.add(new Draft(loadLayer(head.projectId(), ref.layer()), ref.spec(), ref.supportMode()));
+        }
+        return new Snapshot(head, manifest, terrain, layers, List.copyOf(drafts));
     }
 
     static Manifest manifest(String projectId, int sceneVersion, Site site, String originalBrief,
@@ -132,7 +148,7 @@ public final class MasterProjectArchive {
                              Map<String, PaletteEntry> palette, List<LayerRef> active, List<LayerRef> history,
                              List<Shot> shots, List<Turn> turns, String summary) {
         return new Manifest(SCHEMA, projectId, sceneVersion, site, originalBrief, plan, layout, specs, supportModes,
-                reviews, pending, palette, active, history, shots, turns, summary);
+                reviews, pending, palette, active, history, shots, turns, summary, List.of());
     }
 
     Site site() { return site; }
@@ -228,10 +244,12 @@ public final class MasterProjectArchive {
         addEntry(entries, prefix, "plan.json", "layout and accepted steps");
         addEntry(entries, prefix, "conversation.json", "recent user edits");
         Set<LayerRef> current = Set.copyOf(manifest.activeLayers());
+        Set<LayerRef> drafts = Set.copyOf(manifest.drafts().stream().map(DraftRef::layer).toList());
         for (LayerRef layer : manifest.layerHistory().reversed()) {
             for (String name : List.of("script.js", "palette.json", "anchors.json", "blocks.json", "voxels.json")) {
                 addEntry(entries, prefix, layerPrefix(layer) + name,
-                        "step v" + layer.version() + (current.contains(layer) ? " (current)" : " (historical)"));
+                        "step v" + layer.version() + (current.contains(layer) ? " (current)"
+                                : drafts.contains(layer) ? " (unaccepted draft)" : " (historical)"));
             }
         }
         for (Shot shot : manifest.shots().reversed()) {
@@ -250,7 +268,8 @@ public final class MasterProjectArchive {
                         "blockCoordinates", "selection-local"), offset);
             case "plan.json":
                 return textPage(Map.of("plan", manifest.plan(), "layout", manifest.layout(), "steps", manifest.specs(),
-                        "supportModes", manifest.supportModes(), "activeLayers", manifest.activeLayers()), offset);
+                        "supportModes", manifest.supportModes(), "activeLayers", manifest.activeLayers(),
+                        "drafts", manifest.drafts()), offset);
             case "conversation.json":
                 return textPage(Map.of("originalBrief", manifest.originalBrief(), "turns", manifest.turns()), offset);
         }

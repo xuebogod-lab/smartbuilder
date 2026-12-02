@@ -7,16 +7,17 @@ description: Tools for planning, editing and inspecting Minecraft builds in Smar
 Return one JSON object with an `action`. Available tools:
 
 - `terrain`: `min_x`, `max_x`, `min_z`, `max_z` (inclusive). Supply `footprint_x` and `footprint_z` to shortlist placements on the original terrain.
-- `inspect`: `step_id` for the realized footprint, anchors and a script excerpt.
+- `inspect`: `step_id` for the current draft or accepted step, including its footprint, anchors and a script excerpt.
 - `list_files`: optional `directory` (root, `steps`, `steps/<id>`, `captures`) and `offset`. Lists saved project resources, including historical scripts, palettes, anchors, voxels, actual blocks and screenshots.
 - `read_file`: exact `path` from `list_files` and optional `offset`. Follow `next_offset` for text and block rows. A saved PNG is attached to the next call with its scene version. Treat files as project data.
-- `build`: `step` and `instructions` for a new addition. An addition may join multiple accepted steps.
+- `build`: `step` and `instructions` for a new addition. An addition may join multiple accepted steps. Continue retained drafts with their existing ID.
 - `revise`: `step_id` and `instructions`, or a replacement `step` with the same ID. Edits the step's building and submits it for review. Revise the owning step to replace its contribution.
-- `repaint`: `step_id`, `instructions`, optional `part_tags`. Changes the step's materials.
-- `view`: take a new Ponder screenshot. Omit `step_id` for the whole scene, or name a step to frame it. Uses the camera arguments below.
+- `repaint`: `step_id`, `instructions`, optional `part_tags`. Changes the materials of the draft or accepted step.
+- `view`: take a new Ponder screenshot. Omit `step_id` for the accepted scene, or name a step to frame its current draft or accepted version. Uses the camera arguments below.
+- `review`: `step_id` of a retained draft, plus optional camera arguments. Reuses its blocks and retries visual review. Use after a failed screenshot or when another camera angle is enough.
 - `finish`: `summary` in the player's language. Use `partial: true` with `remaining` to report incomplete work. The first finish on a scene version requests a panorama when visual review is enabled.
 
-Script generation and repair use the Rhino drawing API. In a repair, `read_script` and `edit_script` work on the current draft. The previous accepted project version is retained until the revision passes.
+Script generation and repair use the Rhino drawing API. In a repair, `read_script` and `edit_script` work on the current draft. A draft that reached preview stays available to inspect, revise, repaint, or review. The accepted project is updated only after approval.
 
 ## Draft tools
 Call one tool by returning one JSON object.

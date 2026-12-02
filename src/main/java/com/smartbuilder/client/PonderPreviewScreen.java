@@ -289,8 +289,10 @@ public class PonderPreviewScreen extends Screen {
         if (paintButton != null) paintButton.active = !busy && session.currentShape != null;
         if (undoButton != null) undoButton.active = !busy && session.canUndo();
         if (clearSessionButton != null) clearSessionButton.active = session.canClear();
-        if (createBlueprintButton != null) createBlueprintButton.active = !busy && currentDiffCount > 0;
-        if (exportLitematicButton != null) exportLitematicButton.active = !busy && currentDiffCount > 0;
+        boolean canExport = !busy && (session.acceptedBlocksForDraftPreview == null
+                ? currentDiffCount > 0 : !session.acceptedBlocksForDraftPreview.isEmpty());
+        if (createBlueprintButton != null) createBlueprintButton.active = canExport;
+        if (exportLitematicButton != null) exportLitematicButton.active = canExport;
         if (stageViewToggleButton != null) {
             stageViewToggleButton.setMessage(stageViewBtnLabel());
             stageViewToggleButton.active = session.currentShape != null && !session.currentPalette.isEmpty();
@@ -975,12 +977,17 @@ public class PonderPreviewScreen extends Screen {
         return s;
     }
 
+    private Map<BlockPos, BlockState> blocksForExport() {
+        return session.acceptedBlocksForDraftPreview == null ? plannedInnerBlocks : session.acceptedBlocksForDraftPreview;
+    }
+
     private void createBlueprintAndClose() {
         Level level = Minecraft.getInstance().level;
-        if (level == null || plannedInnerBlocks.isEmpty()) return;
+        var blocks = blocksForExport();
+        if (session.isThinking || level == null || blocks.isEmpty()) return;
 
         BlueprintData data = BlueprintDslCompiler.computeDiffBlueprint(
-                level, innerBox, session.currentTitle, plannedInnerBlocks);
+                level, innerBox, session.currentTitle, blocks);
         if (data.changes().isEmpty()) {
             session.chatLog.add(Component.translatable("screen.smartbuilder.ponder.no_diff").withStyle(ChatFormatting.YELLOW));
             return;
@@ -990,10 +997,11 @@ public class PonderPreviewScreen extends Screen {
     }
 
     private void exportLitematicSchematic() {
-        if (plannedInnerBlocks.isEmpty()) return;
+        var blocks = blocksForExport();
+        if (session.isThinking || blocks.isEmpty()) return;
         try {
             LitematicExporter.ExportResult result = LitematicExporter.exportToSchematicsFolder(
-                    session.currentTitle, innerBox, plannedInnerBlocks);
+                    session.currentTitle, innerBox, blocks);
             Component okMsg = Component.translatable("screen.smartbuilder.ponder.litematic_exported",
                     result.filePath().getFileName().toString(), result.totalBlocks()).withStyle(ChatFormatting.GREEN);
             session.chatLog.add(okMsg);

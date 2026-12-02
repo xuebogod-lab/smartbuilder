@@ -81,6 +81,8 @@ public class PonderSessionState {
     @Nullable
     public Map<BlockPos, BlockState> compiledMasterBlocks = null;
     @Nullable
+    Map<BlockPos, BlockState> acceptedBlocksForDraftPreview;
+    @Nullable
     public volatile PonderCaptureCoordinator.CaptureRequest pendingAgentCapture = null;
     @Nullable
     private MasterArchitectAgent.ActiveTask activeMasterTask = null;
@@ -197,6 +199,8 @@ public class PonderSessionState {
 
     private void showProject(@Nullable MasterProjectArchive.Snapshot snapshot) {
         acceptedProject = snapshot;
+        activeModuleStatus = "";
+        acceptedBlocksForDraftPreview = null;
         if (snapshot == null) {
             currentTitle = "AI Architecture";
             currentShape = null;
@@ -207,9 +211,16 @@ public class PonderSessionState {
         }
         var store = snapshot.restoreStore();
         currentTitle = snapshot.title();
-        currentShape = store.toCompositeScriptResult(false);
+        boolean showingDraft = !snapshot.drafts().isEmpty();
+        if (showingDraft) {
+            var layer = snapshot.drafts().getLast().layer();
+            acceptedBlocksForDraftPreview = store.compositeCompiledBlocks(false);
+            store.setActiveCandidate(layer);
+            activeModuleStatus = "待验收草稿 " + layer.moduleId() + " v" + layer.version();
+        }
+        currentShape = store.toCompositeScriptResult(showingDraft);
         currentPalette = store.getSharedPaletteSnapshot();
-        compiledMasterBlocks = store.compositeCompiledBlocks(false);
+        compiledMasterBlocks = store.compositeCompiledBlocks(showingDraft);
         whiteboxMode = false;
     }
 
@@ -431,7 +442,8 @@ public class PonderSessionState {
                 activeMasterTaskId = null;
                 var saved = task.orchestrator().checkpoint();
                 if (projectArchive != null) {
-                    if (saved != null && (before == null || saved.checkpoint().sceneVersion() != before.checkpoint().sceneVersion())) {
+                    if (saved != null && (before == null || saved.checkpoint().sceneVersion() != before.checkpoint().sceneVersion()
+                            || !saved.drafts().equals(before.drafts()))) {
                         pushUndoSnapshot(undoBefore);
                     }
                     showProject(saved);
@@ -444,6 +456,9 @@ public class PonderSessionState {
                     notifyGameChat(errText, ChatFormatting.RED);
                 } else if (projectArchive == null) {
                     applyShapePlan(plan);
+                } else if (saved != null && !saved.drafts().isEmpty()) {
+                    chatLog.add(Component.literal(plan.summary()).withStyle(ChatFormatting.YELLOW));
+                    notifyGameChat("建筑草稿已保存。可打开预览继续修改。", ChatFormatting.YELLOW);
                 } else if (saved != null) {
                     announceShapePlan(plan);
                 } else {

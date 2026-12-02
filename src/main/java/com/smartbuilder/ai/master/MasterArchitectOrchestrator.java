@@ -14,7 +14,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import org.jetbrains.annotations.Nullable;
 
@@ -122,6 +121,8 @@ public final class MasterArchitectOrchestrator {
     private String originalBrief;
     private MasterPlan currentPlan;
     private final Map<String, MasterProjectArchive.LayerRef> activeLayerFiles = new LinkedHashMap<>();
+    private final LinkedHashMap<String, MasterProjectArchive.Draft> drafts = new LinkedHashMap<>();
+    private final Map<String, MasterProjectArchive.DraftRef> draftFiles = new LinkedHashMap<>();
     private final List<MasterProjectArchive.LayerRef> layerFiles = new ArrayList<>();
     private final List<MasterProjectArchive.Shot> shots = new ArrayList<>();
     private final List<MasterProjectArchive.Turn> priorTurns = new ArrayList<>();
@@ -178,13 +179,15 @@ public final class MasterArchitectOrchestrator {
             pendingReasons.putAll(saved.pending());
             acceptedOrder.addAll(prior.layers().keySet());
             saved.activeLayers().forEach(ref -> activeLayerFiles.put(ref.stepId(), ref));
+            prior.drafts().forEach(draft -> drafts.put(draft.layer().moduleId(), draft));
+            saved.drafts().forEach(ref -> draftFiles.put(ref.layer().stepId(), ref));
             layerFiles.addAll(saved.layerHistory());
             shots.addAll(saved.shots());
             priorTurns.addAll(saved.turns());
         }
         this.startingVersion = sceneVersion;
-        this.startingLayerVersion = prior == null ? 0 : prior.layers().values().stream()
-                .mapToInt(LayeredVoxelStore.ModuleLayer::version).max().orElse(0);
+        this.startingLayerVersion = prior == null ? 0 : prior.manifest().layerHistory().stream()
+                .mapToInt(MasterProjectArchive.LayerRef::version).max().orElse(0);
         this.progress = progress;
         this.workspace = new AgentWorkspace(options.workRoot(), taskId);
     }
@@ -201,12 +204,12 @@ public final class MasterArchitectOrchestrator {
     public MasterRunResult run(String userPrompt, @Nullable String initialScreenshotBase64) {
         currentRequest = userPrompt;
         if (originalBrief == null) originalBrief = userPrompt;
-        report("[大师Agent " + taskId + "] " + (acceptedOrder.isEmpty()
+        report("[大师Agent " + taskId + "] " + (acceptedOrder.isEmpty() && drafts.isEmpty()
                 ? "踏勘选区，拟定总图和第一项施工任务…" : "已恢复项目施工步骤，正在处理本轮修改…"));
         workspace.write("request.txt", userPrompt);
         String siteSummary = terrain.summarizeRegionJson(0, 0, innerBox.sizeX() - 1, innerBox.sizeZ() - 1, 10);
-        String receipt = acceptedOrder.isEmpty() ? "No construction yet. Set the layout and choose a first action."
-                : "Restored the accepted project. Make the requested edits and preserve unrelated steps.";
+        String receipt = acceptedOrder.isEmpty() && drafts.isEmpty() ? "No construction yet. Set the layout and choose a first action."
+                : "Restored the project. Continue any unfinished draft using its existing step ID.";
         nextImage = options.enableVisualReview() ? initialScreenshotBase64 : null;
         Deque<String> recentResults = new ArrayDeque<>();
         int panoramaAttemptedVersion = -1;
@@ -218,6 +221,9 @@ public final class MasterArchitectOrchestrator {
                     + "\nPLAYER REQUEST (current turn):\n" + userPrompt + "\nSITE (ground Y, not foot Y):\n" + siteSummary
                     + "\nCURRENT PLAN:\n" + AgentWorkspace.json(currentPlan) + "\nLAYOUT NOTES: " + layoutNotes
                     + "\nACCEPTED SCENE (version " + sceneVersion + "):\n" + sceneReceipt()
+                    + "\nUNACCEPTED DRAFTS: " + AgentWorkspace.json(drafts.values().stream().map(draft -> Map.of(
+                            "id", draft.layer().moduleId(), "version", draft.layer().version(), "purpose", draft.spec().purpose(),
+                            "blocks", draft.layer().voxels().size())).toList())
                     + "\nPENDING FIXES: " + AgentWorkspace.json(pendingReasons)
                     + "\nPREVIOUS TOOL RESULTS: " + AgentWorkspace.json(recentResults)
                     + "\nLAST TOOL RESULT: " + receipt + "\nBUDGET: " + budget.summaryLine()
@@ -231,7 +237,7 @@ public final class MasterArchitectOrchestrator {
             try {
                 JsonObject action = JsonParser.parseString(BlueprintDslCompiler.extractJsonObject(result.content())).getAsJsonObject();
                 String tool = text(action, "action", "");
-                if (!Set.of("build", "revise", "repaint", "terrain", "inspect", "view", "list_files", "read_file", "finish").contains(tool)) {
+                if (!Set.of("build", "revise", "repaint", "review", "terrain", "inspect", "view", "list_files", "read_file", "finish").contains(tool)) {
                     throw new IllegalArgumentException("Unknown tool: " + tool);
                 }
                 if (action.has("plan")) {
@@ -246,15 +252,15 @@ public final class MasterArchitectOrchestrator {
                     workspace.write("layout.json", AgentWorkspace.json(Map.of("plan", currentPlan, "layout", layoutNotes)));
                 }
                 if ("finish".equals(tool)) {
-                    if (acceptedOrder.isEmpty()) throw new IllegalArgumentException("No accepted construction yet.");
+                    if (acceptedOrder.isEmpty() && drafts.isEmpty()) throw new IllegalArgumentException("No construction yet.");
                     playerStatus = "正在检查已建场景的全景和连接。";
-                    if (options.enableVisualReview() && panoramaAttemptedVersion != sceneVersion) {
+                    if (options.enableVisualReview() && !acceptedOrder.isEmpty() && panoramaAttemptedVersion != sceneVersion) {
                         panoramaAttemptedVersion = sceneVersion;
                         receipt = captureScene("", PonderCaptureCoordinator.CameraPreset.FULL_PANORAMA, null, null, null, true);
                         panoramaCaptured = nextImage != null;
                         receipt += " Review the current composite for seams, circulation, scale and terrain integration, then choose a targeted repair or finish again.";
                     } else {
-                        if (options.enableVisualReview() && !panoramaCaptured) {
+                        if (options.enableVisualReview() && !acceptedOrder.isEmpty() && !panoramaCaptured) {
                             report("[大师Agent] 全景截图不可用，按已通过的本地检查交付。");
                         }
                         String remaining = text(action, "remaining", "");
@@ -266,17 +272,17 @@ public final class MasterArchitectOrchestrator {
                         if (partial && pendingReasons.isEmpty()) throw new IllegalArgumentException("Describe the unfinished work in remaining.");
                         unresolvedFinish = partial;
                         String finalSummary = text(action, "summary", currentPlan.summary());
-                        if (sceneVersion > startingVersion || pendingReasons.isEmpty()) saveProject(null, finalSummary, true);
+                        if (sceneVersion > startingVersion || pendingReasons.isEmpty() || !drafts.isEmpty()) saveProject(null, finalSummary, true);
                         workspace.write("turn-%03d-result.txt".formatted(turn), "finish: " + finalSummary);
                         return buildFinalResult(currentPlan.title(), buildSummaryText(finalSummary));
                     }
-                } else if ("build".equals(tool) || "revise".equals(tool) || "repaint".equals(tool)) {
+                } else if ("build".equals(tool) || "revise".equals(tool) || "repaint".equals(tool) || "review".equals(tool)) {
                     int priorScene = sceneVersion;
                     receipt = runConstructionTool(currentPlan, action, tool, turn,
                             "Original brief: " + originalBrief + "\nCurrent request: " + userPrompt);
                     playerStatus = sceneVersion != priorScene
                             ? "施工已通过检查，正在规划下一步。"
-                            : "本步施工未通过，正在评估后续方案。";
+                            : "正在根据本步结果规划下一步。";
                 } else {
                     receipt = switch (tool) {
                         case "terrain" -> inspectTerrain(action);
@@ -311,23 +317,27 @@ public final class MasterArchitectOrchestrator {
         candidateViews.clear();
         boolean building = "build".equals(tool);
         boolean repaint = "repaint".equals(tool);
+        boolean reviewOnly = "review".equals(tool);
         JsonObject specification = action.has("step") ? action.getAsJsonObject("step")
                 : action.has("module") ? action.getAsJsonObject("module") : null;
         String id = specification != null ? text(specification, "id", "") : actionStepId(action);
         if (!id.matches("[a-z][a-z0-9_]{0,39}")) throw new IllegalArgumentException("Use a snake_case module id (max 40 chars).");
-        MasterPlan.ModuleSpec prior = acceptedSpecs.get(id);
-        if (building != (prior == null)) throw new IllegalArgumentException(building ? "Module already exists. Use revise or repaint." : "Unknown accepted module: " + id);
+        var draft = drafts.get(id);
+        MasterPlan.ModuleSpec prior = draft == null ? acceptedSpecs.get(id) : draft.spec();
+        if (building != (prior == null)) throw new IllegalArgumentException(building
+                ? "Step already exists. Continue it with revise, repaint or review." : "Unknown step: " + id);
+        if (reviewOnly && draft == null) throw new IllegalArgumentException("No unaccepted draft to review for " + id);
         if (building && specification == null) throw new IllegalArgumentException("build requires a step.");
-        String supportMode = declaredSupportModes.getOrDefault(id, "");
+        String supportMode = draft == null ? declaredSupportModes.getOrDefault(id, "") : draft.supportMode();
         MasterPlan.ModuleSpec module = prior;
-        if (specification != null && !repaint) {
+        if (specification != null && !repaint && !reviewOnly) {
             JsonObject constraint = specification.has("terrain_constraint")
                     ? specification.getAsJsonObject("terrain_constraint") : new JsonObject();
             supportMode = text(constraint, "support_mode", supportMode);
             module = parseStep(specification, constraint, supportMode, prior);
         }
         String instruction = text(action, "instructions", "");
-        if (!building && instruction.isBlank()) throw new IllegalArgumentException("Describe the targeted fix in instructions.");
+        if (!building && !reviewOnly && instruction.isBlank()) throw new IllegalArgumentException("Describe the targeted fix in instructions.");
         Map<String, MasterPlan.ModuleSpec> proposed = new LinkedHashMap<>(acceptedSpecs);
         proposed.put(id, module);
         var dag = MasterPlan.validateAndToposort(new MasterPlan(turn, plan.title(), plan.summary(), plan.globalStyle(),
@@ -342,7 +352,7 @@ public final class MasterArchitectOrchestrator {
         }
         List<String> paintTags = new ArrayList<>();
         if (repaint && action.has("part_tags")) {
-            var placedTags = store.getAcceptedLayer(id).voxels().values().stream()
+            var placedTags = (draft == null ? store.getAcceptedLayer(id) : draft.layer()).voxels().values().stream()
                     .map(VoxelScriptEngine.TaggedVoxel::partTag).collect(java.util.stream.Collectors.toSet());
             for (JsonElement tag : action.getAsJsonArray("part_tags")) {
                 String name = tag.getAsString();
@@ -351,15 +361,21 @@ public final class MasterArchitectOrchestrator {
             }
         }
         String priorReview = moduleReviews.get(id);
+        int startVersion = startingLayerVersion + turn * 32;
+        boolean accepted = false;
         try {
-            int startVersion = startingLayerVersion + turn * 32;
-            boolean accepted = processSingleModule(plan, module, startVersion,
-                    playerRequest + "\nLAYOUT: " + layoutNotes + "\nARCHITECT INSTRUCTIONS: " + instruction,
-                    building ? null : instruction, repaint, paintTags, supportMode);
+            accepted = processSingleModule(plan, module, startVersion,
+                    playerRequest + "\nLAYOUT: " + layoutNotes + "\nARCHITECT INSTRUCTIONS: " + instruction
+                            + (draft == null ? "" : "\nOPEN DRAFT ISSUE: " + pendingReasons.getOrDefault(id, "Awaiting review.")),
+                    building || reviewOnly ? null : instruction, repaint, paintTags, supportMode, draft, reviewOnly, action);
             if (!accepted) {
-                if (priorReview == null) moduleReviews.remove(id);
-                else moduleReviews.put(id, priorReview);
-                String result = "Construction rejected for " + id + ": " + pendingReasons.getOrDefault(id, "no validated candidate");
+                String result = "Construction not accepted for " + id + ": " + pendingReasons.getOrDefault(id, "no review conclusion");
+                var candidate = store.getActiveCandidate();
+                var retainedLayer = candidate == null && draft != null ? draft.layer() : candidate;
+                if (retainedLayer != null) {
+                    result += "\nDraft " + id + " v" + retainedLayer.version()
+                            + " retained. Use revise, repaint, view or review with this same step_id.";
+                }
                 if (!candidateViews.isEmpty()) {
                     var latestView = candidateViews.getLast();
                     nextImage = latestView.pngBase64();
@@ -370,7 +386,9 @@ public final class MasterArchitectOrchestrator {
             }
             var layer = store.getAcceptedLayer(id);
             declaredSupportModes.put(id, supportMode);
-            if (building) acceptedOrder.add(id);
+            if (!acceptedOrder.contains(id)) acceptedOrder.add(id);
+            drafts.remove(id);
+            draftFiles.remove(id);
             pendingReasons.remove(id);
             sceneVersion++;
             observations.clear();
@@ -385,10 +403,39 @@ public final class MasterArchitectOrchestrator {
                     + ", measured anchors=" + AgentWorkspace.json(layer.measuredAnchors())
                     + ", review=" + moduleReviews.getOrDefault(id, "review status unavailable");
         } finally {
-            if (store.getActiveCandidate() != null) {
-                store.setActiveCandidate(null);
-                publishAccepted("[预览] 已恢复通过检查的场景");
+            var candidate = store.getActiveCandidate();
+            store.setActiveCandidate(null);
+            if (!accepted) {
+                if (priorReview == null) moduleReviews.remove(id);
+                else moduleReviews.put(id, priorReview);
+                if (candidate != null) {
+                    pendingReasons.putIfAbsent(id, "评审未完成");
+                    retainDraft(new MasterProjectArchive.Draft(candidate, realizedStep(module, candidate.voxels(), supportMode), supportMode));
+                } else if (draft != null && archive != null && !budget.isCancelled()) {
+                    saveProject(null, "Draft " + id + " requires more work", false);
+                }
             }
+            if (accepted || candidate != null || draft != null || !candidateViews.isEmpty()) publishCurrentPreview();
+        }
+    }
+
+    private void retainDraft(MasterProjectArchive.Draft draft) {
+        var layer = draft.layer();
+        String id = layer.moduleId();
+        drafts.remove(id);
+        drafts.put(id, draft);
+        observations.clear();
+        if (archive == null || budget.isCancelled()) return;
+        try {
+            var ref = archive.writeLayer(projectId, layer);
+            layerFiles.add(ref);
+            draftFiles.remove(id);
+            draftFiles.put(id, new MasterProjectArchive.DraftRef(ref, draft.spec(), draft.supportMode()));
+            candidateViews.forEach(this::archiveView);
+            saveProject(null, "已保存待验收草稿 " + id + " v" + layer.version(), false);
+        } catch (IOException e) {
+            SmartBuilderDebugLog.logError("Could not save draft " + id, e);
+            stop("草稿保存失败：" + abbreviated(e.getMessage(), 200));
         }
     }
 
@@ -470,8 +517,19 @@ public final class MasterArchitectOrchestrator {
     }
 
     private String inspectModule(String id) {
+        var draft = drafts.get(id);
+        if (draft != null) {
+            var layer = draft.layer();
+            if (!observations.add("inspect-draft/" + id + "/" + layer.version())) {
+                throw new IllegalArgumentException("This draft version was already inspected.");
+            }
+            return "UNACCEPTED DRAFT " + id + " v" + layer.version()
+                    + "\n" + AgentWorkspace.json(draft.spec())
+                    + "\nMeasured anchors: " + AgentWorkspace.json(layer.measuredAnchors())
+                    + "\nSCRIPT EXCERPT (full script available to revise):\n" + abbreviated(layer.script(), 4500);
+        }
         var layer = store.getAcceptedLayer(id);
-        if (layer == null) throw new IllegalArgumentException("Unknown accepted module: " + id);
+        if (layer == null) throw new IllegalArgumentException("Unknown step: " + id);
         if (!observations.add("inspect/" + id)) throw new IllegalArgumentException("This module version was already inspected.");
         return AgentWorkspace.json(acceptedSpecs.get(id)) + "\n" + sceneReceipt(id)
                 + "\nSCRIPT EXCERPT (full script available to the revise tool):\n" + abbreviated(layer.script(), 4500);
@@ -530,7 +588,7 @@ public final class MasterArchitectOrchestrator {
         return MasterProjectArchive.manifest(projectId, sceneVersion, archive.site(), originalBrief, currentPlan, layoutNotes,
                 new LinkedHashMap<>(acceptedSpecs), new LinkedHashMap<>(declaredSupportModes), new LinkedHashMap<>(moduleReviews),
                 new LinkedHashMap<>(pendingReasons), store.getSharedPaletteSnapshot(), List.copyOf(activeLayerFiles.values()),
-                List.copyOf(layerFiles), List.copyOf(shots), turns, summary);
+                List.copyOf(layerFiles), List.copyOf(shots), turns, summary).withDrafts(List.copyOf(draftFiles.values()));
     }
 
     private boolean saveProject(@Nullable LayeredVoxelStore.ModuleLayer layer, String summary, boolean finishing) {
@@ -548,7 +606,8 @@ public final class MasterArchitectOrchestrator {
             var previous = checkpoint;
             if (budget.isCancelled()) return false;
             var saved = archive.save(previous == null ? null : previous.checkpoint(), manifest, terrain, () -> !budget.isCancelled());
-            checkpoint = new MasterProjectArchive.Snapshot(saved, manifest, terrain, store.getAcceptedLayersSnapshot());
+            checkpoint = new MasterProjectArchive.Snapshot(saved, manifest, terrain, store.getAcceptedLayersSnapshot(),
+                    List.copyOf(drafts.values()));
             return true;
         } catch (IOException | RuntimeException e) {
             SmartBuilderDebugLog.logError("Cannot checkpoint accepted building project " + projectId, e);
@@ -563,7 +622,7 @@ public final class MasterArchitectOrchestrator {
         var manifest = previous.manifest().withShots(List.copyOf(shots));
         try {
             var saved = archive.save(previous.checkpoint(), manifest, terrain, () -> !budget.isCancelled());
-            checkpoint = new MasterProjectArchive.Snapshot(saved, manifest, terrain, previous.layers());
+            checkpoint = new MasterProjectArchive.Snapshot(saved, manifest, terrain, previous.layers(), previous.drafts());
             return true;
         } catch (IOException e) {
             shots.removeLast();
@@ -574,25 +633,30 @@ public final class MasterArchitectOrchestrator {
 
     private String captureScene(String id, PonderCaptureCoordinator.CameraPreset preset,
                                 @Nullable Float yaw, @Nullable Float pitch, @Nullable Float zoom, boolean finalReview) {
-        var layer = store.getAcceptedLayer(id);
-        if (!id.isBlank() && layer == null) throw new IllegalArgumentException("Unknown accepted module: " + id);
-        if (acceptedOrder.isEmpty()) throw new IllegalArgumentException("Capture requires accepted construction.");
+        var draft = finalReview ? null : drafts.get(id);
+        var layer = draft == null ? store.getAcceptedLayer(id) : draft.layer();
+        if (!id.isBlank() && layer == null) throw new IllegalArgumentException("Unknown step: " + id);
+        if (layer == null && acceptedOrder.isEmpty()) throw new IllegalArgumentException("Name a draft to photograph before any construction is accepted.");
         String key = (finalReview ? "finish-view/" : "view/") + id + "/" + preset + "/" + yaw + "/" + pitch + "/" + zoom;
         if (!observations.add(key)) return "This view was already requested for the current scene. Change the angle or decide the next action.";
-        var blocks = store.compositeCompiledBlocks(false);
-        var spec = acceptedSpecs.get(id);
+        store.setActiveCandidate(draft == null ? null : draft.layer());
+        var blocks = store.compositeCompiledBlocks(draft != null);
+        store.setActiveCandidate(null);
+        var spec = draft == null ? acceptedSpecs.get(id) : draft.spec();
         var cap = requestCaptureWithTimeout(layer == null ? "panorama" : id, layer == null ? sceneVersion : layer.version(), preset,
                 layer == null ? computeCompositeWorldBox(blocks) : computeRealizedWorldBox(spec, layer.voxels()),
                 layer == null ? null : findPrimaryAnchorWorldPos(spec, layer.measuredAnchors()),
                 layer == null ? "south" : findPrimaryAnchorFacing(spec, layer.measuredAnchors()),
                 true, blocks, yaw, pitch, zoom);
+        if (!drafts.isEmpty()) publishCurrentPreview();
         if (!cap.isSuccess()) return "Ponder capture unavailable: " + cap.failureReason();
         nextImage = cap.pngBase64();
         var archived = archiveView(cap);
         if (archived != null && !saveShotIndex()) {
             return "Attached the new Ponder view. It could not be archived.";
         }
-        return "Attached Ponder view of accepted scene v" + sceneVersion + " target=" + id + " preset=" + cap.preset()
+        return "Attached Ponder view of " + (draft == null ? "accepted scene v" + sceneVersion : "unaccepted draft v" + layer.version())
+                + " target=" + id + " preset=" + cap.preset()
                 + (archived == null ? "" : " file=captures/" + archived.id() + ".png")
                 + " actual yaw=" + cap.actualYaw() + " pitch=" + cap.actualPitch() + " zoom=" + cap.actualZoom();
     }
@@ -634,7 +698,10 @@ public final class MasterArchitectOrchestrator {
             @Nullable String revisionInstructions,
             boolean repaintOnly,
             List<String> requestedPaintTags,
-            String supportMode
+            String supportMode,
+            @Nullable MasterProjectArchive.Draft retainedDraft,
+            boolean reviewOnly,
+            JsonObject action
     ) {
         report("[施工 " + mod.id() + "] 开始营造「" + mod.name() + "」…");
         MasterPlan.ModuleSpec checkedStep = mod;
@@ -645,17 +712,17 @@ public final class MasterArchitectOrchestrator {
 
         // Track existing script/palette if this module is being re-worked
         LayeredVoxelStore.ModuleLayer priorAccepted = store.getAcceptedLayer(mod.id());
-        String currentScript = priorAccepted != null ? priorAccepted.script() : null;
-        boolean repairDraftInPlace = false;
+        var baseLayer = retainedDraft == null ? priorAccepted : retainedDraft.layer();
+        String currentScript = baseLayer == null ? null : baseLayer.script();
+        boolean repairDraftInPlace = retainedDraft != null;
         RhinoModuleExecutor.ModuleExecResult currentExec = null;
-        String currentScriptFile = null;
+        String currentScriptFile = retainedDraft == null ? null : scriptFilename(mod.id(), baseLayer.version());
+        if (currentScriptFile != null) workspace.write(currentScriptFile, currentScript);
         Map<String, MasterPlan.AnchorSpec> anchors = Map.of();
         long currentGeoHash = 0L;
 
         Map<String, BlueprintDslCompiler.PaletteEntry> modulePalette = new LinkedHashMap<>(store.getSharedPaletteSnapshot());
-        if (priorAccepted != null) {
-            modulePalette.putAll(priorAccepted.palette());
-        }
+        if (baseLayer != null) modulePalette.putAll(baseLayer.palette());
         BlueprintDslCompiler.CompiledPaintResult compiledPaint = null;
         long currentMatHash = 0L;
 
@@ -669,28 +736,34 @@ public final class MasterArchitectOrchestrator {
         Float activeOverrideZoom = null;
         int viewAdjustments = 0;
         Set<String> inspectedCameras = new LinkedHashSet<>();
-        boolean approved = false;
         String lastIssue = "";
-        boolean needGeoPass = !repaintOnly;
-        boolean needPaintPass = true;
+        boolean needGeoPass = !repaintOnly && !reviewOnly;
+        boolean needPaintPass = !reviewOnly;
         moduleReviews.put(mod.id(), "visual review disabled");
-        if (repaintOnly) {
-            // Reuse the accepted geometry and anchors when repainting.
+        if (repaintOnly || reviewOnly) {
+            // Reuse the existing geometry and anchors without rerunning Rhino.
             Map<String, Set<VoxelScriptEngine.BlockShape>> shapes = new LinkedHashMap<>();
-            for (var voxel : priorAccepted.voxels().values()) {
+            for (var voxel : baseLayer.voxels().values()) {
                 if (voxel.shape() != VoxelScriptEngine.BlockShape.AIR) {
                     shapes.computeIfAbsent(voxel.partTag(), unused -> new LinkedHashSet<>()).add(voxel.shape());
                 }
             }
-            currentExec = new RhinoModuleExecutor.ModuleExecResult(priorAccepted.voxels(), shapes.keySet(), shapes,
-                    priorAccepted.measuredAnchors(), 0, 0, List.of());
-            anchors = priorAccepted.measuredAnchors();
-            currentGeoHash = priorAccepted.geometryFingerprint();
-            currentMatHash = priorAccepted.materialFingerprint();
+            currentExec = new RhinoModuleExecutor.ModuleExecResult(baseLayer.voxels(), shapes.keySet(), shapes,
+                    baseLayer.measuredAnchors(), 0, 0, List.of());
+            anchors = baseLayer.measuredAnchors();
+            currentGeoHash = baseLayer.geometryFingerprint();
+            currentMatHash = baseLayer.materialFingerprint();
+        }
+        if (reviewOnly) {
+            compiledPaint = new BlueprintDslCompiler.CompiledPaintResult(baseLayer.compiledBlocks(), Map.of(), List.of());
+            activePreset = PonderCaptureCoordinator.CameraPreset.parse(text(action, "camera_preset", mod.defaultCameraPreset()));
+            activeOverrideYaw = parseOptionalFloat(action, "yaw");
+            activeOverridePitch = parseOptionalFloat(action, "pitch");
+            activeOverrideZoom = parseOptionalFloat(action, "zoom");
         }
 
-        // Execute drafts, compile materials and review candidate screenshots within the task budget.
-        for (int cycle = 0; cycle < 10; cycle++) {
+        // Each retry is bounded by its own allowance. Camera requests do not consume script/paint retries.
+        while (true) {
             if (budget.isCancelled()) {
                 stoppedEarly = true;
                 earlyStopReason = "任务已被用户取消";
@@ -891,7 +964,7 @@ public final class MasterArchitectOrchestrator {
             store.setActiveCandidate(candidate);
             Map<BlockPos, BlockState> liveComposite = store.compositeCompiledBlocks(true);
             captureGateway.publishLivePreview(
-                    "[预览] 模块 " + mod.id() + " v" + version,
+                    "[预览] 待验收草稿 " + mod.id() + " v" + version,
                     liveComposite,
                     store.toCompositeScriptResult(true),
                     store.getSharedPaletteSnapshot()
@@ -899,7 +972,6 @@ public final class MasterArchitectOrchestrator {
 
             // ---- STEP C: Ponder Targeted Screenshot & Multimodal Visual Review ----
             if (!options.enableVisualReview()) {
-                approved = true;
                 break;
             }
 
@@ -938,11 +1010,14 @@ public final class MasterArchitectOrchestrator {
             moduleReviews.put(mod.id(), verdict.verdict() + " " + abbreviated(verdict.issueSummary(), 500));
             if (!mod.id().equals(verdict.targetModuleId())) return rejectConstruction(mod.id(), "视觉评审返回了其他施工步骤的结论");
             if ("PASS".equals(verdict.verdict())) {
-                approved = true;
                 break;
             }
             if ("REQUEST_VIEW".equals(verdict.verdict())) {
-                if (viewAdjustments >= 2) return rejectConstruction(mod.id(), "已用完当前稿的补拍次数，模型仍无法给出验收结论");
+                if (viewAdjustments >= 2) {
+                    return rejectConstruction(mod.id(), "当前稿补拍次数已用完。可继续评审，建议镜头："
+                            + verdict.requestedCameraPreset() + " yaw=" + verdict.requestedYaw()
+                            + " pitch=" + verdict.requestedPitch() + " zoom=" + verdict.requestedZoom());
+                }
                 activePreset = PonderCaptureCoordinator.CameraPreset.parse(verdict.requestedCameraPreset());
                 activeOverrideYaw = verdict.requestedYaw();
                 activeOverridePitch = verdict.requestedPitch();
@@ -966,7 +1041,6 @@ public final class MasterArchitectOrchestrator {
                 if (!budget.canRetryPaint(mod.id())) {
                     moduleReviews.put(mod.id(), COLOR_NOTE_PREFIX + lastIssue);
                     report("[施工 " + mod.id() + "] 配色修订已用完，按当前实际方块交付。" + lastIssue);
-                    approved = true;
                     break;
                 }
                 budget.consumePaintRetry(mod.id());
@@ -977,7 +1051,6 @@ public final class MasterArchitectOrchestrator {
                 return rejectConstruction(mod.id(), lastIssue);
             }
         }
-        if (!approved) return rejectConstruction(mod.id(), "施工和评审达到循环上限。" + lastIssue);
 
         // Commit accepted candidate layer & detect drifted anchors
         LayeredVoxelStore.ModuleLayer finalCandidate = store.getActiveCandidate();
@@ -987,11 +1060,12 @@ public final class MasterArchitectOrchestrator {
                 pendingReasons.put(mod.id(), earlyStopReason);
                 return false;
             }
-            if (priorAccepted != null && !moduleReviews.get(mod.id()).startsWith(COLOR_NOTE_PREFIX)
+            if (priorAccepted != null && retainedDraft == null && !moduleReviews.get(mod.id()).startsWith(COLOR_NOTE_PREFIX)
                     && priorAccepted.geometryFingerprint() == finalCandidate.geometryFingerprint()
                     && priorAccepted.materialFingerprint() == finalCandidate.materialFingerprint()
                     && priorAccepted.measuredAnchors().equals(finalCandidate.measuredAnchors())
                     && checkedStep.equals(acceptedSpecs.get(mod.id()))) {
+                store.setActiveCandidate(null);
                 pendingReasons.put(mod.id(), "Revision produced no changes to blocks, materials or connection points.");
                 return false;
             }
@@ -1305,6 +1379,7 @@ public final class MasterArchitectOrchestrator {
 
     private String buildSummaryText(String summary) {
         StringBuilder sb = new StringBuilder();
+        if (!drafts.isEmpty()) sb.append("已保留待验收草稿 ").append(drafts.keySet()).append("，可继续修改。\n");
         if (stoppedEarly || unresolvedFinish) sb.append(acceptedOrder.isEmpty() ? "未生成通过检查的建筑" : "部分完成").append("\n");
         if (stoppedEarly) sb.append(earlyStopReason).append("\n");
         sb.append(summary).append("\n");
@@ -1341,8 +1416,10 @@ public final class MasterArchitectOrchestrator {
             allScripts.append(layer.script()).append("\n\n");
         }
 
-        // Publish final accepted blocks (clearing any uncommitted candidate)
-        if (!budget.isCancelled() && !compiledBlocks.isEmpty()) {
+        // Keep the draft on screen. Returned and exported blocks come from the accepted checkpoint.
+        if (!drafts.isEmpty()) {
+            publishCurrentPreview();
+        } else if (!budget.isCancelled() && !compiledBlocks.isEmpty()) {
             captureGateway.publishLivePreview(stoppedEarly || unresolvedFinish ? "大师建筑部分完成" : "大师建筑完成",
                     compiledBlocks, compositeVoxels, sharedPal);
         }
@@ -1367,9 +1444,18 @@ public final class MasterArchitectOrchestrator {
         );
     }
 
-    private void publishAccepted(String label) {
-        if (!budget.isCancelled()) captureGateway.publishLivePreview(label, store.compositeCompiledBlocks(false),
-                store.toCompositeScriptResult(false), store.getSharedPaletteSnapshot());
+    private void publishCurrentPreview() {
+        if (budget.isCancelled()) return;
+        var latest = drafts.isEmpty() ? null : drafts.sequencedValues().getLast().layer();
+        store.setActiveCandidate(latest);
+        try {
+            String label = latest == null ? "[预览] 已验收场景"
+                    : "[预览] 待验收草稿 " + latest.moduleId() + " v" + latest.version();
+            captureGateway.publishLivePreview(label, store.compositeCompiledBlocks(latest != null),
+                    store.toCompositeScriptResult(latest != null), store.getSharedPaletteSnapshot());
+        } finally {
+            store.setActiveCandidate(null);
+        }
     }
 
     private void report(String msg) {
@@ -1406,8 +1492,9 @@ public final class MasterArchitectOrchestrator {
                 Walkable anchors use PLAYER FOOT Y. Use the same anchor coordinates on both sides of a connection.
                 Consult terrain for difficult sites.
                 Write direct construction instructions with a chosen position, never ask the script to search for layouts.
-                A failed construction attempt preserves the accepted scene. Use the tool result and any attached draft
-                screenshot to choose a different approach or continue with another part of the build.
+                Continue a retained draft under its existing step ID. Use revise for targeted script edits, repaint for
+                material changes, or review to retry visual review without regenerating the draft. Do not issue build with
+                a new ID for the same work. If a draft is still incomplete when finishing, use partial=true and explain why.
                 A step accepted with a color note is complete. Keep building unless the player specifically asks to adjust that palette.
                 Finish when the whole design meets the player's request. Use inspection or targeted views when useful.
                 """.formatted(MasterArchitectSkill.planningTools());

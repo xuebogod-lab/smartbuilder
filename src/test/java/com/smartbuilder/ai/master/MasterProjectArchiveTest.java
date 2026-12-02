@@ -192,6 +192,139 @@ class MasterProjectArchiveTest {
         assertNull(new MasterProjectArchive(work, new MasterProjectArchive.Site(SITE.worldId(), "minecraft:the_nether", BOX, BOX, true)).load());
     }
 
+    @Test
+    void laterGeometryVersionCanRequestMoreViewsWithoutACombinedLoopLimit(@TempDir Path work) {
+        var camera = new MockCamera();
+        var decisions = new ArrayDeque<>(List.of(
+                "{\"action\":\"build\",\"step\":{\"id\":\"island\"}}", "{\"action\":\"finish\"}", "{\"action\":\"finish\"}"));
+        var views = new java.util.concurrent.atomic.AtomicInteger();
+        var repairs = new java.util.concurrent.atomic.AtomicInteger();
+        var result = new MasterArchitectOrchestrator(BOX, terrain(), (messages, input, image, progress) -> {
+            String system = messages.getFirst().content();
+            if (system.contains("SmartBuilder building agent")) return reply(decisions.removeFirst());
+            if (system.contains("editing a JavaScript candidate")) {
+                return repair(input, "box(4,2,4,%d,2,8,'foundation');".formatted(8 + repairs.incrementAndGet()));
+            }
+            if (system.contains("writing JavaScript")) return reply("box(4,2,4,8,2,8,'foundation');");
+            if (system.contains("Colorist")) return reply(PALETTE);
+            if (system.contains("Visual Reviewer")) {
+                int view = views.incrementAndGet();
+                if (view == 11) return reply("{\"verdict\":\"PASS\"}");
+                if (view % 3 == 0) return reply("{\"verdict\":\"GEOMETRY_ISSUE\",\"issue\":\"Widen this bank\"}");
+                return reply(AgentWorkspace.json(Map.of("verdict", "REQUEST_VIEW", "camera_preset", "TOP_DOWN", "yaw", view * 15)));
+            }
+            throw new AssertionError(system);
+        }, camera, new MasterArchitectOrchestrator.Options(new AgentBudgetTracker.Config(30, 200_000, 30_000, 3, 0, 1),
+                ModpackBlockMatcher.Scope.ALL_VANILLA, true, 1000, null, work), null).run("Build an island", null);
+        assertEquals(List.of("island"), result.acceptedModuleIds(), result.summary());
+        assertEquals(11, views.get());
+        assertEquals(3, repairs.get());
+        assertTrue(result.compiledBlocks().containsKey(new BlockPos(11, 2, 5)));
+    }
+
+    @Test
+    void retainsFirstDraftWhenBudgetRunsOutAndPatchesItAfterReload(@TempDir Path work) throws Exception {
+        var archive = new MasterProjectArchive(work.resolve("projects"), SITE);
+        var camera = new MockCamera();
+        String id = MasterProjectArchive.newProjectId();
+        var first = new MasterArchitectOrchestrator(BOX, terrain(), (messages, input, image, progress) -> {
+            String system = messages.getFirst().content();
+            if (system.contains("SmartBuilder building agent")) return reply("{\"action\":\"build\",\"step\":{\"id\":\"island\"}}");
+            if (system.contains("writing JavaScript")) return reply("box(4,2,4,8,2,8,'foundation');");
+            if (system.contains("Colorist")) return reply(PALETTE);
+            if (system.contains("Visual Reviewer")) return reply("{\"verdict\":\"REQUEST_VIEW\",\"camera_preset\":\"TOP_DOWN\"}");
+            throw new AssertionError(system);
+        }, camera, new MasterArchitectOrchestrator.Options(new AgentBudgetTracker.Config(4, 200_000, 30_000, 0, 0, 1),
+                ModpackBlockMatcher.Scope.ALL_VANILLA, true, 1000, null, work), null, archive, null, id).run("Build an island", null);
+        assertTrue(first.stoppedByBudgetOrTimeout());
+        assertTrue(first.compiledBlocks().isEmpty(), "A draft is preview-only");
+        assertTrue(camera.lastPreview.containsKey(new BlockPos(8, 2, 7)), first.summary());
+        var prior = archive.load();
+        assertNotNull(prior);
+        assertEquals(0, prior.checkpoint().sceneVersion());
+        assertTrue(prior.layers().isEmpty());
+        var draft = prior.drafts().getFirst().layer();
+        assertEquals("island", draft.moduleId());
+        assertEquals(camera.lastPreview, draft.compiledBlocks());
+        assertEquals(2, prior.manifest().shots().size());
+        var ref = prior.manifest().drafts().getFirst().layer();
+        String draftDirectory = "steps/island/" + ref.artifactId();
+        assertTrue(archive.listFiles(prior.manifest(), draftDirectory, 0).contains("unaccepted draft"));
+        assertTrue(archive.readFile(prior.manifest(), draftDirectory + "/script.js", 0).text().contains(draft.script()));
+
+        var decisions = new ArrayDeque<>(List.of(
+                "{\"action\":\"inspect\",\"step_id\":\"island\"}",
+                "{\"action\":\"view\",\"step_id\":\"island\",\"camera_preset\":\"TOP_DOWN\"}",
+                "{\"action\":\"revise\",\"step_id\":\"island\",\"instructions\":\"Widen the bank\"}",
+                "{\"action\":\"finish\"}", "{\"action\":\"finish\"}"));
+        var second = new MasterArchitectOrchestrator(BOX, prior.terrain(), (messages, input, image, progress) -> {
+            String system = messages.getFirst().content();
+            if (system.contains("SmartBuilder building agent")) {
+                assertTrue(input.contains("PROJECT CONVERSATION: " + id), input);
+                if (decisions.size() == 4) assertTrue(input.contains("UNACCEPTED DRAFT island v" + draft.version()), input);
+                if (decisions.size() == 3) assertEquals(PNG, image);
+                return reply(decisions.removeFirst());
+            }
+            if (system.contains("editing a JavaScript candidate")) {
+                assertTrue(input.contains(draft.script()), input);
+                return repair(input, "box(4,2,4,9,2,8,'foundation');");
+            }
+            if (system.contains("Colorist")) return reply(PALETTE);
+            if (system.contains("Visual Reviewer")) return reply("{\"verdict\":\"PASS\"}");
+            throw new AssertionError("Unexpected generation from scratch: " + system);
+        }, camera, options(work, true), null, archive, prior, id).run("Widen the draft bank", null);
+        assertEquals(List.of("island"), second.acceptedModuleIds(), second.summary());
+        assertTrue(second.compiledBlocks().containsKey(new BlockPos(9, 2, 7)));
+        assertTrue(archive.load().drafts().isEmpty());
+    }
+
+    @Test
+    void keepsAcceptedRevisionAvailableWhileDraftAwaitsReview(@TempDir Path work) throws Exception {
+        var archive = new MasterProjectArchive(work.resolve("projects"), SITE);
+        var camera = new MockCamera();
+        String id = MasterProjectArchive.newProjectId();
+        var first = run(work, archive, null, id, camera, false, "Build a terrace", input -> {},
+                "box(4,2,4,8,2,8,'foundation');", List.of("{\"action\":\"build\",\"step\":{\"id\":\"terrace\"}}", "{\"action\":\"finish\"}"));
+        var prior = archive.load();
+        camera.failCapture = true;
+        var actions = new ArrayDeque<>(List.of(
+                "{\"action\":\"revise\",\"step_id\":\"terrace\",\"instructions\":\"Add an east extension\"}",
+                "{\"action\":\"finish\",\"partial\":true}", "{\"action\":\"finish\",\"partial\":true}"));
+        var second = new MasterArchitectOrchestrator(BOX, prior.terrain(), (messages, input, image, progress) -> {
+            String system = messages.getFirst().content();
+            if (system.contains("SmartBuilder building agent")) return reply(actions.removeFirst());
+            if (system.contains("writing JavaScript")) return reply("box(4,2,4,12,2,8,'foundation');");
+            if (system.contains("Colorist")) return reply(PALETTE);
+            throw new AssertionError(system);
+        }, camera, options(work, true), null, archive, prior, id).run("Extend the terrace", null);
+        var saved = archive.load();
+        assertEquals(first.compiledBlocks(), second.compiledBlocks());
+        assertEquals(prior.layers(), saved.layers());
+        assertEquals(prior.checkpoint().sceneVersion(), saved.checkpoint().sceneVersion());
+        var extended = new BlockPos(12, 2, 7);
+        assertTrue(camera.lastPreview.containsKey(extended));
+        assertTrue(saved.drafts().getFirst().layer().compiledBlocks().containsKey(extended));
+        assertFalse(saved.restoreStore().compositeCompiledBlocks(false).containsKey(extended));
+
+        camera.failCapture = false;
+        var review = new ArrayDeque<>(List.of("{\"action\":\"review\",\"step_id\":\"terrace\",\"camera_preset\":\"TOP_DOWN\"}",
+                "{\"action\":\"finish\"}", "{\"action\":\"finish\"}"));
+        var reviewed = new MasterArchitectOrchestrator(BOX, saved.terrain(), (messages, input, image, progress) -> {
+            String system = messages.getFirst().content();
+            if (system.contains("SmartBuilder building agent")) return reply(review.removeFirst());
+            if (system.contains("Visual Reviewer")) return reply("{\"verdict\":\"PASS\"}");
+            throw new AssertionError("Review should reuse the saved blocks: " + system);
+        }, camera, options(work, true), null, archive, saved, id).run("Review the saved revision", null);
+        assertTrue(reviewed.compiledBlocks().containsKey(extended), reviewed.summary());
+        assertTrue(archive.load().drafts().isEmpty());
+    }
+
+    private static CompletableFuture<OpenAiArchitectClient.LlmCallResult> repair(String input, String patch) {
+        String file = input.substring("SCRIPT REPAIR for ".length(), input.indexOf('\n'));
+        return reply(AgentWorkspace.json(Map.of("action", "edit_script", "file", file,
+                "edits", List.of(Map.of("start_line", 1, "end_line", 1, "replace", patch)))));
+    }
+
     private static TerrainSnapshot terrain() {
         var ground = new int[32][32];
         var water = new int[32][32];
@@ -241,6 +374,15 @@ class MasterProjectArchiveTest {
 
     private static final class MockCamera implements PonderCaptureCoordinator.CaptureGateway {
         private SelectionBox lastFocus;
+        private boolean failCapture;
+        private Map<BlockPos, BlockState> lastPreview = Map.of();
+
+        @Override
+        public void publishLivePreview(String label, Map<BlockPos, BlockState> blocks,
+                                       com.smartbuilder.ai.VoxelScriptEngine.ScriptResult voxels,
+                                       Map<String, com.smartbuilder.ai.BlueprintDslCompiler.PaletteEntry> palette) {
+            lastPreview = Map.copyOf(blocks);
+        }
 
         @Override
         public CompletableFuture<PonderCaptureCoordinator.CaptureResult> capture(String task, String step, int version,
@@ -256,7 +398,8 @@ class MasterProjectArchiveTest {
             lastFocus = focus;
             var pose = PonderCaptureCoordinator.computePose(preset, focus, anchor, facing, yaw, pitch, zoom);
             return CompletableFuture.completedFuture(new PonderCaptureCoordinator.CaptureResult(
-                    step, version, preset, pose.yaw(), pose.pitch(), pose.zoom(), PNG, null));
+                    step, version, preset, pose.yaw(), pose.pitch(), pose.zoom(),
+                    failCapture ? null : PNG, failCapture ? "Camera unavailable" : null));
         }
     }
 }
