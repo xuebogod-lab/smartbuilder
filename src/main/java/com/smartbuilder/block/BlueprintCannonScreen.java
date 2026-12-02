@@ -88,10 +88,11 @@ public class BlueprintCannonScreen extends AbstractContainerScreen<BlueprintCann
         // Blueprint slot highlight
         drawSlotBox(graphics, x + 25, y + 25, 0xFF3E6B99);
 
-        // 3x3 internal supply slots
-        for (int row = 0; row < 3; row++) {
-            for (int col = 0; col < 3; col++) {
-                drawSlotBox(graphics, x + 115 + col * 18, y + 17 + row * 18, 0xFF4B5566);
+        if (!creative) {
+            for (int row = 0; row < 3; row++) {
+                for (int col = 0; col < 3; col++) {
+                    drawSlotBox(graphics, x + 115 + col * 18, y + 17 + row * 18, 0xFF4B5566);
+                }
             }
         }
 
@@ -134,11 +135,10 @@ public class BlueprintCannonScreen extends AbstractContainerScreen<BlueprintCann
     protected void renderLabels(GuiGraphics graphics, int mouseX, int mouseY) {
         boolean creative = menu.isCreativeCannon();
         graphics.drawString(this.font, this.title, 8, 6, creative ? 0xFFE2B8FF : 0xFFF2D08B, false);
-        graphics.drawString(this.font, Component.translatable(creative
-                ? "screen.smartbuilder.cannon.creative_no_supply"
-                : "screen.smartbuilder.cannon.supply"), 116, 7, creative ? 0xFFD9A6FF : 0xFFB0BDD0, false);
-
-        if (creative) {
+        if (!creative) {
+            graphics.drawString(this.font, Component.translatable("screen.smartbuilder.cannon.supply"),
+                    116, 7, 0xFFB0BDD0, false);
+        } else {
             int rate = SmartBuilderConfig.COMMON.creativeCannonBlocksPerTick.get();
             graphics.drawString(this.font, Component.translatable("screen.smartbuilder.cannon.creative_badge"), 49, 22, 0xFFF5D76E, false);
             graphics.drawString(this.font, Component.translatable("screen.smartbuilder.cannon.creative_rate", rate), 49, 34, 0xFF8BE9FD, false);

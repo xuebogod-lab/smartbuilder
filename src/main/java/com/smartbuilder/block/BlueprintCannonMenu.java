@@ -40,11 +40,13 @@ public class BlueprintCannonMenu extends AbstractContainerMenu {
             }
         });
 
-        // Slots 1..9: 3x3 internal material supply buffer
-        int slotIdx = 1;
-        for (int row = 0; row < 3; row++) {
-            for (int col = 0; col < 3; col++) {
-                this.addSlot(new SlotItemHandler(be.getInventory(), slotIdx++, 116 + col * 18, 18 + row * 18));
+        // Only the standard cannon exposes its material supply buffer in the menu.
+        if (!isCreativeCannon()) {
+            int slotIdx = 1;
+            for (int row = 0; row < 3; row++) {
+                for (int col = 0; col < 3; col++) {
+                    this.addSlot(new SlotItemHandler(be.getInventory(), slotIdx++, 116 + col * 18, 18 + row * 18));
+                }
             }
         }
 
@@ -84,7 +86,8 @@ public class BlueprintCannonMenu extends AbstractContainerMenu {
     }
 
     public boolean isCreativeCannon() {
-        return data.get(3) != 0;
+        // The block type is available when the client creates the menu, before data slots sync.
+        return blockEntity.isCreativeCannon();
     }
 
     public int getStatusCode() {
@@ -102,7 +105,7 @@ public class BlueprintCannonMenu extends AbstractContainerMenu {
         if (slot.hasItem()) {
             ItemStack stack = slot.getItem();
             result = stack.copy();
-            int cannonSlots = BlueprintCannonBlockEntity.TOTAL_SLOTS;
+            int cannonSlots = isCreativeCannon() ? 1 : BlueprintCannonBlockEntity.TOTAL_SLOTS;
             if (index < cannonSlots) {
                 if (!this.moveItemStackTo(stack, cannonSlots, this.slots.size(), true)) {
                     return ItemStack.EMPTY;
@@ -113,7 +116,7 @@ public class BlueprintCannonMenu extends AbstractContainerMenu {
                         return ItemStack.EMPTY;
                     }
                 } else {
-                    if (!this.moveItemStackTo(stack, 1, cannonSlots, false)) {
+                    if (cannonSlots <= 1 || !this.moveItemStackTo(stack, 1, cannonSlots, false)) {
                         return ItemStack.EMPTY;
                     }
                 }
