@@ -202,6 +202,19 @@ public class PonderSessionState {
                         @Nullable BlockPos worldTargetAnchor, String anchorFacing,
                         boolean includeSurroundingTerrain, Map<BlockPos, BlockState> previewInnerBlocks
                 ) {
+                    return captureWithOverrides(taskId, moduleId, candidateVersion, preset, worldFocusBox,
+                            worldTargetAnchor, anchorFacing, includeSurroundingTerrain, previewInnerBlocks,
+                            null, null, null);
+                }
+
+                @Override
+                public CompletableFuture<PonderCaptureCoordinator.CaptureResult> captureWithOverrides(
+                        String taskId, String moduleId, int candidateVersion,
+                        PonderCaptureCoordinator.CameraPreset preset, SelectionBox worldFocusBox,
+                        @Nullable BlockPos worldTargetAnchor, String anchorFacing,
+                        boolean includeSurroundingTerrain, Map<BlockPos, BlockState> previewInnerBlocks,
+                        @Nullable Float customYaw, @Nullable Float customPitch, @Nullable Float customZoom
+                ) {
                     CompletableFuture<PonderCaptureCoordinator.CaptureResult> fut = new CompletableFuture<>();
                     Minecraft.getInstance().execute(() -> {
                         if (!taskId.equals(activeMasterTaskId)) {
@@ -221,11 +234,14 @@ public class PonderSessionState {
                         }
                         compiledMasterBlocks = new HashMap<>(previewInnerBlocks);
                         whiteboxMode = false;
-                        activeModuleStatus = "取景评审: " + moduleId + " v" + candidateVersion + " (" + preset.name() + ")";
+                        String camTag = preset.name()
+                                + (customYaw != null ? String.format(" y=%.0f", customYaw) : "")
+                                + (customPitch != null ? String.format(" p=%.0f", customPitch) : "");
+                        activeModuleStatus = "AI 控镜取景: " + moduleId + " v" + candidateVersion + " (" + camTag + ")";
                         pendingAgentCapture = new PonderCaptureCoordinator.CaptureRequest(
                                 taskId, moduleId, candidateVersion, preset, worldFocusBox,
                                 worldTargetAnchor, anchorFacing, includeSurroundingTerrain,
-                                previewInnerBlocks, fut
+                                previewInnerBlocks, customYaw, customPitch, customZoom, fut
                         );
                         notifyUiRefresh();
                     });

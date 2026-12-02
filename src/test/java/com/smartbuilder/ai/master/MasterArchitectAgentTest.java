@@ -484,4 +484,107 @@ class MasterArchitectAgentTest {
         assertEquals(OpenAiArchitectClient.DEFAULT_REASONING_EFFORTS,
                 OpenAiArchitectClient.getReasoningOptionsForModel(catalog, "deepseek-chat"));
     }
+
+    @Test
+    void localRhinoErrorTriggersGeoRepairAndVisionReviewerCanActivelySteerPonderCamera() {
+        SelectionBox box = new SelectionBox(new BlockPos(0, 64, 0), new BlockPos(31, 95, 31));
+        TerrainSnapshot flat = TerrainSnapshot.synthetic(32, 32, 32, (x, z) -> 2);
+
+        AtomicInteger scriptCalls = new AtomicInteger(0);
+        AtomicInteger reviewCalls = new AtomicInteger(0);
+        List<String> capturedAngles = new ArrayList<>();
+
+        MasterArchitectOrchestrator.LlmGateway mockLlm = (msgs, userText, img, cb) -> {
+            String sys = msgs.get(0).content();
+            if (sys.contains("Chief Architect")) {
+                String plan = """
+                        {
+                          "title": "Camera & Repair Test",
+                          "summary": "Verify local script repair + active camera steering",
+                          "global_style": "stone",
+                          "modules": [
+                            {
+                              "id": "terrace",
+                              "name": "Terrace",
+                              "purpose": "Low stone deck",
+                              "bounds": {"min_x": 6, "min_y": 0, "min_z": 6, "max_x": 20, "max_y": 10, "max_z": 20},
+                              "depends_on": [],
+                              "input_anchors": [],
+                              "output_anchors": [{"name": "deck_front", "x": 13, "y": 4, "z": 18, "role": "terrace", "facing": "south"}],
+                              "terrain_constraint": {"support_mode": "flat_grounded", "allow_floating": false, "require_ground_access": false},
+                              "camera_preset": "ENTRANCE_FRONT"
+                            }
+                          ]
+                        }
+                        """;
+                return CompletableFuture.completedFuture(new OpenAiArchitectClient.LlmCallResult(plan, 100, 100, true, 5));
+            }
+            if (sys.contains("Procedural Voxel Architect")) {
+                int c = scriptCalls.incrementAndGet();
+                if (c == 1) {
+                    // Attempt 1 intentionally throws a Rhino syntax/runtime error -> MUST trigger repair even with maxGeoRetries=1!
+                    return CompletableFuture.completedFuture(new OpenAiArchitectClient.LlmCallResult(
+                            "```js\nundefinedHelperCall(1, 2, 3);\n```", 100, 30, true, 5));
+                }
+                // Attempt 2 fixes the script cleanly
+                return CompletableFuture.completedFuture(new OpenAiArchitectClient.LlmCallResult(
+                        "```js\nbox(9, 2, 9, 17, 3, 17, 'foundation'); setAnchor('deck_front', 13, 4, 17, 'terrace', 'south');\n```",
+                        120, 60, true, 5));
+            }
+            if (sys.contains("Colorist")) {
+                return CompletableFuture.completedFuture(new OpenAiArchitectClient.LlmCallResult(
+                        "{\"palette\":{\"foundation\":{\"color\":\"#7A7D82\",\"texture\":\"stone\",\"variation\":false}}}",
+                        80, 40, true, 5));
+            }
+            if (sys.contains("Visual Reviewer")) {
+                int r = reviewCalls.incrementAndGet();
+                if (r == 1) {
+                    // Reviewer actively steers Ponder camera to BACK_OVERVIEW with custom yaw/pitch/zoom!
+                    return CompletableFuture.completedFuture(new OpenAiArchitectClient.LlmCallResult(
+                            "{\"verdict\":\"REQUEST_VIEW\",\"module_id\":\"terrace\",\"camera_preset\":\"BACK_OVERVIEW\",\"yaw\":210,\"pitch\":34,\"zoom\":1.15,\"issue\":\"Need rear view to verify back edge\",\"fix\":\"\"}",
+                            150, 50, true, 5));
+                }
+                return CompletableFuture.completedFuture(new OpenAiArchitectClient.LlmCallResult(
+                        "{\"verdict\":\"PASS\",\"module_id\":\"terrace\",\"issue\":\"\",\"fix\":\"\"}",
+                        150, 30, true, 5));
+            }
+            return CompletableFuture.completedFuture(new OpenAiArchitectClient.LlmCallResult("{}", 10, 10, true, 1));
+        };
+
+        PonderCaptureCoordinator.CaptureGateway mockCapture = new PonderCaptureCoordinator.CaptureGateway() {
+            @Override
+            public CompletableFuture<PonderCaptureCoordinator.CaptureResult> capture(
+                    String taskId, String modId, int ver, PonderCaptureCoordinator.CameraPreset preset,
+                    SelectionBox focus, BlockPos anchor, String facing, boolean includeTerrain,
+                    Map<BlockPos, BlockState> blocks) {
+                return captureWithOverrides(taskId, modId, ver, preset, focus, anchor, facing, includeTerrain, blocks, null, null, null);
+            }
+
+            @Override
+            public CompletableFuture<PonderCaptureCoordinator.CaptureResult> captureWithOverrides(
+                    String taskId, String modId, int ver, PonderCaptureCoordinator.CameraPreset preset,
+                    SelectionBox focus, BlockPos anchor, String facing, boolean includeTerrain,
+                    Map<BlockPos, BlockState> blocks, Float customYaw, Float customPitch, Float customZoom) {
+                PonderCaptureCoordinator.CameraPose pose = PonderCaptureCoordinator.computePose(
+                        preset, focus, anchor, facing, customYaw, customPitch, customZoom);
+                capturedAngles.add(modId + ":" + preset.name() + ":" + Math.round(pose.yaw()) + ":" + Math.round(pose.pitch()));
+                return CompletableFuture.completedFuture(new PonderCaptureCoordinator.CaptureResult(
+                        modId, ver, preset, pose.yaw(), pose.pitch(), pose.zoom(), "FAKE_PNG_BASE64", null));
+            }
+        };
+
+        MasterArchitectOrchestrator orch = new MasterArchitectOrchestrator(
+                box, flat, mockLlm, mockCapture,
+                new MasterArchitectOrchestrator.Options(
+                        new AgentBudgetTracker.Config(15, 100_000, 60_000L, 1, 1, 1),
+                        ModpackBlockMatcher.Scope.SURVIVAL, true, 2000L, null),
+                null
+        );
+
+        MasterArchitectOrchestrator.MasterRunResult res = orch.run("Build a low stone terrace", null);
+        assertEquals(2, scriptCalls.get(), "Failed Rhino script on attempt 1 MUST trigger 1 repair call when maxGeoRetries=1");
+        assertEquals(List.of("terrace"), res.acceptedModuleIds(), "Repaired module must commit after active camera re-angle PASS");
+        assertTrue(capturedAngles.stream().anyMatch(s -> s.equals("terrace:BACK_OVERVIEW:210:34")),
+                "Ponder camera must actively steer to Vision LLM's requested BACK_OVERVIEW yaw=210 pitch=34, got: " + capturedAngles);
+    }
 }

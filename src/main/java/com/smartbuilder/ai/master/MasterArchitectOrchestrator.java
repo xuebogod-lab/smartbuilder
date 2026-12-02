@@ -69,12 +69,15 @@ public final class MasterArchitectOrchestrator {
     ) {}
 
     public record VisualReviewVerdict(
-            String verdict, // "PASS" | "GEOMETRY_ISSUE" | "COLOR_ISSUE" | "REPLAN_NEEDED"
+            String verdict, // "PASS" | "REQUEST_VIEW" | "GEOMETRY_ISSUE" | "COLOR_ISSUE" | "REPLAN_NEEDED"
             String targetModuleId,
             List<String> targetPartTags,
             String issueSummary,
             String actionableFix,
-            String requestedCameraPreset
+            String requestedCameraPreset,
+            @Nullable Float requestedYaw,
+            @Nullable Float requestedPitch,
+            @Nullable Float requestedZoom
     ) {}
 
     public record MasterRunResult(
@@ -258,6 +261,7 @@ public final class MasterArchitectOrchestrator {
             if (res == null) return null;
 
             try {
+                SmartBuilderDebugLog.logSection("CHIEF ARCHITECT PLAN (attempt=" + attempt + ")", res.content());
                 MasterPlan plan = MasterPlan.parse(res.content(), attempt, innerBox, terrain);
                 MasterPlan.ValidationResult val = MasterPlan.validateAndToposort(plan, innerBox);
                 if (val.valid()) {
@@ -313,11 +317,15 @@ public final class MasterArchitectOrchestrator {
         String pendingColorFeedback = null;
         List<String> colorFeedbackTags = List.of();
         PonderCaptureCoordinator.CameraPreset activePreset = PonderCaptureCoordinator.CameraPreset.parse(mod.defaultCameraPreset());
+        Float activeOverrideYaw = null;
+        Float activeOverridePitch = null;
+        Float activeOverrideZoom = null;
+        int viewAdjustments = 0;
         boolean needGeoPass = true;
         boolean needPaintPass = true;
 
-        // Loop handles local geometry repairs + visual review geometry/color reworks under unified budget
-        for (int cycle = 0; cycle < 8; cycle++) {
+        // Loop handles local geometry repairs + active Ponder camera steering + visual review reworks under unified budget
+        for (int cycle = 0; cycle < 10; cycle++) {
             if (budget.isCancelled()) {
                 stoppedEarly = true;
                 earlyStopReason = "任务已被用户取消";
@@ -331,14 +339,6 @@ public final class MasterArchitectOrchestrator {
                 while (!geoPassed) {
                     geoAttempt++;
                     boolean isRepair = (currentScript != null && pendingGeoFeedback != null);
-                    if (isRepair && geoAttempt > 1) {
-                        if (!budget.canRetryGeo(mod.id())) {
-                            pendingReasons.put(mod.id(), "几何返工达到单模块上限: " + pendingGeoFeedback);
-                            report("[模块 " + mod.id() + "] 达到几何修复上限，保留当前状态并记录待修原因。");
-                            return false;
-                        }
-                        budget.consumeGeoRetry(mod.id());
-                    }
 
                     String scriptPrompt = buildModuleScriptUserPrompt(plan, mod, siteView, globalUserPrompt, currentScript, pendingGeoFeedback);
                     List<OpenAiArchitectClient.ChatMessage> msgs = List.of(
@@ -369,18 +369,23 @@ public final class MasterArchitectOrchestrator {
                         currentExec = RhinoModuleExecutor.execute(currentScript, mod, innerBox, siteView);
                     } catch (Throwable jsErr) {
                         SmartBuilderDebugLog.logError("Module " + mod.id() + " Rhino error", jsErr);
+                        SmartBuilderDebugLog.logSection("MODULE " + mod.id() + " FAILED JS",
+                                currentScript.length() > 3500 ? currentScript.substring(0, 3500) + "\n...[truncated]" : currentScript);
                         String errSig = "JS_ERR:" + (jsErr.getMessage() != null ? jsErr.getMessage() : jsErr.getClass().getSimpleName());
                         if (budget.recordAndCheckGeoNoProgress(mod.id(), currentScript.hashCode(), errSig)) {
                             pendingReasons.put(mod.id(), "脚本错误无进展，停止自动重试: " + errSig);
                             report("[模块 " + mod.id() + "] 检测到脚本错误重复无进展，终止自动重试。");
                             return false;
                         }
-                        pendingGeoFeedback = "Rhino JS execution failed: " + jsErr.getMessage() + "\nFix the JS syntax/runtime error.";
+                        pendingGeoFeedback = "Rhino JS execution failed: " + jsErr.getMessage()
+                                + "\nFix the JS syntax/runtime error or infinite loop (avoid unbounded while/for loops and excessive nested noise calls).";
                         if (!budget.canRetryGeo(mod.id())) {
                             pendingReasons.put(mod.id(), "Rhino 脚本报错且达到重试上限: " + jsErr.getMessage());
+                            report("[模块 " + mod.id() + "] 脚本运行报错且耗尽修复上限: " + jsErr.getMessage());
                             return false;
                         }
                         budget.consumeGeoRetry(mod.id());
+                        report("[模块 " + mod.id() + "] 脚本运行报错（" + jsErr.getMessage() + "），正在自动修复重试...");
                         continue;
                     }
 
@@ -500,39 +505,43 @@ public final class MasterArchitectOrchestrator {
                 break; // Geometry + Paint passed; accept module!
             }
 
-            String cacheKey = mod.id() + "|v" + version + "|" + activePreset.name() + "|" + currentGeoHash + "|" + currentMatHash;
+            String camKey = activePreset.name()
+                    + (activeOverrideYaw != null ? "_y" + Math.round(activeOverrideYaw) : "")
+                    + (activeOverridePitch != null ? "_p" + Math.round(activeOverridePitch) : "")
+                    + (activeOverrideZoom != null ? "_z" + Math.round(activeOverrideZoom * 100) : "");
+            String cacheKey = mod.id() + "|v" + version + "|" + camKey + "|" + currentGeoHash + "|" + currentMatHash;
             String cachedRaw = budget.getCachedReview(cacheKey);
             VisualReviewVerdict verdict;
 
             if (cachedRaw != null) {
                 verdict = parseVisualReviewVerdict(cachedRaw, mod.id());
             } else {
-                // Capture targeted Ponder PNG for this exact candidate version
+                // Capture targeted Ponder PNG framed tightly around the module's REALIZED voxels (not oversized bounds!)
                 BlockPos targetAnchorWorld = findPrimaryAnchorWorldPos(mod, currentGeoReport.measuredAnchors());
                 String anchorFacing = findPrimaryAnchorFacing(mod, currentGeoReport.measuredAnchors());
-                SelectionBox focusWorldBox = mod.bounds().toWorldSelectionBox(innerBox);
+                SelectionBox focusWorldBox = computeRealizedWorldBox(mod, currentExec.voxels());
 
                 PonderCaptureCoordinator.CaptureResult cap = requestCaptureWithTimeout(
-                        mod.id(), version, activePreset, focusWorldBox, targetAnchorWorld, anchorFacing, true, liveComposite);
+                        mod.id(), version, activePreset, focusWorldBox, targetAnchorWorld, anchorFacing,
+                        true, liveComposite, activeOverrideYaw, activeOverridePitch, activeOverrideZoom);
 
                 if (!cap.isSuccess()) {
                     report("[模块 " + mod.id() + "] Ponder 截图跳过（" + cap.failureReason() + "），依据本地几何检查通过并提交模块。");
                     break;
                 }
 
-                String reviewPrompt = buildVisualReviewUserPrompt(plan, mod, currentGeoReport, compiledPaint, cap);
+                String reviewPrompt = buildVisualReviewUserPrompt(plan, mod, currentGeoReport, compiledPaint, cap, viewAdjustments < 2);
                 List<OpenAiArchitectClient.ChatMessage> reviewMsgs = List.of(
                         new OpenAiArchitectClient.ChatMessage("system", buildVisualReviewSystemPrompt())
                 );
                 OpenAiArchitectClient.LlmCallResult reviewRes = callLlmBudgeted(
                         mod.id(), "VISUAL_REVIEW", version, reviewMsgs, reviewPrompt, cap.pngBase64());
                 if (reviewRes == null) {
-                    // Budget hit during review -> commit already locally-validated module? Wait: Spec says preserve already accepted;
-                    // mark this module unreviewed or accept if geometry passed. Let's preserve safely & record reason.
                     pendingReasons.put(mod.id(), "截图评审阶段达到预算上限: " + earlyStopReason);
                     store.setActiveCandidate(null);
                     return false;
                 }
+                SmartBuilderDebugLog.logSection("VISUAL REVIEW " + mod.id() + " v" + version + " (" + camKey + ")", reviewRes.content());
                 budget.putCachedReview(cacheKey, reviewRes.content());
                 verdict = parseVisualReviewVerdict(reviewRes.content(), mod.id());
             }
@@ -542,6 +551,30 @@ public final class MasterArchitectOrchestrator {
 
             if ("PASS".equalsIgnoreCase(verdict.verdict())) {
                 break; // Accepted!
+            } else if ("REQUEST_VIEW".equalsIgnoreCase(verdict.verdict())) {
+                if (viewAdjustments >= 2) {
+                    report("[模块 " + mod.id() + "] 已达单模块多角度取景上限，依据本地几何通过并提交当前模块。");
+                    break;
+                }
+                viewAdjustments++;
+                if (verdict.requestedCameraPreset() != null && !verdict.requestedCameraPreset().isBlank()) {
+                    activePreset = PonderCaptureCoordinator.CameraPreset.parse(verdict.requestedCameraPreset());
+                } else {
+                    activePreset = (activePreset == PonderCaptureCoordinator.CameraPreset.OBLIQUE_OVERVIEW)
+                            ? PonderCaptureCoordinator.CameraPreset.BACK_OVERVIEW
+                            : PonderCaptureCoordinator.CameraPreset.OBLIQUE_OVERVIEW;
+                }
+                activeOverrideYaw = verdict.requestedYaw();
+                activeOverridePitch = verdict.requestedPitch();
+                activeOverrideZoom = verdict.requestedZoom();
+                report("[模块 " + mod.id() + "] 正在操控 Ponder 镜头切换至 " + activePreset.name()
+                        + (activeOverrideYaw != null ? String.format(" (yaw=%.0f°", activeOverrideYaw) : "")
+                        + (activeOverridePitch != null ? String.format(", pitch=%.0f°", activeOverridePitch) : "")
+                        + (activeOverrideYaw != null ? ")" : "")
+                        + " 重新取景复核...");
+                needGeoPass = false;
+                needPaintPass = false;
+                continue;
             } else if ("GEOMETRY_ISSUE".equalsIgnoreCase(verdict.verdict())) {
                 if (!budget.canRetryGeo(mod.id())) {
                     report("[模块 " + mod.id() + "] 视觉发现几何问题但已达几何修复上限，保留当前已通过本地校验版本并记录建议。");
@@ -606,9 +639,10 @@ public final class MasterArchitectOrchestrator {
         }
 
         Map<BlockPos, BlockState> compositeBlocks = store.compositeCompiledBlocks(false);
+        SelectionBox panoramaWorldBox = computeCompositeWorldBox(compositeBlocks);
         PonderCaptureCoordinator.CaptureResult cap = requestCaptureWithTimeout(
                 "panorama", plan.planVersion(), PonderCaptureCoordinator.CameraPreset.FULL_PANORAMA,
-                innerBox, null, "south", true, compositeBlocks);
+                panoramaWorldBox, null, "south", true, compositeBlocks, null, null, null);
         if (!cap.isSuccess()) {
             report("[大师Agent] 全景截图跳过（" + cap.failureReason() + "），直接交付已验收模块。");
             return;
@@ -698,18 +732,60 @@ public final class MasterArchitectOrchestrator {
             @Nullable BlockPos worldTargetAnchor,
             String anchorFacing,
             boolean includeTerrain,
-            Map<BlockPos, BlockState> compositeBlocks
+            Map<BlockPos, BlockState> compositeBlocks,
+            @Nullable Float customYaw,
+            @Nullable Float customPitch,
+            @Nullable Float customZoom
     ) {
         try {
-            return captureGateway.capture(
+            return captureGateway.captureWithOverrides(
                             taskId, moduleId, candidateVersion, preset,
-                            worldFocusBox, worldTargetAnchor, anchorFacing, includeTerrain, compositeBlocks)
+                            worldFocusBox, worldTargetAnchor, anchorFacing, includeTerrain, compositeBlocks,
+                            customYaw, customPitch, customZoom)
                     .get(Math.max(500L, options.captureTimeoutMs()), TimeUnit.MILLISECONDS);
         } catch (Throwable t) {
             return new PonderCaptureCoordinator.CaptureResult(
                     moduleId, candidateVersion, preset, 45f, 28f, 1f, null,
                     "截图超时或视口不可用 (" + t.getClass().getSimpleName() + ")");
         }
+    }
+
+    private SelectionBox computeRealizedWorldBox(MasterPlan.ModuleSpec mod, Map<BlockPos, VoxelScriptEngine.TaggedVoxel> voxels) {
+        int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
+        int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
+        for (Map.Entry<BlockPos, VoxelScriptEngine.TaggedVoxel> e : voxels.entrySet()) {
+            if (e.getValue().shape() == VoxelScriptEngine.BlockShape.AIR) continue;
+            BlockPos p = e.getKey();
+            if (p.getX() < minX) minX = p.getX();
+            if (p.getY() < minY) minY = p.getY();
+            if (p.getZ() < minZ) minZ = p.getZ();
+            if (p.getX() > maxX) maxX = p.getX();
+            if (p.getY() > maxY) maxY = p.getY();
+            if (p.getZ() > maxZ) maxZ = p.getZ();
+        }
+        if (minX > maxX) {
+            return mod.bounds().toWorldSelectionBox(innerBox);
+        }
+        BlockPos origin = innerBox.min();
+        return new SelectionBox(origin.offset(minX, minY, minZ), origin.offset(maxX, maxY, maxZ));
+    }
+
+    private SelectionBox computeCompositeWorldBox(Map<BlockPos, BlockState> compositeBlocks) {
+        int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
+        int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
+        for (Map.Entry<BlockPos, BlockState> e : compositeBlocks.entrySet()) {
+            if (e.getValue().isAir()) continue;
+            BlockPos p = e.getKey();
+            if (p.getX() < minX) minX = p.getX();
+            if (p.getY() < minY) minY = p.getY();
+            if (p.getZ() < minZ) minZ = p.getZ();
+            if (p.getX() > maxX) maxX = p.getX();
+            if (p.getY() > maxY) maxY = p.getY();
+            if (p.getZ() > maxZ) maxZ = p.getZ();
+        }
+        if (minX > maxX) return innerBox;
+        BlockPos origin = innerBox.min();
+        return new SelectionBox(origin.offset(minX, minY, minZ), origin.offset(maxX, maxY, maxZ));
     }
 
     @Nullable
@@ -751,9 +827,23 @@ public final class MasterArchitectOrchestrator {
             String issue = obj.has("issue") ? obj.get("issue").getAsString() : "";
             String fix = obj.has("fix") ? obj.get("fix").getAsString() : "";
             String cam = obj.has("camera_preset") ? obj.get("camera_preset").getAsString() : "";
-            return new VisualReviewVerdict(verdict, modId.isEmpty() ? defaultModuleId : modId, tags, issue, fix, cam);
+            Float reqYaw = parseOptionalFloat(obj, "yaw");
+            Float reqPitch = parseOptionalFloat(obj, "pitch");
+            Float reqZoom = parseOptionalFloat(obj, "zoom");
+            return new VisualReviewVerdict(verdict, modId.isEmpty() ? defaultModuleId : modId,
+                    tags, issue, fix, cam, reqYaw, reqPitch, reqZoom);
         } catch (Throwable t) {
-            return new VisualReviewVerdict("PASS", defaultModuleId, List.of(), "评审 JSON 解析回退 PASS", "", "");
+            return new VisualReviewVerdict("PASS", defaultModuleId, List.of(), "评审 JSON 解析回退 PASS", "", "", null, null, null);
+        }
+    }
+
+    @Nullable
+    private static Float parseOptionalFloat(JsonObject obj, String key) {
+        if (!obj.has(key) || obj.get(key).isJsonNull()) return null;
+        try {
+            return obj.get(key).getAsFloat();
+        } catch (Exception ignored) {
+            return null;
         }
     }
 
@@ -823,16 +913,25 @@ public final class MasterArchitectOrchestrator {
     // ==================== Concise Modular Prompts ====================
 
     private String buildChiefArchitectPrompt() {
+        int sx = innerBox.sizeX();
+        int sy = innerBox.sizeY();
+        int sz = innerBox.sizeZ();
+        int exMinX = Math.max(2, sx / 6);
+        int exMaxX = Math.min(sx - 3, Math.max(exMinX + 14, sx / 2));
+        int exMinZ = Math.max(2, sz / 6);
+        int exMaxZ = Math.min(sz - 3, Math.max(exMinZ + 14, sz / 2));
         return """
                 You are the Chief Architect of SmartBuilder (Master Mode).
-                Analyze the player's request and the real site terrain summary inside innerBox [0..%d, 0..%d, 0..%d].
-                Decompose the architecture into 2 to 5 clean, non-overlapping or ordered modules (e.g. terrace/foundation, gate/entrance, approach_road, main_hall, bridge, pavilion — choose whatever suits the request!).
+                Analyze the player's request and the real site terrain summary inside innerBox [0..%d, 0..%d, 0..%d] (size %dx%dx%d).
+                Decompose the architecture into 3 to 6 cohesive, substantial modules that use a well-proportioned, meaningful portion of the usable terrain (do NOT cram everything into a tiny corner on large sites!).
+                Make each module architecturally rich and well-scaled (e.g. main_hall/villa, courtyard_wing, terraced_plaza/deck, gatehouse_or_approach, dock_or_garden_pavilion — tailored to the user's request and terrain!).
                 
                 TERRAIN ADAPTATION RULES:
                 - On flat ground (slope_span <= 2): keep low ground-hugging plinths (support_mode="flat_grounded", max_exposed_wall_height=2, max_fill_thickness=2). Connect thresholds directly to original grass/road.
                 - On sloped ground (slope_span >= 3): step terraces naturally along the contour (support_mode="sloped_terraced") instead of building a huge flat cliff pedestal or burying walls under thick fill soil.
                 - Only use "stilts_or_bridge" or "floating_special" when the architectural design explicitly requires bridges, stilts, or floating structures.
                 - Walkable anchors (role: "threshold"|"entrance"|"road"|"terrace"|"bridge_head") MUST record the player's FOOT Y coordinate!
+                - Set each module's "camera_preset" to the clearest viewing angle ("OBLIQUE_OVERVIEW", "ENTRANCE_FRONT", "SLOPE_FOOT_CLOSEUP", "BACK_OVERVIEW", "LEFT_SIDE", "RIGHT_SIDE", or "TOP_DOWN").
                 
                 Respond ONLY with a valid JSON object matching this exact schema:
                 {
@@ -848,20 +947,24 @@ public final class MasterArchitectOrchestrator {
                   },
                   "modules": [
                     {
-                      "id": "terrace",
-                      "name": "Terrace Foundation",
-                      "purpose": "Low stepped stone base adapted to terrain",
-                      "bounds": {"min_x": 4, "min_y": 0, "min_z": 4, "max_x": 28, "max_y": 10, "max_z": 28},
+                      "id": "main_villa",
+                      "name": "Main Villa",
+                      "purpose": "Rich multi-story centerpiece adapted to terrain",
+                      "bounds": {"min_x": %d, "min_y": 0, "min_z": %d, "max_x": %d, "max_y": %d, "max_z": %d},
                       "depends_on": [],
                       "input_anchors": [],
-                      "output_anchors": [{"name": "terrace_entry", "x": 16, "y": 2, "z": 26, "role": "terrace", "facing": "south"}],
+                      "output_anchors": [{"name": "front_entry", "x": %d, "y": 2, "z": %d, "role": "entrance", "facing": "south"}],
                       "terrain_constraint": {"support_mode": "flat_grounded", "max_cut_depth": 2, "max_fill_thickness": 2, "max_exposed_wall_height": 2, "max_exposed_wall_run": 4, "allow_floating": false, "require_ground_access": true},
-                      "acceptance_criteria": ["Low grounded base", "Smooth step to grass"],
-                      "camera_preset": "SLOPE_FOOT_CLOSEUP"
+                      "acceptance_criteria": ["Grounded stone plinth", "Detailed roof & entrance"],
+                      "camera_preset": "OBLIQUE_OVERVIEW"
                     }
                   ]
                 }
-                """.formatted(innerBox.sizeX() - 1, innerBox.sizeY() - 1, innerBox.sizeZ() - 1);
+                """.formatted(
+                sx - 1, sy - 1, sz - 1, sx, sy, sz,
+                exMinX, exMinZ, exMaxX, Math.min(sy - 1, 24), exMaxZ,
+                (exMinX + exMaxX) / 2, exMaxZ - 1
+        );
     }
 
     private String buildModuleScriptSystemPrompt(MasterPlan.ModuleSpec mod) {
@@ -952,7 +1055,8 @@ public final class MasterArchitectOrchestrator {
             sb.append("\nREQUIRED LOCAL FIX:\n").append(feedback).append("\n");
             sb.append("Return the COMPLETE revised JavaScript for module '").append(mod.id()).append("' inside ```js ... ```.");
         } else {
-            sb.append("\nWrite complete, richly detailed JavaScript for module '").append(mod.id()).append("' inside ```js ... ```.");
+            sb.append("\nWrite complete, richly detailed JavaScript for module '").append(mod.id())
+                    .append("' inside ```js ... ```. Include multi-layered architectural detail (trim, framing, recessed windows/arches, stairs, railings, lanterns, planters/foliage as fitting) and keep loops strictly bounded.");
         }
         return sb.toString();
     }
@@ -1006,17 +1110,31 @@ public final class MasterArchitectOrchestrator {
 
     private String buildVisualReviewSystemPrompt() {
         return """
-                You are a strict Minecraft Architectural Visual Reviewer inspecting a Ponder 3D screenshot.
+                You are a strict Minecraft Architectural Visual Reviewer with ACTIVE CONTROL over the Ponder 3D camera!
                 Evaluate proportion, silhouette, terrain blending (no ugly raised cliffs), entrance clearance, and material/color harmony.
-                Classify any blocking issue strictly as GEOMETRY_ISSUE (shape, overhang blocking doorway, high exposed pedestal, misaligned seam)
-                or COLOR_ISSUE (roof too bright/light, clashing material texture, poor contrast).
-                If the module satisfies its acceptance criteria cleanly, return PASS (optional minor polish ideas do NOT fail the build).
+                
+                CAMERA CONTROL RULE (IMPORTANT!):
+                - If part of the module is occluded, cropped, or you need to inspect another side (e.g. back/side/top/slope-foot) before judging, return verdict="REQUEST_VIEW" with your desired camera_preset and optional numeric yaw/pitch/zoom!
+                - Available camera_preset values: "OBLIQUE_OVERVIEW", "ENTRANCE_FRONT", "BACK_OVERVIEW", "LEFT_SIDE", "RIGHT_SIDE", "SLOPE_FOOT_CLOSEUP", "ANCHOR_CLOSEUP", "TOP_DOWN", "FULL_PANORAMA".
+                - Optional numeric overrides: "yaw" (degrees: 0=from South +Z, 180=from North -Z, -90=from East +X, 90=from West -X), "pitch" (degrees: 15..75 looking down), "zoom" (0.6..1.6).
+                - NEVER report GEOMETRY_ISSUE solely because a feature is outside or blocked by the current camera angle — use REQUEST_VIEW instead!
+                
+                VERDICT RULES:
+                - "PASS": Module visually satisfies its acceptance criteria cleanly (minor polish ideas do NOT fail the build).
+                - "REQUEST_VIEW": Move the Ponder camera to a better angle to inspect before passing or failing.
+                - "GEOMETRY_ISSUE": Clear visible structural/geometric defect (overhang blocking doorway, tall exposed flat pedestal, disconnected steps, severe proportion flaw).
+                - "COLOR_ISSUE": Clear visible material/color clash (roof too bright/light, mismatched texture, poor contrast).
+                
                 Respond ONLY with valid JSON:
                 {
-                  "verdict": "PASS" | "GEOMETRY_ISSUE" | "COLOR_ISSUE",
+                  "verdict": "PASS" | "REQUEST_VIEW" | "GEOMETRY_ISSUE" | "COLOR_ISSUE",
                   "module_id": "affected module id",
                   "part_tags": ["affected_tag_1"],
-                  "issue": "Specific visual defect observed",
+                  "camera_preset": "OBLIQUE_OVERVIEW",
+                  "yaw": null,
+                  "pitch": null,
+                  "zoom": null,
+                  "issue": "Specific visual defect observed (or why you want another angle)",
                   "fix": "Concrete actionable fix for script or palette"
                 }
                 """;
@@ -1027,11 +1145,14 @@ public final class MasterArchitectOrchestrator {
             MasterPlan.ModuleSpec mod,
             ModuleGeometryValidator.ValidationReport geoReport,
             BlueprintDslCompiler.CompiledPaintResult compiled,
-            PonderCaptureCoordinator.CaptureResult cap
+            PonderCaptureCoordinator.CaptureResult cap,
+            boolean canRequestAnotherView
     ) {
         StringBuilder sb = new StringBuilder();
         sb.append("Reviewing module '").append(mod.id()).append("' (v").append(cap.candidateVersion())
-                .append(", camera=").append(cap.preset()).append(") of '").append(plan.title()).append("'.\n");
+                .append(", camera=").append(cap.preset())
+                .append(String.format(", actual yaw=%.0f°, pitch=%.0f°, zoom=%.2f", cap.actualYaw(), cap.actualPitch(), cap.actualZoom()))
+                .append(") of '").append(plan.title()).append("'.\n");
         sb.append("Module purpose: ").append(mod.purpose()).append("\n");
         sb.append("Acceptance criteria: ").append(mod.acceptanceCriteria()).append("\n");
         sb.append("Local geometry check: PASSED (solid=").append(geoReport.solidVoxels())
@@ -1039,6 +1160,11 @@ public final class MasterArchitectOrchestrator {
         sb.append("Selected material families:\n");
         for (ModpackBlockMatcher.TagMaterialSelection sel : compiled.selections().values()) {
             sb.append("  - ").append(sel.partTag()).append(" -> ").append(sel.familyKey()).append("\n");
+        }
+        if (canRequestAnotherView) {
+            sb.append("You MAY return verdict=\"REQUEST_VIEW\" with camera_preset and/or yaw/pitch/zoom if you need to rotate/re-aim Ponder to see the module clearly.\n");
+        } else {
+            sb.append("Final review angle for this module — return PASS, GEOMETRY_ISSUE, or COLOR_ISSUE based on visible evidence + passed local geometry checks.\n");
         }
         sb.append("[Attached is the real Minecraft BlockState Ponder screenshot from ").append(cap.preset()).append(".]");
         return sb.toString();

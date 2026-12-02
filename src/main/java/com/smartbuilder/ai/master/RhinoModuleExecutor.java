@@ -38,8 +38,8 @@ import java.util.regex.Pattern;
  */
 public final class RhinoModuleExecutor {
 
-    private static final int MAX_INSTRUCTIONS = 12_000_000;
-    private static final int WATCHDOG_THRESHOLD = 25_000;
+    private static final int MAX_INSTRUCTIONS = 30_000_000;
+    private static final int WATCHDOG_THRESHOLD = 50_000;
     private static final SandboxContextFactory CONTEXT_FACTORY = new SandboxContextFactory();
 
     public record ModuleExecResult(

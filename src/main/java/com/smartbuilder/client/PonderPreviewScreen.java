@@ -1391,11 +1391,15 @@ public class PonderPreviewScreen extends Screen {
         float panX = session.panX;
         float panY = session.panY;
 
-        // If Master Architect Agent requested a targeted per-module screenshot, temporarily frame that module & anchor!
+        // If Master Architect Agent requested a targeted per-module screenshot, temporarily frame that module & crop distant terrain!
         PonderCaptureCoordinator.CaptureRequest agentReq = session.pendingAgentCapture;
+        int clipMinX = Integer.MIN_VALUE, clipMaxX = Integer.MAX_VALUE;
+        int clipMinY = Integer.MIN_VALUE, clipMaxY = Integer.MAX_VALUE;
+        int clipMinZ = Integer.MIN_VALUE, clipMaxZ = Integer.MAX_VALUE;
         if (agentReq != null) {
             PonderCaptureCoordinator.CameraPose pose = PonderCaptureCoordinator.computePose(
-                    agentReq.preset(), agentReq.worldFocusBox(), agentReq.worldTargetAnchor(), agentReq.anchorFacing());
+                    agentReq.preset(), agentReq.worldFocusBox(), agentReq.worldTargetAnchor(), agentReq.anchorFacing(),
+                    agentReq.customYaw(), agentReq.customPitch(), agentReq.customZoom());
             centerX = pose.focusWorldX();
             centerY = pose.focusWorldY();
             centerZ = pose.focusWorldZ();
@@ -1407,6 +1411,17 @@ public class PonderPreviewScreen extends Screen {
             panY = 0.0f;
             activeAgentCapturePose = pose;
             renderedAgentCaptureThisFrame = true;
+
+            // Crop out distant hills/cliffs/other buildings so orthographic camera never clips or gets occluded!
+            int padXZ = agentReq.preset() == PonderCaptureCoordinator.CameraPreset.FULL_PANORAMA ? 14 : 8;
+            int padY = agentReq.preset() == PonderCaptureCoordinator.CameraPreset.FULL_PANORAMA ? 10 : 6;
+            SelectionBox fb = agentReq.worldFocusBox();
+            clipMinX = fb.min().getX() - padXZ;
+            clipMaxX = fb.max().getX() + padXZ;
+            clipMinY = fb.min().getY() - padY;
+            clipMaxY = fb.max().getY() + padY;
+            clipMinZ = fb.min().getZ() - padXZ;
+            clipMaxZ = fb.max().getZ() + padXZ;
         }
 
         float baseScale = (Math.min(vpW, vpH - 72) * 0.54f) / maxDim;
@@ -1427,6 +1442,13 @@ public class PonderPreviewScreen extends Screen {
         BlockRenderDispatcher dispatcher = Minecraft.getInstance().getBlockRenderer();
 
         for (RenderBlock rb : cachedRenderBlocks) {
+            if (agentReq != null) {
+                if (rb.wx() < clipMinX || rb.wx() > clipMaxX
+                        || rb.wy() < clipMinY || rb.wy() > clipMaxY
+                        || rb.wz() < clipMinZ || rb.wz() > clipMaxZ) {
+                    continue;
+                }
+            }
             poseStack.pushPose();
             poseStack.translate(rb.wx(), rb.wy(), rb.wz());
             dispatcher.renderSingleBlock(
@@ -1441,56 +1463,56 @@ public class PonderPreviewScreen extends Screen {
         // Flush opaque/cutout blocks first so translucent inner boundary walls depth-sort accurately
         bufferSource.endBatch();
 
-        AABB innerAabb = new AABB(
-                innerBox.min().getX(), innerBox.min().getY(), innerBox.min().getZ(),
-                innerBox.max().getX() + 1, innerBox.max().getY() + 1, innerBox.max().getZ() + 1
-        ).inflate(0.01);
-
-        float ir = session.masterMode ? 1.0f : 0.25f;
-        float ig = session.masterMode ? 0.82f : 1.0f;
-        float ib = session.masterMode ? 0.18f : 0.35f;
-
-        // Draw translucent inner-ring boundary walls during interactive player viewing
-        // (skipped during automated AI vision screenshot capture so reviews see untinted architecture)
+        // Draw translucent inner-ring boundary walls & selection wireframes during interactive player viewing
+        // (skipped during automated AI vision screenshot capture so reviews see clean untinted architecture)
         if (agentReq == null) {
+            AABB innerAabb = new AABB(
+                    innerBox.min().getX(), innerBox.min().getY(), innerBox.min().getZ(),
+                    innerBox.max().getX() + 1, innerBox.max().getY() + 1, innerBox.max().getZ() + 1
+            ).inflate(0.01);
+
+            float ir = session.masterMode ? 1.0f : 0.25f;
+            float ig = session.masterMode ? 0.82f : 1.0f;
+            float ib = session.masterMode ? 0.18f : 0.35f;
+
             VertexConsumer wallQuads = bufferSource.getBuffer(RenderType.debugStructureQuads());
             SelectionRenderer.renderTranslucentWalls(poseStack, wallQuads, innerAabb, ir, ig, ib, 0.11f, 0.05f);
             bufferSource.endBatch(RenderType.debugStructureQuads());
-        }
 
-        // Draw outer (cyan/purple) and inner (gold/green) wireframes + RGB orientation axes at inner origin
-        VertexConsumer lineConsumer = bufferSource.getBuffer(RenderType.lines());
-        if (session.showOuterContext) {
-            AABB outerAabb = new AABB(
-                    outerBox.min().getX(), outerBox.min().getY(), outerBox.min().getZ(),
-                    outerBox.max().getX() + 1, outerBox.max().getY() + 1, outerBox.max().getZ() + 1
-            );
-            if (session.masterMode) {
-                LevelRenderer.renderLineBox(poseStack, lineConsumer, outerAabb, 0.85f, 0.35f, 1.0f, 0.55f);
-            } else {
-                LevelRenderer.renderLineBox(poseStack, lineConsumer, outerAabb, 0.2f, 0.85f, 1.0f, 0.55f);
+            // Draw outer (cyan/purple) and inner (gold/green) wireframes + RGB orientation axes at inner origin
+            VertexConsumer lineConsumer = bufferSource.getBuffer(RenderType.lines());
+            if (session.showOuterContext) {
+                AABB outerAabb = new AABB(
+                        outerBox.min().getX(), outerBox.min().getY(), outerBox.min().getZ(),
+                        outerBox.max().getX() + 1, outerBox.max().getY() + 1, outerBox.max().getZ() + 1
+                );
+                if (session.masterMode) {
+                    LevelRenderer.renderLineBox(poseStack, lineConsumer, outerAabb, 0.85f, 0.35f, 1.0f, 0.55f);
+                } else {
+                    LevelRenderer.renderLineBox(poseStack, lineConsumer, outerAabb, 0.2f, 0.85f, 1.0f, 0.55f);
+                }
             }
+
+            LevelRenderer.renderLineBox(poseStack, lineConsumer, innerAabb, ir, ig, ib, 0.95f);
+
+            // X (Red = East), Y (Yellow = Up), Z (Blue = South) compass guide lines at inner origin
+            float ox = innerBox.min().getX();
+            float oy = innerBox.min().getY();
+            float oz = innerBox.min().getZ();
+            float axLen = Math.max(3.0f, Math.min(8.0f, maxDim * 0.4f));
+            PoseStack.Pose last = poseStack.last();
+            // +X Red (East)
+            lineConsumer.addVertex(last, ox, oy, oz).setColor(1.0f, 0.2f, 0.2f, 1.0f).setNormal(last, 1, 0, 0);
+            lineConsumer.addVertex(last, ox + axLen, oy, oz).setColor(1.0f, 0.2f, 0.2f, 1.0f).setNormal(last, 1, 0, 0);
+            // +Y Yellow (Up)
+            lineConsumer.addVertex(last, ox, oy, oz).setColor(1.0f, 0.9f, 0.2f, 1.0f).setNormal(last, 0, 1, 0);
+            lineConsumer.addVertex(last, ox, oy + axLen, oz).setColor(1.0f, 0.9f, 0.2f, 1.0f).setNormal(last, 0, 1, 0);
+            // +Z Blue (South)
+            lineConsumer.addVertex(last, ox, oy, oz).setColor(0.25f, 0.55f, 1.0f, 1.0f).setNormal(last, 0, 0, 1);
+            lineConsumer.addVertex(last, ox, oy, oz + axLen).setColor(0.25f, 0.55f, 1.0f, 1.0f).setNormal(last, 0, 0, 1);
+
+            bufferSource.endBatch();
         }
-
-        LevelRenderer.renderLineBox(poseStack, lineConsumer, innerAabb, ir, ig, ib, 0.95f);
-
-        // X (Red = East), Y (Yellow = Up), Z (Blue = South) compass guide lines at inner origin
-        float ox = innerBox.min().getX();
-        float oy = innerBox.min().getY();
-        float oz = innerBox.min().getZ();
-        float axLen = Math.max(3.0f, Math.min(8.0f, maxDim * 0.4f));
-        PoseStack.Pose last = poseStack.last();
-        // +X Red (East)
-        lineConsumer.addVertex(last, ox, oy, oz).setColor(1.0f, 0.2f, 0.2f, 1.0f).setNormal(last, 1, 0, 0);
-        lineConsumer.addVertex(last, ox + axLen, oy, oz).setColor(1.0f, 0.2f, 0.2f, 1.0f).setNormal(last, 1, 0, 0);
-        // +Y Yellow (Up)
-        lineConsumer.addVertex(last, ox, oy, oz).setColor(1.0f, 0.9f, 0.2f, 1.0f).setNormal(last, 0, 1, 0);
-        lineConsumer.addVertex(last, ox, oy + axLen, oz).setColor(1.0f, 0.9f, 0.2f, 1.0f).setNormal(last, 0, 1, 0);
-        // +Z Blue (South)
-        lineConsumer.addVertex(last, ox, oy, oz).setColor(0.25f, 0.55f, 1.0f, 1.0f).setNormal(last, 0, 0, 1);
-        lineConsumer.addVertex(last, ox, oy, oz + axLen).setColor(0.25f, 0.55f, 1.0f, 1.0f).setNormal(last, 0, 0, 1);
-
-        bufferSource.endBatch();
 
         Lighting.setupForFlatItems();
         poseStack.popPose();

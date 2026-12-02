@@ -72,7 +72,7 @@ public class SmartBuilderConfig {
 
             masterAgentTaskTimeoutSeconds = builder
                     .comment("Overall wall-clock deadline (seconds) for one Master Architect task")
-                    .defineInRange("masterAgentTaskTimeoutSeconds", 600, 30, 3600);
+                    .defineInRange("masterAgentTaskTimeoutSeconds", 1200, 30, 3600);
 
             masterAgentMaxGeoRetries = builder
                     .comment("Maximum geometry repair retries per module")
