@@ -76,7 +76,7 @@
   "screen.smartbuilder.ponder.thinking_shape": "Stage 1: AI is sculpting procedural VoxelScript whitebox...",
   "screen.smartbuilder.ponder.thinking_paint": "Stage 2: AI is designing RGB & material palette...",
   "screen.smartbuilder.ponder.whitebox_ready": "Whitebox ready (%d parts, %d diff blocks)! Iterate shape or click AI Paint.",
-  "screen.smartbuilder.ponder.diff_ready": "Preview updated! %d diff blocks. Switch palette scope, iterate, or create blueprint.",
+  "screen.smartbuilder.ponder.diff_ready": "Preview updated! %d diff blocks. Continue editing or create a blueprint.",
   "screen.smartbuilder.ponder.no_diff": "No differences found compared to the real world.",
   "screen.smartbuilder.ponder.create_blueprint": "Cannon BP",
   "screen.smartbuilder.ponder.export_litematic": "Export .litematic",

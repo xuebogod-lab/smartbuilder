@@ -13,6 +13,7 @@ import org.jetbrains.annotations.Nullable;
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
@@ -46,6 +47,17 @@ import java.util.function.Consumer;
 public class OpenAiArchitectClient {
 
     public record ChatMessage(String role, String content) {}
+
+    public static final class ConnectionFailure extends RuntimeException {
+        private final boolean requestStarted;
+
+        public ConnectionFailure(IOException cause, boolean requestStarted) {
+            super(cause.getMessage(), cause);
+            this.requestStarted = requestStarted;
+        }
+
+        public boolean requestStarted() { return requestStarted; }
+    }
 
     public static final class EmptyModelResponseException extends RuntimeException {
         private final String finishReason;
@@ -771,6 +783,7 @@ public class OpenAiArchitectClient {
         }, IO_EXECUTOR);
         CompletableFuture.supplyAsync(() -> {
             HttpURLConnection conn = null;
+            boolean requestStarted = false;
             try {
                 if (request.isCancelled()) throw new CancellationException();
                 SmartBuilderDebugLog.logInfo("Opening HTTP/1.1 streaming connection to " + endpoint + " (payload " + bodyBytes.length + " bytes, timeout " + effectiveTimeoutSec + "s)");
@@ -789,6 +802,7 @@ public class OpenAiArchitectClient {
                 }
 
                 try (OutputStream os = conn.getOutputStream()) {
+                    requestStarted = true;
                     os.write(bodyBytes);
                     os.flush();
                 }
@@ -797,7 +811,12 @@ public class OpenAiArchitectClient {
                 SmartBuilderDebugLog.logInfo("Received HTTP status: " + status);
 
                 if (status < 200 || status >= 300) {
-                    String errBody = readAllUtf8(conn.getErrorStream());
+                    String errBody;
+                    try {
+                        errBody = readAllUtf8(conn.getErrorStream());
+                    } catch (IOException error) {
+                        errBody = error.getMessage() == null ? "Unable to read error response" : error.getMessage();
+                    }
                     SmartBuilderDebugLog.logSection("HTTP ERROR " + status, errBody);
                     throw new RuntimeException("HTTP " + status + ": " + truncate(errBody, 240));
                 }
@@ -926,6 +945,7 @@ public class OpenAiArchitectClient {
                 return new LlmCallResult(msgContent, promptTokens, completionTokens, usageReported, elapsedMs);
             } catch (Throwable t) {
                 if (!request.isCancelled()) SmartBuilderDebugLog.logError("HTTP request failed", t);
+                if (t instanceof IOException io) throw new ConnectionFailure(io, requestStarted);
                 throw (t instanceof RuntimeException re) ? re : new RuntimeException(t.getMessage(), t);
             } finally {
                 if (conn != null) {

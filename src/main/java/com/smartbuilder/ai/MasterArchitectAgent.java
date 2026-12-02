@@ -9,16 +9,19 @@ import com.smartbuilder.config.SmartBuilderConfig;
 import com.smartbuilder.data.SelectionBox;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
 import net.neoforged.fml.loading.FMLPaths;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Runtime entry point wiring SmartBuilder's Master Mode (Master Builder Wand Page 2)
@@ -74,21 +77,20 @@ public final class MasterArchitectAgent {
             SelectionBox innerBox,
             boolean soloMode,
             @Nullable Level level,
-            ModpackBlockMatcher.Scope paletteScope,
             @Nullable Player player,
             PonderCaptureCoordinator.CaptureGateway captureGateway,
             @Nullable Consumer<String> progressCallback
     ) {
-        return launchMasterTask(client, userPrompt, screenshotBase64, innerBox, soloMode, level, paletteScope,
-                player, captureGateway, progressCallback, null, null);
+        return launchMasterTask(client, userPrompt, screenshotBase64, innerBox, soloMode, level,
+                player, captureGateway, progressCallback, null, null, Set::of);
     }
 
     public static ActiveTask launchMasterTask(
             OpenAiArchitectClient client, String userPrompt, @Nullable String screenshotBase64,
-            SelectionBox innerBox, boolean soloMode, @Nullable Level level, ModpackBlockMatcher.Scope paletteScope,
+            SelectionBox innerBox, boolean soloMode, @Nullable Level level,
             @Nullable Player player, PonderCaptureCoordinator.CaptureGateway captureGateway,
             @Nullable Consumer<String> progressCallback, @Nullable MasterProjectArchive archive,
-            @Nullable MasterProjectArchive.Snapshot prior
+            @Nullable MasterProjectArchive.Snapshot prior, Supplier<Set<Block>> acquiredBlocks
     ) {
         TerrainSnapshot terrainSnapshot = prior == null ? TerrainSnapshot.capture(level, innerBox, soloMode) : prior.terrain();
         String projectId = prior == null ? MasterProjectArchive.newProjectId() : prior.projectId();
@@ -104,11 +106,12 @@ public final class MasterArchitectAgent {
 
         MasterArchitectOrchestrator.Options opts = new MasterArchitectOrchestrator.Options(
                 budgetCfg,
-                paletteScope,
+                ModpackBlockMatcher.Scope.ALL_VANILLA,
                 SmartBuilderConfig.CLIENT.masterAgentEnableVisualReview.get(),
                 6_000L,
                 player,
-                FMLPaths.GAMEDIR.get().resolve("smartbuilder").resolve("work")
+                FMLPaths.GAMEDIR.get().resolve("smartbuilder").resolve("work"),
+                acquiredBlocks
         );
 
         MasterArchitectOrchestrator.LlmGateway llmGateway =
@@ -157,6 +160,6 @@ public final class MasterArchitectAgent {
                 CompletableFuture.completedFuture(new PonderCaptureCoordinator.CaptureResult(
                         mId, ver, preset, 45f, 28f, 1f, null, "No active Ponder capture gateway"));
         return launchMasterTask(client, userText, screenshotBase64, innerBox, level == null, level,
-                ModpackBlockMatcher.Scope.SURVIVAL, null, headlessGateway, progressCallback).future();
+                null, headlessGateway, progressCallback).future();
     }
 }

@@ -304,6 +304,65 @@ class MasterArchitectAgentTest {
         }
     }
 
+    @Test
+    void appliesNaturalAndAcquiredScopesIndependentlyAndPersistsThem() {
+        var palette = BlueprintDslCompiler.parsePaintPalette(JsonParser.parseString("""
+                {"volcanic_rock":{"color":"#3E3F44","texture":"stone","scope":"NATURAL","variation":true},
+                 "deck":{"color":"#AA5599","texture":"wood","scope":"ACQUIRED"},
+                 "railing":{"color":"#AA5599","texture":"wood","scope":"ALL_VANILLA"}}
+                """).getAsJsonObject());
+        assertEquals(ModpackBlockMatcher.Scope.NATURAL, palette.get("volcanic_rock").scope());
+        assertEquals(ModpackBlockMatcher.Scope.NATURAL,
+                new com.google.gson.Gson().fromJson(AgentWorkspace.json(palette.get("volcanic_rock")), BlueprintDslCompiler.PaletteEntry.class).scope());
+        var shape = VoxelScriptEngine.BlockShape.BLOCK;
+        var block = new VoxelScriptEngine.TaggedVoxel(shape, "volcanic_rock", null, null, false, false);
+        var deck = new VoxelScriptEngine.TaggedVoxel(shape, "deck", null, null, false, false);
+        var fence = new VoxelScriptEngine.TaggedVoxel(VoxelScriptEngine.BlockShape.FENCE, "railing", null, null, false, false);
+        var compiled = BlueprintDslCompiler.renderClassifiedPalette(Map.of(BlockPos.ZERO, block,
+                        new BlockPos(1, 0, 0), deck, new BlockPos(2, 0, 0), fence),
+                palette, ModpackBlockMatcher.Scope.ALL_MODPACK, Set.of(net.minecraft.world.level.block.Blocks.SPRUCE_PLANKS));
+        var rockChoices = compiled.selections().get("volcanic_rock").blocksByShape().get(shape);
+        assertFalse(rockChoices.isEmpty());
+        for (Block selected : rockChoices) {
+            assertTrue(ModpackBlockMatcher.isNaturalBlock(selected));
+            assertFalse(net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(selected).getPath().contains("brick"));
+        }
+        assertEquals(net.minecraft.world.level.block.Blocks.SPRUCE_PLANKS, compiled.blocks().get(new BlockPos(1, 0, 0)).getBlock());
+        var fenceShape = VoxelScriptEngine.BlockShape.FENCE;
+        assertFalse(ModpackBlockMatcher.hasCandidates(fenceShape, ModpackBlockMatcher.Scope.NATURAL, Set.of()));
+        var missing = ModpackBlockMatcher.matchCoherentFamilyForTag("fence", Set.of(fenceShape), "#AF8D60",
+                ModpackBlockMatcher.TextureFeel.WOOD, ModpackBlockMatcher.Scope.ACQUIRED, false, Set.of());
+        assertEquals(Set.of(fenceShape), missing.scopeFallbacks());
+        assertTrue(ModpackBlockMatcher.isNaturalBlock(net.minecraft.world.level.block.Blocks.GRAVEL));
+        assertTrue(ModpackBlockMatcher.isNaturalBlock(net.minecraft.world.level.block.Blocks.BLACKSTONE));
+        assertFalse(ModpackBlockMatcher.isNaturalBlock(net.minecraft.world.level.block.Blocks.CRACKED_DEEPSLATE_BRICKS));
+    }
+
+    @Test
+    void stopsAfterTenReconnectsWhenEveryHandshakeFails() {
+        var terrain = TerrainSnapshot.synthetic(16, 16, 16, (x, z) -> 1);
+        var attempts = new AtomicInteger();
+        List<String> updates = new ArrayList<>();
+        MasterArchitectOrchestrator.LlmGateway llm = (messages, input, image, progress) -> {
+            attempts.incrementAndGet();
+            return CompletableFuture.failedFuture(handshakeFailure());
+        };
+        var orch = new MasterArchitectOrchestrator(terrain.innerBox(), terrain, llm, null,
+                new MasterArchitectOrchestrator.Options(new AgentBudgetTracker.Config(1, 100_000, 60_000L, 1, 1, 1),
+                        ModpackBlockMatcher.Scope.ALL_VANILLA, false, 500L, null), updates::add);
+        var result = orch.run("Build a terrace", null);
+        assertEquals(11, attempts.get(), "Initial connect plus ten reconnects");
+        assertEquals(1, orch.budget().getApiCallsUsed(), "Only the terminal failure uses a model call record");
+        assertEquals(0, orch.budget().getTotalTokensUsed());
+        assertTrue(updates.stream().anyMatch(update -> update.contains("10/10")));
+        assertTrue(result.summary().contains("已尝试重连 10 次"), result.summary());
+    }
+
+    private static OpenAiArchitectClient.ConnectionFailure handshakeFailure() {
+        return new OpenAiArchitectClient.ConnectionFailure(
+                new javax.net.ssl.SSLHandshakeException("Remote host terminated the handshake"), false);
+    }
+
     // ==================== 4. Targeted Ponder Capture + Geometry & Color Rework Isolation ====================
 
     @Test
@@ -440,7 +499,8 @@ class MasterArchitectAgentTest {
             } else if (system.contains("Colorist")) {
                 if (rejectedReviews.get() > 0) {
                     assertTrue(input.contains("外坡还是棕色"));
-                    assertTrue(input.contains("CURRENT MATERIAL SCOPE: SURVIVAL"));
+                    assertTrue(input.contains("supported scopes:"));
+                    assertTrue(input.contains("scope=SURVIVAL"));
                     assertTrue(input.contains("BLOCK: [minecraft:"));
                 }
                 if (rejectedReviews.get() > 1) assertTrue(input.contains("identical Minecraft BlockStates"));
@@ -647,6 +707,7 @@ class MasterArchitectAgentTest {
 
         AtomicInteger scriptCalls = new AtomicInteger(0);
         AtomicInteger reviewCalls = new AtomicInteger(0);
+        List<String> failedReviewPrompts = new ArrayList<>();
         List<String> capturedAngles = new ArrayList<>();
 
         MasterArchitectOrchestrator.LlmGateway mockLlm = (msgs, userText, img, cb) -> {
@@ -709,8 +770,15 @@ class MasterArchitectAgentTest {
                         80, 40, true, 5));
             }
             if (sys.contains("Visual Reviewer")) {
+                assertEquals("FAKE_PNG_BASE64", img);
+                if (failedReviewPrompts.size() < 2) {
+                    failedReviewPrompts.add(userText);
+                    return CompletableFuture.failedFuture(handshakeFailure());
+                }
                 int r = reviewCalls.incrementAndGet();
                 if (r == 1) {
+                    assertEquals(List.of(userText, userText), failedReviewPrompts);
+                    assertEquals(1, capturedAngles.size(), "Reconnect should reuse the saved screenshot");
                     // Reviewer actively steers Ponder camera to BACK_OVERVIEW with custom yaw/pitch/zoom!
                     return CompletableFuture.completedFuture(new OpenAiArchitectClient.LlmCallResult(
                             "{\"verdict\":\"REQUEST_VIEW\",\"module_id\":\"terrace\",\"camera_preset\":\"BACK_OVERVIEW\",\"yaw\":210,\"pitch\":34,\"zoom\":1.15,\"issue\":\"Need rear view to verify back edge\",\"fix\":\"\"}",

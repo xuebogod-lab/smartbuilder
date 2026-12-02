@@ -14,6 +14,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import org.jetbrains.annotations.Nullable;
 
@@ -33,6 +34,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -57,8 +59,14 @@ public final class MasterArchitectOrchestrator {
             boolean enableVisualReview,
             long captureTimeoutMs,
             @Nullable Player player,
-            @Nullable Path workRoot
+            @Nullable Path workRoot,
+            Supplier<Set<Block>> acquiredBlocks
     ) {
+        public Options(AgentBudgetTracker.Config budgetConfig, ModpackBlockMatcher.Scope paletteScope,
+                       boolean enableVisualReview, long captureTimeoutMs, @Nullable Player player, @Nullable Path workRoot) {
+            this(budgetConfig, paletteScope, enableVisualReview, captureTimeoutMs, player, workRoot, Set::of);
+        }
+
         public Options(AgentBudgetTracker.Config budgetConfig, ModpackBlockMatcher.Scope paletteScope,
                        boolean enableVisualReview, long captureTimeoutMs, @Nullable Player player) {
             this(budgetConfig, paletteScope, enableVisualReview, captureTimeoutMs, player, null);
@@ -789,9 +797,10 @@ public final class MasterArchitectOrchestrator {
                     }
                 }
 
+                Set<Block> acquiredBlocks = options.acquiredBlocks().get();
                 if (!tagsToPaint.isEmpty()) {
                     String paintPrompt = buildModulePaintPrompt(plan, mod, currentExec.tagShapes(), tagsToPaint,
-                            modulePalette, compiledPaint, pendingColorFeedback, paintDiagnostics);
+                            modulePalette, compiledPaint, pendingColorFeedback, paintDiagnostics, acquiredBlocks);
                     List<OpenAiArchitectClient.ChatMessage> msgs = List.of(
                             new OpenAiArchitectClient.ChatMessage("system", buildModulePaintSystemPrompt())
                     );
@@ -810,7 +819,14 @@ public final class MasterArchitectOrchestrator {
                         var missingTags = new LinkedHashSet<>(tagsToPaint);
                         missingTags.removeAll(parsedPal.keySet());
                         for (String tag : tagsToPaint) {
-                            if (parsedPal.containsKey(tag)) modulePalette.put(tag, parsedPal.get(tag));
+                            if (parsedPal.containsKey(tag)) {
+                                var entry = parsedPal.get(tag);
+                                var old = modulePalette.get(tag);
+                                var scope = entry.scope();
+                                if (scope == null && old != null) scope = old.scope();
+                                if (scope == null) scope = missingScopeDefault(tag, currentExec.tagShapes().getOrDefault(tag, Set.of()), acquiredBlocks);
+                                modulePalette.put(tag, new BlueprintDslCompiler.PaletteEntry(entry.hexColor(), entry.feel(), entry.variation(), scope));
+                            }
                         }
                         if (!missingTags.isEmpty()) paintError = "Palette omitted requested tags: " + missingTags;
                     } catch (RuntimeException error) {
@@ -823,16 +839,30 @@ public final class MasterArchitectOrchestrator {
                     version++;
                 }
 
-                compiledPaint = BlueprintDslCompiler.renderPaintedWithProvenance(
-                        currentExec.voxels(), modulePalette, options.paletteScope(), options.player());
+                compiledPaint = BlueprintDslCompiler.renderClassifiedPalette(
+                        currentExec.voxels(), modulePalette, options.paletteScope(), acquiredBlocks);
                 currentMatHash = LayeredVoxelStore.computeMaterialFingerprint(compiledPaint.blocks());
                 paintDiagnostics = paintError;
                 if (comparesPreviousPaint && previousMatHash == currentMatHash) {
-                    paintDiagnostics += "\nThe previous palette repair produced identical Minecraft BlockStates. Choose a different color or texture that can change the selected blocks.";
+                    paintDiagnostics += "\nThe previous palette repair produced identical Minecraft BlockStates. Choose a different color, texture or scope that can change the selected blocks.";
                 }
                 logMaterialProvenance(mod.id(), compiledPaint);
 
                 workspace.write(mod.id() + "-v" + version + "-palette.json", AgentWorkspace.json(modulePalette));
+                var fallbackTags = compiledPaint.selections().values().stream()
+                        .filter(selection -> !selection.scopeFallbacks().isEmpty())
+                        .map(ModpackBlockMatcher.TagMaterialSelection::partTag).sorted().toList();
+                if (!fallbackTags.isEmpty()) {
+                    if (budget.canRetryPaint(mod.id())) {
+                        budget.consumePaintRetry(mod.id());
+                        pendingColorFeedback = "The selected scope lacks a candidate for some shapes. Choose a supported scope "
+                                + "for the requested tags. Read the previous material results for the affected shapes.";
+                        colorFeedbackTags = fallbackTags;
+                        report("[配色 " + mod.id() + "] 色卡缺少所需形状，正在请模型重新选择。");
+                        continue;
+                    }
+                    report("[配色 " + mod.id() + "] 色卡缺少所需形状，已用原版候选补齐：" + fallbackTags);
+                }
                 pendingColorFeedback = null;
                 colorFeedbackTags = List.of();
                 needPaintPass = false;
@@ -1006,6 +1036,8 @@ public final class MasterArchitectOrchestrator {
     }
 
     @Nullable
+    private static final int MAX_CONNECTION_RETRIES = 10;
+
     private OpenAiArchitectClient.LlmCallResult callLlmBudgeted(
             String moduleId,
             String stage,
@@ -1021,7 +1053,9 @@ public final class MasterArchitectOrchestrator {
         int estInputTokens = Math.max(100, estChars / 3) + (imageBase64 != null ? 1000 : 0);
 
         String requestText = userText;
-        for (int request = 0; request < 2; request++) {
+        int connectionRetries = 0;
+        boolean retriedEmptyResponse = false;
+        while (true) {
             int inputTokens = estInputTokens + (requestText.length() - userText.length()) / 3;
             var decision = budget.checkCanCall(inputTokens, moduleId + "/" + stage);
             if (!decision.allowed()) {
@@ -1038,30 +1072,71 @@ public final class MasterArchitectOrchestrator {
                         imageBase64 != null, result.content());
                 return result;
             } catch (Exception error) {
-                Throwable cause = error.getCause() != null ? error.getCause() : error;
+                Throwable cause = error;
+                while ((cause instanceof java.util.concurrent.ExecutionException
+                        || cause instanceof java.util.concurrent.CompletionException) && cause.getCause() != null) {
+                    cause = cause.getCause();
+                }
                 String failedStage = stage + "_ERR";
                 SmartBuilderDebugLog.logError("MasterAgent LLM call failed (" + moduleId + "/" + stage + ")", cause);
-                if (cause instanceof OpenAiArchitectClient.EmptyModelResponseException empty) {
+                if (cause instanceof OpenAiArchitectClient.ConnectionFailure failure) {
+                    if (failure.requestStarted()) {
+                        budget.recordCall(moduleId, failedStage, attempt, inputTokens, 0, false, 0);
+                        workspace.recordResponse(budget.getApiCallsUsed(), moduleId, failedStage, attempt, messages, requestText,
+                                imageBase64 != null, cause.toString());
+                    }
+                    if (connectionRetries < MAX_CONNECTION_RETRIES && !budget.isCancelled() && budget.remainingTimeMs() > 0) {
+                        int retry = ++connectionRetries;
+                        report("[大师Agent] 模型连接中断，正在重连 " + retry + "/" + MAX_CONNECTION_RETRIES + "（" + stage + "）。");
+                        if (!waitForReconnect(retry)) {
+                            stop(budget.isCancelled() ? "任务已被用户取消" : "达到整项任务截止时间");
+                            return null;
+                        }
+                        continue;
+                    }
+                    // Handshake failures never reached the model. Keep a final failure record without charging tokens.
+                    if (!failure.requestStarted()) budget.recordCall(moduleId, failedStage, attempt, 0, 0, false, 0);
+                } else if (cause instanceof OpenAiArchitectClient.EmptyModelResponseException empty) {
                     var usage = empty.usage();
                     budget.recordCall(moduleId, failedStage, attempt, usage.promptTokens(), usage.completionTokens(),
                             usage.usageReported(), usage.elapsedMs());
                 } else {
                     budget.recordCall(moduleId, failedStage, attempt, inputTokens, 0, false, 0);
                 }
-                workspace.recordResponse(budget.getApiCallsUsed(), moduleId, failedStage, attempt, messages, requestText,
-                        imageBase64 != null, cause.toString());
-                if (request == 0 && cause instanceof OpenAiArchitectClient.EmptyModelResponseException empty
+                if (!(cause instanceof OpenAiArchitectClient.ConnectionFailure failure && failure.requestStarted())) {
+                    workspace.recordResponse(budget.getApiCallsUsed(), moduleId, failedStage, attempt, messages, requestText,
+                            imageBase64 != null, cause.toString());
+                }
+                if (!retriedEmptyResponse && cause instanceof OpenAiArchitectClient.EmptyModelResponseException empty
                         && empty.canRetry() && !budget.isCancelled()) {
+                    retriedEmptyResponse = true;
                     report("[大师Agent] 模型没有返回可用结果，正在重试当前步骤一次。");
                     requestText += "\nThe previous response had no final output. Return the required answer directly and concisely.";
                     continue;
                 }
                 stop(budget.isCancelled() ? "任务已被用户取消" : budget.remainingTimeMs() <= 0
-                        ? "达到整项任务截止时间" : "模型请求失败: " + cause.getMessage());
+                        ? "达到整项任务截止时间" : cause instanceof OpenAiArchitectClient.ConnectionFailure
+                        ? "模型连接失败，已尝试重连 " + connectionRetries + " 次（" + stage + "）：" + cause.getMessage()
+                        : "模型请求失败: " + cause.getMessage());
                 return null;
             }
         }
-        throw new IllegalStateException("Unreachable model retry state");
+    }
+
+    private boolean waitForReconnect(int retry) {
+        long waitMs = Math.min(2_000L, 250L * retry);
+        while (waitMs > 0 && !budget.isCancelled() && budget.remainingTimeMs() > 0) {
+            long slice = Math.min(Math.min(waitMs, budget.remainingTimeMs()), 100L);
+            try {
+                Thread.sleep(slice);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                budget.cancel();
+                return false;
+            }
+            waitMs -= slice;
+        }
+        return !budget.isCancelled() && budget.remainingTimeMs() > 0;
     }
 
     private PonderCaptureCoordinator.CaptureResult requestCaptureWithTimeout(
@@ -1495,11 +1570,30 @@ public final class MasterArchitectOrchestrator {
         return sb.toString();
     }
 
+    private ModpackBlockMatcher.Scope missingScopeDefault(
+            String tag, Set<VoxelScriptEngine.BlockShape> shapes, Set<Block> acquiredBlocks
+    ) {
+        if ((tag.contains("volcanic") || tag.contains("basalt") || tag.contains("seabed") || tag.contains("bedrock")
+                || tag.contains("raw_rock") || tag.contains("natural_rock") || tag.contains("cliff")
+                || tag.contains("shore_gravel") || tag.contains("shore_sand"))
+                && shapes.stream().allMatch(shape -> ModpackBlockMatcher.hasCandidates(shape, ModpackBlockMatcher.Scope.NATURAL, acquiredBlocks))) {
+            return ModpackBlockMatcher.Scope.NATURAL;
+        }
+        return options.paletteScope();
+    }
+
     private String buildModulePaintSystemPrompt() {
         return """
                 You are the Master Architectural Colorist.
                 Assign hex RGB colors ("#RRGGBB") and material texture feel ("stone"|"wood"|"plaster"|"metal"|"glass"|"leaves"|"wool")
-                for each requested architectural part tag.
+                and choose a material scope independently for each requested architectural part tag:
+                - NATURAL: naturally occurring terrain and vegetation. Use for unworked cliffs, volcanic rock, raw shore, soil, and wild foliage.
+                  This scope excludes crafted masonry, polished variants, planks, and other construction finishes.
+                - ACQUIRED: block items the player has carried, picked up, or crafted, from the installed pack.
+                  Use for survival builds based on the player's existing materials when the scope supports the requested shapes.
+                - ALL_VANILLA: use materials from the base game, including crafted building blocks.
+                - ALL_MODPACK: use registered base game and modded building materials when the project calls for them.
+                Choose from the supported scopes listed for each tag. Assign natural geology and crafted structures separately.
                 Our local engine will match coherent block families (stairs + slabs + full blocks from the same series)
                 using sampled linear-RGB top/side surface textures!
                 Respond ONLY with a single valid JSON object matching this abstract schema:
@@ -1508,6 +1602,7 @@ public final class MasterArchitectOrchestrator {
                     "<part_tag>": {
                       "color": "<#RRGGBB>",
                       "texture": "stone|wood|plaster|metal|glass|leaves|wool",
+                      "scope": "NATURAL|ACQUIRED|ALL_VANILLA|ALL_MODPACK",
                       "variation": "<boolean>"
                     }
                   }
@@ -1523,19 +1618,32 @@ public final class MasterArchitectOrchestrator {
             Map<String, BlueprintDslCompiler.PaletteEntry> existingPalette,
             @Nullable BlueprintDslCompiler.CompiledPaintResult prevCompiled,
             @Nullable String colorFeedback,
-            String paintDiagnostics
+            String paintDiagnostics,
+            Set<Block> acquiredBlocks
     ) {
         StringBuilder sb = new StringBuilder();
         sb.append("GLOBAL STYLE: ").append(plan.globalStyle()).append("\n");
         sb.append("MODULE: ").append(mod.id()).append(" — ").append(mod.purpose()).append("\n");
-        sb.append("CURRENT MATERIAL SCOPE: ").append(options.paletteScope()).append("\n");
+        sb.append("ACQUIRED BLOCK TYPES: ").append(acquiredBlocks.size()).append("\n");
         sb.append("TAGS TO ASSIGN COLOR & TEXTURE:\n");
+        var shapesByScope = new java.util.EnumMap<ModpackBlockMatcher.Scope, Set<VoxelScriptEngine.BlockShape>>(ModpackBlockMatcher.Scope.class);
+        for (var scope : List.of(ModpackBlockMatcher.Scope.NATURAL, ModpackBlockMatcher.Scope.ACQUIRED,
+                ModpackBlockMatcher.Scope.ALL_VANILLA, ModpackBlockMatcher.Scope.ALL_MODPACK)) {
+            Set<VoxelScriptEngine.BlockShape> available = java.util.EnumSet.noneOf(VoxelScriptEngine.BlockShape.class);
+            for (var shape : VoxelScriptEngine.BlockShape.values()) {
+                if (ModpackBlockMatcher.hasCandidates(shape, scope, acquiredBlocks)) available.add(shape);
+            }
+            shapesByScope.put(scope, available);
+        }
         for (String t : tagsToPaint) {
-            sb.append("  - ").append(t).append(" (shapes: ").append(tagShapes.getOrDefault(t, Set.of())).append(")\n");
+            var shapes = tagShapes.getOrDefault(t, Set.of());
+            var scopes = shapesByScope.entrySet().stream().filter(e -> e.getValue().containsAll(shapes)).map(Map.Entry::getKey).toList();
+            sb.append("  - ").append(t).append(" (shapes: ").append(shapes).append(", supported scopes: ").append(scopes).append(")\n");
         }
         if (!existingPalette.isEmpty()) {
             sb.append("CURRENT PALETTE:\n");
-            existingPalette.forEach((k, v) -> sb.append("  - ").append(k).append(": ").append(v.hexColor()).append(" (").append(v.feel()).append(")\n"));
+            existingPalette.forEach((k, v) -> sb.append("  - ").append(k).append(": ").append(v.hexColor())
+                    .append(" (").append(v.feel()).append(", scope=").append(v.scope()).append(")\n"));
         }
         if (colorFeedback != null && !colorFeedback.isBlank()) {
             sb.append("\nCOLOR REVIEW FEEDBACK TO FIX:\n").append(colorFeedback).append("\n");

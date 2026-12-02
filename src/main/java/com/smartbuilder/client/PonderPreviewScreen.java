@@ -392,7 +392,8 @@ public class PonderPreviewScreen extends Screen {
 
             int innerVpW = vpW - 12;
             int btnGap = 3;
-            int b4W = (innerVpW - btnGap * 3) / 4;
+            int buttonCount = session.masterMode ? 3 : 4;
+            int buttonWidth = (innerVpW - btnGap * (buttonCount - 1)) / buttonCount;
             int bx = vpX + 6;
             contextToggleButton = addRenderableWidget(Button.builder(
                     contextBtnLabel(),
@@ -400,11 +401,11 @@ public class PonderPreviewScreen extends Screen {
                         session.showOuterContext = !session.showOuterContext;
                         b.setMessage(contextBtnLabel());
                         rebuildRenderCache();
-                    }).bounds(bx, barY2, b4W, 18).build());
+                    }).bounds(bx, barY2, buttonWidth, 18).build());
             if (session.soloMode) {
                 contextToggleButton.active = false;
             }
-            bx += b4W + btnGap;
+            bx += buttonWidth + btnGap;
 
             diffToggleButton = addRenderableWidget(Button.builder(
                     diffBtnLabel(),
@@ -412,25 +413,27 @@ public class PonderPreviewScreen extends Screen {
                         session.diffOnlyMode = !session.diffOnlyMode;
                         b.setMessage(diffBtnLabel());
                         rebuildRenderCache();
-                    }).bounds(bx, barY2, b4W, 18).build());
-            bx += b4W + btnGap;
+                    }).bounds(bx, barY2, buttonWidth, 18).build());
+            bx += buttonWidth + btnGap;
 
             stageViewToggleButton = addRenderableWidget(Button.builder(
                     stageViewBtnLabel(),
                     b -> {
                         session.whiteboxMode = !session.whiteboxMode;
                         rebuildPreviewBlocksFromSession();
-                    }).bounds(bx, barY2, b4W, 18).build());
-            bx += b4W + btnGap;
+                    }).bounds(bx, barY2, buttonWidth, 18).build());
+            bx += buttonWidth + btnGap;
 
-            int lastW = (vpX + vpW - 6) - bx;
-            scopeToggleButton = addRenderableWidget(Button.builder(
-                    scopeBtnLabel(),
-                    b -> {
-                        session.paletteScope = session.paletteScope.next();
-                        if (!session.masterMode) session.compiledMasterBlocks = null;
-                        rebuildPreviewBlocksFromSession();
-                    }).bounds(bx, barY2, lastW, 18).build());
+            if (!session.masterMode) {
+                int lastWidth = vpX + vpW - 6 - bx;
+                scopeToggleButton = addRenderableWidget(Button.builder(
+                        scopeBtnLabel(),
+                        b -> {
+                            session.paletteScope = session.paletteScope.next();
+                            session.compiledMasterBlocks = null;
+                            rebuildPreviewBlocksFromSession();
+                        }).bounds(bx, barY2, lastWidth, 18).build());
+            }
 
             // Row above bottom bar: slice, reset view, and 3D Render ON/OFF switch
             int rx = vpX + 6;
@@ -878,6 +881,7 @@ public class PonderPreviewScreen extends Screen {
             case SURVIVAL -> Component.translatable("screen.smartbuilder.ponder.scope_survival");
             case ALL_VANILLA -> Component.translatable("screen.smartbuilder.ponder.scope_all_vanilla");
             case ALL_MODPACK -> Component.translatable("screen.smartbuilder.ponder.scope_all_modpack");
+            case NATURAL, ACQUIRED -> throw new IllegalStateException("Automatic palette scope is not a manual option");
         };
     }
 

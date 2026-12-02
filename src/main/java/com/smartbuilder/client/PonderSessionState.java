@@ -12,10 +12,17 @@ import com.smartbuilder.ai.master.PonderCaptureCoordinator;
 import com.smartbuilder.data.SelectionBox;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.game.ServerboundClientCommandPacket;
 import net.minecraft.sounds.SoundEvents;
+import net.minecraft.stats.Stats;
+import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.storage.LevelResource;
 import net.neoforged.fml.loading.FMLPaths;
@@ -26,10 +33,13 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Persists the active 3D Ponder preview, AI conversation, undo history,
@@ -97,6 +107,24 @@ public class PonderSessionState {
     public boolean diffOnlyMode = false;
     public boolean previewRenderEnabled = true;
     public int layerSliceMaxY;
+
+    private static Set<Block> collectAcquiredBlocks(@Nullable LocalPlayer player) {
+        if (player == null) return Set.of();
+        Set<Block> acquired = new HashSet<>();
+        var inventory = player.getInventory();
+        for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
+            if (inventory.getItem(slot).getItem() instanceof BlockItem item) acquired.add(item.getBlock());
+        }
+        var stats = player.getStats();
+        for (Block block : BuiltInRegistries.BLOCK) {
+            var item = block.asItem();
+            if (item != Items.AIR && (stats.getValue(Stats.ITEM_PICKED_UP, item) > 0
+                    || stats.getValue(Stats.ITEM_CRAFTED, item) > 0)) {
+                acquired.add(block);
+            }
+        }
+        return Set.copyOf(acquired);
+    }
 
     private PonderSessionState(SelectionBox outerBox, SelectionBox innerBox, boolean soloMode, boolean masterMode, @Nullable Level level) {
         this.outerBox = outerBox;
@@ -362,6 +390,13 @@ public class PonderSessionState {
                 }
             };
 
+            Minecraft minecraft = Minecraft.getInstance();
+            LocalPlayer palettePlayer = minecraft.player;
+            Set<Block> initialAcquired = collectAcquiredBlocks(palettePlayer);
+            if (palettePlayer != null) {
+                palettePlayer.connection.send(new ServerboundClientCommandPacket(ServerboundClientCommandPacket.Action.REQUEST_STATS));
+            }
+
             MasterArchitectAgent.ActiveTask task = MasterArchitectAgent.launchMasterTask(
                     aiClient,
                     prompt,
@@ -369,14 +404,16 @@ public class PonderSessionState {
                     innerBox,
                     soloMode,
                     level,
-                    paletteScope,
-                    Minecraft.getInstance().player,
+                    palettePlayer,
                     gateway,
                     message -> Minecraft.getInstance().execute(() -> {
                         if (generation == masterRunGeneration && isThinking) handleProgressCallback(message);
                     }),
                     projectArchive,
-                    before
+                    before,
+                    () -> minecraft.submit(() -> minecraft.player == palettePlayer
+                            ? collectAcquiredBlocks(palettePlayer) : initialAcquired)
+                            .completeOnTimeout(initialAcquired, 2, TimeUnit.SECONDS).join()
             );
             activeMasterTask = task;
             activeMasterTaskId = task.taskId();

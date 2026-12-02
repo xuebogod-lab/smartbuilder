@@ -1,10 +1,13 @@
 package com.smartbuilder.ai;
 
+import com.google.gson.JsonParser;
 import com.smartbuilder.ai.VoxelScriptEngine.BlockShape;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.tags.BlockTags;
+import net.minecraft.tags.TagKey;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
@@ -34,6 +37,10 @@ import net.minecraft.world.level.block.state.properties.SlabType;
 import net.minecraft.world.level.material.MapColor;
 import org.jetbrains.annotations.Nullable;
 
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumMap;
@@ -52,13 +59,24 @@ public final class ModpackBlockMatcher {
     public enum Scope {
         SURVIVAL,
         ALL_VANILLA,
-        ALL_MODPACK;
+        ALL_MODPACK,
+        NATURAL,
+        ACQUIRED;
+
+        @Nullable
+        public static Scope parse(String name) {
+            try {
+                return valueOf(name.trim().toUpperCase(Locale.ROOT));
+            } catch (IllegalArgumentException ignored) {
+                return null;
+            }
+        }
 
         public Scope next() {
             return switch (this) {
                 case SURVIVAL -> ALL_VANILLA;
                 case ALL_VANILLA -> ALL_MODPACK;
-                case ALL_MODPACK -> SURVIVAL;
+                case ALL_MODPACK, NATURAL, ACQUIRED -> SURVIVAL;
             };
         }
     }
@@ -102,11 +120,34 @@ public final class ModpackBlockMatcher {
             String familyKey,
             Map<BlockShape, List<Block>> blocksByShape,
             boolean approximateColor,
+            Set<BlockShape> scopeFallbacks,
             String provenanceNote
     ) {}
 
     private static final Map<BlockShape, List<BlockEntry>> BY_SHAPE = new EnumMap<>(BlockShape.class);
+    private static final Map<BlockShape, List<BlockEntry>> EXTENDED_BY_SHAPE = new EnumMap<>(BlockShape.class);
+    private static final ResourceLocation NATURAL_PALETTE_ID = ResourceLocation.fromNamespaceAndPath("smartbuilder", "natural_palette");
+    private static final TagKey<Block> NATURAL_PALETTE = TagKey.create(Registries.BLOCK, NATURAL_PALETTE_ID);
+    private static final Set<ResourceLocation> BUILTIN_NATURAL = loadNaturalBlockIds();
     private static boolean initialized = false;
+
+    private static Set<ResourceLocation> loadNaturalBlockIds() {
+        // Match against the bundled IDs before vanilla/NeoForge has synchronized block tags.
+        String path = "/data/smartbuilder/tags/block/natural_palette.json";
+        try (var reader = new InputStreamReader(ModpackBlockMatcher.class.getResourceAsStream(path), StandardCharsets.UTF_8)) {
+            Set<ResourceLocation> ids = new HashSet<>();
+            for (var value : JsonParser.parseReader(reader).getAsJsonObject().getAsJsonArray("values")) {
+                ids.add(ResourceLocation.parse(value.getAsString()));
+            }
+            return Set.copyOf(ids);
+        } catch (IOException error) {
+            throw new UncheckedIOException("Could not load the natural block palette", error);
+        }
+    }
+
+    public static boolean isNaturalBlock(Block block) {
+        return BUILTIN_NATURAL.contains(BuiltInRegistries.BLOCK.getKey(block)) || block.defaultBlockState().is(NATURAL_PALETTE);
+    }
 
     private ModpackBlockMatcher() {}
 
@@ -114,17 +155,18 @@ public final class ModpackBlockMatcher {
         if (initialized) return;
         for (BlockShape shape : BlockShape.values()) {
             BY_SHAPE.put(shape, new ArrayList<>());
+            EXTENDED_BY_SHAPE.put(shape, new ArrayList<>());
         }
 
         for (Block block : BuiltInRegistries.BLOCK) {
             ResourceLocation id = BuiltInRegistries.BLOCK.getKey(block);
-            if (id == null || isExcludedBlock(block, id)) continue;
+            if (id == null) continue;
 
             BlockState state = block.defaultBlockState();
             BlockShape shape = detectShape(block, state, id);
             if (shape == null) continue;
 
-            MapColor mapColor = state.getMapColor(null, null);
+            MapColor mapColor = state.getMapColor(EmptyBlockGetter.INSTANCE, BlockPos.ZERO);
             int rgb = mapColor != null ? mapColor.col : 0x808080;
             if (rgb == 0 && !state.is(Blocks.OBSIDIAN) && !id.getPath().contains("black") && !id.getPath().contains("deepslate")) {
                 rgb = 0x555555;
@@ -138,13 +180,18 @@ public final class ModpackBlockMatcher {
             String familyKey = extractMaterialFamily(id);
 
             var entry = new BlockEntry(block, id, familyKey, isVanilla, r, g, b, shape, feel);
-            BY_SHAPE.get(shape).add(entry);
-            // Axis-aware rock such as basalt can serve as a full cube or an oriented pillar.
-            if (shape == BlockShape.BLOCK && feel == TextureFeel.STONE && block instanceof RotatedPillarBlock) {
-                BY_SHAPE.get(BlockShape.PILLAR).add(entry);
-            }
+            index(EXTENDED_BY_SHAPE, entry);
+            if (!isExcludedBlock(block, id)) index(BY_SHAPE, entry);
         }
         initialized = true;
+    }
+
+    private static void index(Map<BlockShape, List<BlockEntry>> index, BlockEntry entry) {
+        index.get(entry.shape()).add(entry);
+        // Axis-aware rock such as basalt can serve as a full cube or an oriented pillar.
+        if (entry.shape() == BlockShape.BLOCK && entry.feel() == TextureFeel.STONE && entry.block() instanceof RotatedPillarBlock) {
+            index.get(BlockShape.PILLAR).add(entry);
+        }
     }
 
     /**
@@ -205,6 +252,13 @@ public final class ModpackBlockMatcher {
             @Nullable Player player,
             boolean variation
     ) {
+        return matchCoherentFamilyForTag(partTag, shapes, hexColor, preferredFeel, scope, variation, Set.of());
+    }
+
+    public static TagMaterialSelection matchCoherentFamilyForTag(
+            String partTag, Set<BlockShape> shapes, String hexColor, TextureFeel preferredFeel,
+            Scope scope, boolean variation, Set<Block> acquiredBlocks
+    ) {
         ensureInitialized();
         boolean preferTopFace = isTopFaceFocusedTag(partTag);
         int[] targetRgb = parseHexRgb(hexColor);
@@ -224,7 +278,7 @@ public final class ModpackBlockMatcher {
         if (familyShapes.size() >= 2) {
             Map<String, Map<BlockShape, BlockEntry>> families = new java.util.HashMap<>();
             for (BlockShape s : familyShapes) {
-                for (BlockEntry e : coherentMaterialPool(s, scope, preferredFeel)) {
+                for (BlockEntry e : coherentMaterialPool(s, scope, preferredFeel, acquiredBlocks)) {
                     families.computeIfAbsent(e.familyKey(), k -> new EnumMap<>(BlockShape.class))
                             .putIfAbsent(s, e);
                 }
@@ -251,7 +305,8 @@ public final class ModpackBlockMatcher {
 
         Map<BlockShape, List<Block>> resolved = new EnumMap<>(BlockShape.class);
         boolean anyApprox = false;
-        StringBuilder notes = new StringBuilder();
+        Set<BlockShape> scopeFallbacks = new HashSet<>();
+        StringBuilder notes = new StringBuilder("scope=").append(scope).append("; ");
         if (bestFamily != null) {
             notes.append("family=").append(bestFamily);
         } else {
@@ -260,7 +315,13 @@ public final class ModpackBlockMatcher {
 
         for (BlockShape shape : shapes) {
             List<Block> chosen = matchBlocksByShapeInternal(
-                    shape, hexColor, preferredFeel, scope, player, topK, preferTopFace, bestFamily, true);
+                    shape, hexColor, preferredFeel, scope, acquiredBlocks, topK, preferTopFace, bestFamily, true);
+            if (chosen.isEmpty()) {
+                scopeFallbacks.add(shape);
+                chosen = matchBlocksByShapeInternal(shape, hexColor, preferredFeel, Scope.ALL_VANILLA,
+                        Set.of(), topK, preferTopFace, null, true);
+                notes.append("; ").append(scope).append(" has no ").append(shape).append(" candidate, used ALL_VANILLA");
+            }
             resolved.put(shape, chosen);
             if (!chosen.isEmpty() && preferredFeel != TextureFeel.ANY) {
                 Block primary = chosen.getFirst();
@@ -278,7 +339,8 @@ public final class ModpackBlockMatcher {
             }
         }
 
-        return new TagMaterialSelection(partTag, bestFamily != null ? bestFamily : "mixed", resolved, anyApprox, notes.toString());
+        return new TagMaterialSelection(partTag, bestFamily != null ? bestFamily : "mixed", resolved, anyApprox,
+                Set.copyOf(scopeFallbacks), notes.toString());
     }
 
     private static boolean isExcludedBlock(Block block, ResourceLocation id) {
@@ -397,7 +459,10 @@ public final class ModpackBlockMatcher {
             @Nullable Player player,
             int topK
     ) {
-        return matchBlocksByShapeInternal(shape, hexColor, preferredFeel, scope, player, topK, false, null, false);
+        var blocks = matchBlocksByShapeInternal(shape, hexColor, preferredFeel, scope, Set.of(), topK, false, null, false);
+        return blocks.isEmpty()
+                ? matchBlocksByShapeInternal(shape, hexColor, preferredFeel, Scope.ALL_VANILLA, Set.of(), topK, false, null, false)
+                : blocks;
     }
 
     private static List<Block> matchBlocksByShapeInternal(
@@ -405,7 +470,7 @@ public final class ModpackBlockMatcher {
             String hexColor,
             TextureFeel preferredFeel,
             Scope scope,
-            @Nullable Player player,
+            Set<Block> acquiredBlocks,
             int topK,
             boolean preferTopFace,
             @Nullable String preferredFamily,
@@ -413,39 +478,27 @@ public final class ModpackBlockMatcher {
     ) {
         ensureInitialized();
 
-        // Universal single-purpose shapes
-        if (shape == BlockShape.TORCH) return List.of(Blocks.TORCH);
-        if (shape == BlockShape.CHAIN) return List.of(Blocks.CHAIN);
         if (shape == BlockShape.WATER) return List.of(Blocks.WATER);
-        if (shape == BlockShape.GLOW) {
-            int[] rgb = parseHexRgb(hexColor);
-            if (rgb[2] > rgb[0] + 20) return List.of(Blocks.SEA_LANTERN);
-            if (rgb[0] > rgb[2] + 40) return List.of(Blocks.SHROOMLIGHT, Blocks.GLOWSTONE);
-            return List.of(Blocks.OCHRE_FROGLIGHT, Blocks.SHROOMLIGHT);
-        }
-        if (shape == BlockShape.FLOWER_POT) {
-            return List.of(Blocks.POTTED_POPPY, Blocks.POTTED_FERN, Blocks.POTTED_BLUE_ORCHID, Blocks.POTTED_DANDELION);
-        }
-        if (shape == BlockShape.LANTERN) {
-            int[] rgb = parseHexRgb(hexColor);
-            // If AI chose a cool cyan/blue glow, use Soul Lantern; otherwise warm Lantern
-            return List.of(rgb[2] > rgb[0] + 35 ? Blocks.SOUL_LANTERN : Blocks.LANTERN);
+        List<Block> special = specialCandidates(shape, hexColor);
+        boolean limitedScope = scope == Scope.NATURAL || scope == Scope.ACQUIRED;
+        if (!special.isEmpty() && !limitedScope) {
+            return switch (shape) {
+                case LANTERN -> List.of(special.getFirst());
+                case GLOW -> special.getFirst() == Blocks.SEA_LANTERN ? List.of(special.getFirst()) : special.subList(0, 2);
+                default -> special;
+            };
         }
 
         int[] rgb = parseHexRgb(hexColor);
-
-        List<BlockEntry> pool = coherentMaterial ? coherentMaterialPool(shape, scope, preferredFeel) : new ArrayList<>();
-        if (!coherentMaterial) addFiltered(pool, BY_SHAPE.get(shape), scope);
-
-        if (pool.isEmpty() && shape == BlockShape.PILLAR) {
-            addFiltered(pool, BY_SHAPE.get(BlockShape.BLOCK), scope);
+        List<BlockEntry> pool = coherentMaterial ? coherentMaterialPool(shape, scope, preferredFeel, acquiredBlocks)
+                : materialPool(shape, scope, acquiredBlocks);
+        if (limitedScope && !special.isEmpty()) {
+            List<Block> allowed = special.stream().filter(block -> isInScope(block, scope, acquiredBlocks)).toList();
+            if (!allowed.isEmpty()) return allowed;
         }
-        if (pool.isEmpty() && scope == Scope.SURVIVAL) {
-            addFiltered(pool, BY_SHAPE.get(shape), Scope.ALL_VANILLA);
-        }
-        if (pool.isEmpty()) {
-            return List.of(defaultFallback(shape));
-        }
+        if (pool.isEmpty() && shape == BlockShape.PILLAR) pool = materialPool(BlockShape.BLOCK, scope, acquiredBlocks);
+        if (pool.isEmpty() && scope == Scope.SURVIVAL) pool = materialPool(shape, Scope.ALL_VANILLA, Set.of());
+        if (pool.isEmpty()) return limitedScope ? List.of() : List.of(defaultFallback(shape));
 
         // Sort by sampled surface linear-RGB distance + texture feel + coherent family preference
         pool.sort(Comparator.comparingDouble(e -> {
@@ -463,9 +516,10 @@ public final class ModpackBlockMatcher {
         return results;
     }
 
-    private static List<BlockEntry> coherentMaterialPool(BlockShape shape, Scope scope, TextureFeel preferredFeel) {
-        List<BlockEntry> pool = new ArrayList<>();
-        addFiltered(pool, BY_SHAPE.get(shape), scope);
+    private static List<BlockEntry> coherentMaterialPool(
+            BlockShape shape, Scope scope, TextureFeel preferredFeel, Set<Block> acquiredBlocks
+    ) {
+        List<BlockEntry> pool = materialPool(shape, scope, acquiredBlocks);
         if (preferredFeel == TextureFeel.ANY) return pool;
 
         List<BlockEntry> matching = new ArrayList<>();
@@ -474,8 +528,7 @@ public final class ModpackBlockMatcher {
         }
         if (matching.isEmpty() && shape == BlockShape.PILLAR && preferredFeel == TextureFeel.STONE) {
             // Prefer a solid stone column built from cubes to a wooden log if the scope has no stone pillar.
-            List<BlockEntry> cubes = new ArrayList<>();
-            addFiltered(cubes, BY_SHAPE.get(BlockShape.BLOCK), scope);
+            List<BlockEntry> cubes = materialPool(BlockShape.BLOCK, scope, acquiredBlocks);
             for (BlockEntry cube : cubes) {
                 if (cube.feel() == preferredFeel) matching.add(cube);
             }
@@ -558,17 +611,65 @@ public final class ModpackBlockMatcher {
         return state;
     }
 
-    private static void addFiltered(
-            List<BlockEntry> target,
-            List<BlockEntry> source,
-            Scope scope
-    ) {
-        if (source == null) return;
-        for (BlockEntry entry : source) {
-            if (scope != Scope.ALL_MODPACK && !entry.isVanilla()) continue;
-            if (scope == Scope.SURVIVAL && !isSurvivalCommonBlock(entry.id().getPath())) continue;
-            target.add(entry);
+    public static boolean hasCandidates(BlockShape shape, Scope scope, Set<Block> acquiredBlocks) {
+        ensureInitialized();
+        if (shape == BlockShape.WATER) return true;
+        return specialCandidates(shape, "#808080").stream().anyMatch(block -> isInScope(block, scope, acquiredBlocks))
+                || !materialPool(shape, scope, acquiredBlocks).isEmpty()
+                || (shape == BlockShape.PILLAR && !materialPool(BlockShape.BLOCK, scope, acquiredBlocks).isEmpty());
+    }
+
+    private static List<Block> specialCandidates(BlockShape shape, String hexColor) {
+        return switch (shape) {
+            case TORCH -> List.of(Blocks.TORCH);
+            case CHAIN -> List.of(Blocks.CHAIN);
+            case GLOW -> {
+                int[] rgb = parseHexRgb(hexColor);
+                if (rgb[2] > rgb[0] + 20) yield List.of(Blocks.SEA_LANTERN, Blocks.SHROOMLIGHT, Blocks.GLOWSTONE, Blocks.OCHRE_FROGLIGHT);
+                if (rgb[0] > rgb[2] + 40) yield List.of(Blocks.SHROOMLIGHT, Blocks.GLOWSTONE, Blocks.OCHRE_FROGLIGHT, Blocks.SEA_LANTERN);
+                yield List.of(Blocks.OCHRE_FROGLIGHT, Blocks.SHROOMLIGHT, Blocks.GLOWSTONE, Blocks.SEA_LANTERN);
+            }
+            case FLOWER_POT -> List.of(Blocks.POTTED_POPPY, Blocks.POTTED_FERN, Blocks.POTTED_BLUE_ORCHID, Blocks.POTTED_DANDELION);
+            case LANTERN -> {
+                int[] rgb = parseHexRgb(hexColor);
+                yield rgb[2] > rgb[0] + 35 ? List.of(Blocks.SOUL_LANTERN, Blocks.LANTERN) : List.of(Blocks.LANTERN, Blocks.SOUL_LANTERN);
+            }
+            default -> List.of();
+        };
+    }
+
+    private static List<BlockEntry> materialPool(BlockShape shape, Scope scope, Set<Block> acquiredBlocks) {
+        var entries = new ArrayList<BlockEntry>();
+        if (scope == Scope.NATURAL || scope == Scope.ACQUIRED) {
+            for (BlockEntry entry : EXTENDED_BY_SHAPE.get(shape)) {
+                if (isInScope(entry.block(), scope, acquiredBlocks)) entries.add(entry);
+            }
+        } else {
+            for (BlockEntry entry : BY_SHAPE.get(shape)) {
+                if (scope != Scope.ALL_MODPACK && !entry.isVanilla()) continue;
+                if (scope == Scope.SURVIVAL && !isSurvivalCommonBlock(entry.id().getPath())) continue;
+                entries.add(entry);
+            }
+            if (scope != Scope.SURVIVAL) {
+                Set<Block> alreadyIncluded = new HashSet<>();
+                for (BlockEntry entry : entries) alreadyIncluded.add(entry.block());
+                for (BlockEntry entry : EXTENDED_BY_SHAPE.get(shape)) {
+                    if ((entry.isVanilla() || scope == Scope.ALL_MODPACK) && isNaturalBlock(entry.block())
+                            && alreadyIncluded.add(entry.block())) {
+                        entries.add(entry);
+                    }
+                }
+            }
         }
+        return entries;
+    }
+
+    private static boolean isInScope(Block block, Scope scope, Set<Block> acquiredBlocks) {
+        return switch (scope) {
+            case NATURAL -> isNaturalBlock(block);
+            case ACQUIRED -> acquiredBlocks.contains(block);
+            default -> "minecraft".equals(BuiltInRegistries.BLOCK.getKey(block).getNamespace()) || scope == Scope.ALL_MODPACK;
+        };
     }
 
     /**

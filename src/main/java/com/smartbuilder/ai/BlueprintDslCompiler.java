@@ -21,6 +21,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 public final class BlueprintDslCompiler {
 
@@ -29,8 +30,13 @@ public final class BlueprintDslCompiler {
     public record PaletteEntry(
             String hexColor,
             ModpackBlockMatcher.TextureFeel feel,
-            boolean variation
-    ) {}
+            boolean variation,
+            @Nullable ModpackBlockMatcher.Scope scope
+    ) {
+        public PaletteEntry(String hexColor, ModpackBlockMatcher.TextureFeel feel, boolean variation) {
+            this(hexColor, feel, variation, null);
+        }
+    }
 
     public record DemoBundle(
             String title,
@@ -102,7 +108,9 @@ public final class BlueprintDslCompiler {
                 String mat = obj.has("material") ? obj.get("material").getAsString()
                         : (obj.has("texture") ? obj.get("texture").getAsString() : guessFeelName(tag));
                 boolean variation = obj.has("variation") && obj.get("variation").getAsBoolean();
-                map.put(tag, new PaletteEntry(color, ModpackBlockMatcher.TextureFeel.parse(mat), variation));
+                var scope = obj.has("scope") && obj.get("scope").isJsonPrimitive()
+                        ? ModpackBlockMatcher.Scope.parse(obj.get("scope").getAsString()) : null;
+                map.put(tag, new PaletteEntry(color, ModpackBlockMatcher.TextureFeel.parse(mat), variation, scope));
             } else if (val.isJsonPrimitive()) {
                 map.put(tag, new PaletteEntry(
                         val.getAsString(),
@@ -203,6 +211,15 @@ public final class BlueprintDslCompiler {
             ModpackBlockMatcher.Scope scope,
             @Nullable Player player
     ) {
+        return renderClassifiedPalette(voxels, palette, scope, Set.of());
+    }
+
+    public static CompiledPaintResult renderClassifiedPalette(
+            Map<BlockPos, VoxelScriptEngine.TaggedVoxel> voxels,
+            Map<String, PaletteEntry> palette,
+            ModpackBlockMatcher.Scope defaultScope,
+            Set<Block> acquiredBlocks
+    ) {
         // 1. Collect all shapes used per partTag so multi-shape parts pick a coherent family
         Map<String, java.util.Set<BlockShape>> shapesByTag = new HashMap<>();
         for (VoxelScriptEngine.TaggedVoxel tv : voxels.values()) {
@@ -219,8 +236,9 @@ public final class BlueprintDslCompiler {
                     ? pe.feel()
                     : ModpackBlockMatcher.TextureFeel.parse(guessFeelName(tag));
             boolean variation = pe != null && pe.variation();
+            ModpackBlockMatcher.Scope scope = pe != null && pe.scope() != null ? pe.scope() : defaultScope;
             selections.put(tag, ModpackBlockMatcher.matchCoherentFamilyForTag(
-                    tag, e.getValue(), hex, feel, scope, player, variation));
+                    tag, e.getValue(), hex, feel, scope, variation, acquiredBlocks));
         }
 
         // 2. Resolve each voxel to its BlockState

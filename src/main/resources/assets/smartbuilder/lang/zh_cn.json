@@ -76,7 +76,7 @@
   "screen.smartbuilder.ponder.thinking_shape": "阶段1：AI 正在编写自由微脚本雕塑 3D 白模...",
   "screen.smartbuilder.ponder.thinking_paint": "阶段2：AI 正在设计色彩质感并匹配当前整合包方块...",
   "screen.smartbuilder.ponder.whitebox_ready": "3D 白模已就绪（%d 个结构部位，%d 个差异方块）！可继续对话调整造型，或点击「AI 涂装」上色。",
-  "screen.smartbuilder.ponder.diff_ready": "预览已更新！内圈共 %d 个差异方块，可切换色卡源/继续修改，或生成蓝图。",
+  "screen.smartbuilder.ponder.diff_ready": "预览已更新！内圈共 %d 个差异方块，可继续修改或生成蓝图。",
   "screen.smartbuilder.ponder.no_diff": "当前预览与真实世界没有差异方块。",
   "screen.smartbuilder.ponder.create_blueprint": "大炮蓝图",
   "screen.smartbuilder.ponder.export_litematic": "导出投影",
