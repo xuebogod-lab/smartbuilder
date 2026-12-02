@@ -1,9 +1,10 @@
 package com.smartbuilder.client;
 
-import com.smartbuilder.block.MasterArchitectMachineBlockEntity;
 import com.smartbuilder.config.SmartBuilderConfig;
+import com.smartbuilder.data.MasterWandData;
 import com.smartbuilder.data.SelectionBox;
-import com.smartbuilder.network.SaveMasterMachinePayload;
+import com.smartbuilder.item.MasterBuilderWandItem;
+import com.smartbuilder.network.SaveMasterWandPayload;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
@@ -12,19 +13,24 @@ import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.item.ItemStack;
 import net.neoforged.neoforge.network.PacketDistributor;
 
 /**
- * Configuration UI for the Master Architect Machine block.
- * Lets the player enter the 6 outward face distances (+X, -X, +Y, -Y, +Z, -Z) relative to the machine origin,
- * configure outer context margin / solo mode / wireframe visibility, save live bounds, and launch the Master Architect Agent.
+ * Page 1 of the Master Builder Wand 2-Page UI:
+ * Configures the 6 outward face distances (+X, -X, +Y, -Y, +Z, -Z) around the wand's selected center point.
+ * Players can freely switch back and forth between Page 1 (Bounds Config) and Page 2 (3D Ponder Preview);
+ * switching to Page 2 immediately locks in the bounds and starts 3D Ponder rendering.
  */
-public class MasterArchitectMachineScreen extends Screen {
+public class MasterWandConfigScreen extends Screen {
 
     private static final int PANEL_W = 324;
     private static final int PANEL_H = 248;
+    private static final int TAB_H = 22;
 
-    private final MasterArchitectMachineBlockEntity machine;
+    private final InteractionHand wandHand;
+    private MasterWandData currentData;
 
     private EditBox eastInput;
     private EditBox westInput;
@@ -34,9 +40,6 @@ public class MasterArchitectMachineScreen extends Screen {
     private EditBox northInput;
     private EditBox outerMarginInput;
 
-    private Button soloModeButton;
-    private Button showBoundsButton;
-
     private boolean soloMode;
     private boolean showBounds;
     private String errorMessage = "";
@@ -44,18 +47,34 @@ public class MasterArchitectMachineScreen extends Screen {
     private int leftPos;
     private int topPos;
 
-    public MasterArchitectMachineScreen(MasterArchitectMachineBlockEntity machine) {
-        super(Component.translatable("screen.smartbuilder.master_machine.title"));
-        this.machine = machine;
-        this.soloMode = machine.isSoloMode();
-        this.showBounds = machine.isShowBounds();
+    public MasterWandConfigScreen(InteractionHand wandHand, MasterWandData initialData) {
+        super(Component.translatable("screen.smartbuilder.master_wand.title"));
+        this.wandHand = wandHand;
+        this.currentData = initialData;
+        this.soloMode = initialData.soloMode();
+        this.showBounds = initialData.showBounds();
     }
 
     @Override
     protected void init() {
         super.init();
+        int totalH = TAB_H + 4 + PANEL_H;
         this.leftPos = (this.width - PANEL_W) / 2;
-        this.topPos = (this.height - PANEL_H) / 2;
+        int tabsY = (this.height - totalH) / 2;
+        this.topPos = tabsY + TAB_H + 4;
+
+        // Top 2-Page Tab Switcher
+        int tabW = (PANEL_W - 4) / 2;
+        Button tabPage1 = addRenderableWidget(Button.builder(
+                Component.translatable("screen.smartbuilder.master_wand.tab_bounds"),
+                b -> {}
+        ).bounds(leftPos, tabsY, tabW, TAB_H).build());
+        tabPage1.active = false; // Currently on Page 1
+
+        addRenderableWidget(Button.builder(
+                Component.translatable("screen.smartbuilder.master_wand.tab_preview"),
+                b -> switchToPreviewPage()
+        ).bounds(leftPos + tabW + 4, tabsY, PANEL_W - tabW - 4, TAB_H).build());
 
         int col1X = leftPos + 88;
         int col2X = leftPos + 236;
@@ -63,21 +82,21 @@ public class MasterArchitectMachineScreen extends Screen {
         int boxH = 18;
 
         // Row 1: X Axis (+X East, -X West)
-        eastInput = createIntBox(col1X, topPos + 46, boxW, boxH, machine.getEastPosX());
-        westInput = createIntBox(col2X, topPos + 46, boxW, boxH, machine.getWestNegX());
+        eastInput = createIntBox(col1X, topPos + 46, boxW, boxH, currentData.eastPosX());
+        westInput = createIntBox(col2X, topPos + 46, boxW, boxH, currentData.westNegX());
 
         // Row 2: Y Axis (+Y Up, -Y Down)
-        upInput = createIntBox(col1X, topPos + 72, boxW, boxH, machine.getUpPosY());
-        downInput = createIntBox(col2X, topPos + 72, boxW, boxH, machine.getDownNegY());
+        upInput = createIntBox(col1X, topPos + 72, boxW, boxH, currentData.upPosY());
+        downInput = createIntBox(col2X, topPos + 72, boxW, boxH, currentData.downNegY());
 
         // Row 3: Z Axis (+Z South, -Z North)
-        southInput = createIntBox(col1X, topPos + 98, boxW, boxH, machine.getSouthPosZ());
-        northInput = createIntBox(col2X, topPos + 98, boxW, boxH, machine.getNorthNegZ());
+        southInput = createIntBox(col1X, topPos + 98, boxW, boxH, currentData.southPosZ());
+        northInput = createIntBox(col2X, topPos + 98, boxW, boxH, currentData.northNegZ());
 
         // Row 4: Outer Margin + Mode toggles
-        outerMarginInput = createIntBox(leftPos + 104, topPos + 128, 44, boxH, machine.getOuterMargin());
+        outerMarginInput = createIntBox(leftPos + 104, topPos + 128, 44, boxH, currentData.outerMargin());
 
-        soloModeButton = addRenderableWidget(Button.builder(
+        addRenderableWidget(Button.builder(
                 getSoloLabel(),
                 b -> {
                     soloMode = !soloMode;
@@ -86,7 +105,7 @@ public class MasterArchitectMachineScreen extends Screen {
                 }
         ).bounds(leftPos + 156, topPos + 128, 82, 18).build());
 
-        showBoundsButton = addRenderableWidget(Button.builder(
+        addRenderableWidget(Button.builder(
                 getBoundsLabel(),
                 b -> {
                     showBounds = !showBounds;
@@ -94,18 +113,18 @@ public class MasterArchitectMachineScreen extends Screen {
                 }
         ).bounds(leftPos + 242, topPos + 128, 70, 18).build());
 
-        // Bottom Buttons: Save Bounds & Launch Master Agent
+        // Bottom Buttons: Save Bounds & Switch to Page 2 (3D Ponder Preview)
         addRenderableWidget(Button.builder(
                 Component.translatable("screen.smartbuilder.master_machine.save"),
                 b -> {
-                    saveToServer();
+                    commitBoundsToWand();
                     this.onClose();
                 }
         ).bounds(leftPos + 14, topPos + PANEL_H - 30, 118, 20).build());
 
         addRenderableWidget(Button.builder(
-                Component.translatable("screen.smartbuilder.master_machine.launch"),
-                b -> launchMasterAgent()
+                Component.translatable("screen.smartbuilder.master_wand.enter_preview"),
+                b -> switchToPreviewPage()
         ).bounds(leftPos + 140, topPos + PANEL_H - 30, 170, 20).build());
     }
 
@@ -141,27 +160,40 @@ public class MasterArchitectMachineScreen extends Screen {
         }
     }
 
-    private int east() { return parseNonNeg(eastInput, MasterArchitectMachineBlockEntity.getMaxFaceExtent()); }
-    private int west() { return parseNonNeg(westInput, MasterArchitectMachineBlockEntity.getMaxFaceExtent()); }
-    private int up() { return parseNonNeg(upInput, MasterArchitectMachineBlockEntity.getMaxFaceExtent()); }
-    private int down() { return parseNonNeg(downInput, MasterArchitectMachineBlockEntity.getMaxFaceExtent()); }
-    private int south() { return parseNonNeg(southInput, MasterArchitectMachineBlockEntity.getMaxFaceExtent()); }
-    private int north() { return parseNonNeg(northInput, MasterArchitectMachineBlockEntity.getMaxFaceExtent()); }
-    private int outerMargin() { return parseNonNeg(outerMarginInput, MasterArchitectMachineBlockEntity.MAX_OUTER_MARGIN); }
+    private int east() { return parseNonNeg(eastInput, MasterWandData.getMaxFaceExtent()); }
+    private int west() { return parseNonNeg(westInput, MasterWandData.getMaxFaceExtent()); }
+    private int up() { return parseNonNeg(upInput, MasterWandData.getMaxFaceExtent()); }
+    private int down() { return parseNonNeg(downInput, MasterWandData.getMaxFaceExtent()); }
+    private int south() { return parseNonNeg(southInput, MasterWandData.getMaxFaceExtent()); }
+    private int north() { return parseNonNeg(northInput, MasterWandData.getMaxFaceExtent()); }
+    private int outerMargin() { return parseNonNeg(outerMarginInput, MasterWandData.MAX_OUTER_MARGIN); }
 
-    private void saveToServer() {
-        int e = east(), w = west(), u = up(), d = down(), s = south(), n = north(), om = outerMargin();
-        // Optimistically update local client BlockEntity for immediate wireframe feedback
-        machine.applyConfig(e, w, u, d, s, n, om, soloMode, showBounds);
-        PacketDistributor.sendToServer(new SaveMasterMachinePayload(
-                machine.getBlockPos(), e, w, u, d, s, n, om, soloMode, showBounds
-        ));
+    private MasterWandData buildUpdatedData() {
+        return currentData.withConfig(east(), west(), up(), down(), south(), north(), outerMargin(), soloMode, showBounds);
     }
 
-    private void launchMasterAgent() {
-        int e = east(), w = west(), u = up(), d = down(), s = south(), n = north(), om = outerMargin();
-        SelectionBox inner = MasterArchitectMachineBlockEntity.computeInnerBox(machine.getBlockPos(), e, w, u, d, s, n);
-        SelectionBox outer = MasterArchitectMachineBlockEntity.computeOuterBox(inner, om, soloMode);
+    private MasterWandData commitBoundsToWand() {
+        MasterWandData updated = buildUpdatedData();
+        this.currentData = updated;
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player != null) {
+            ItemStack held = mc.player.getItemInHand(wandHand);
+            if (held.getItem() instanceof MasterBuilderWandItem) {
+                MasterBuilderWandItem.setData(held, updated);
+            }
+        }
+        PacketDistributor.sendToServer(new SaveMasterWandPayload(wandHand == InteractionHand.MAIN_HAND, updated));
+        return updated;
+    }
+
+    private void switchToPreviewPage() {
+        MasterWandData updated = buildUpdatedData();
+        if (updated.center().isEmpty()) {
+            errorMessage = Component.translatable("message.smartbuilder.master_wand.no_center").getString();
+            return;
+        }
+        SelectionBox inner = updated.getInnerBox().orElseThrow();
+        SelectionBox outer = updated.getOuterBox().orElseThrow();
 
         int maxInner = SmartBuilderConfig.COMMON.masterMaxInnerVolume.get();
         int maxOuter = SmartBuilderConfig.COMMON.masterMaxOuterVolume.get();
@@ -175,8 +207,9 @@ public class MasterArchitectMachineScreen extends Screen {
             return;
         }
 
-        saveToServer();
-        Minecraft.getInstance().setScreen(new PonderPreviewScreen(outer, inner, soloMode, true));
+        // Lock in bounds on wand & immediately open Page 2 (Ponder 3D Preview)
+        MasterWandData saved = commitBoundsToWand();
+        Minecraft.getInstance().setScreen(new PonderPreviewScreen(outer, inner, soloMode, true, wandHand, saved));
     }
 
     @Override
@@ -189,15 +222,15 @@ public class MasterArchitectMachineScreen extends Screen {
         graphics.renderOutline(leftPos, topPos, PANEL_W, PANEL_H, 0xFFB87BFF);
         graphics.fill(leftPos + 1, topPos + 1, leftPos + PANEL_W - 1, topPos + 24, 0xFF281D3D);
 
-        // Title & Origin Coordinates
-        BlockPos origin = machine.getBlockPos();
+        // Title & Center Coordinates
+        BlockPos origin = currentData.center().orElse(BlockPos.ZERO);
         graphics.drawString(this.font, this.title, leftPos + 10, topPos + 8, 0xFFF5D76E, false);
         String originStr = String.format("(%d, %d, %d)", origin.getX(), origin.getY(), origin.getZ());
         graphics.drawString(this.font, originStr, leftPos + PANEL_W - this.font.width(originStr) - 10, topPos + 8, 0xFFCDB4FF, false);
 
         // Subtitle instruction
         graphics.drawString(this.font,
-                Component.translatable("screen.smartbuilder.master_machine.subtitle"),
+                Component.translatable("screen.smartbuilder.master_wand.subtitle"),
                 leftPos + 12, topPos + 30, 0xFFB9B5C9, false);
 
         // 6 Face Labels (Color-coded by RGB axes)
@@ -213,8 +246,8 @@ public class MasterArchitectMachineScreen extends Screen {
         graphics.drawString(this.font, Component.translatable("screen.smartbuilder.master_machine.outer_margin"), leftPos + 14, topPos + 133, 0xFFD8B8FF, false);
 
         // Live Bounding Box Volume Readout
-        SelectionBox inner = MasterArchitectMachineBlockEntity.computeInnerBox(origin, east(), west(), up(), down(), south(), north());
-        SelectionBox outer = MasterArchitectMachineBlockEntity.computeOuterBox(inner, outerMargin(), soloMode);
+        SelectionBox inner = MasterWandData.computeInnerBox(origin, east(), west(), up(), down(), south(), north());
+        SelectionBox outer = MasterWandData.computeOuterBox(inner, outerMargin(), soloMode);
         int maxInner = SmartBuilderConfig.COMMON.masterMaxInnerVolume.get();
         int maxOuter = SmartBuilderConfig.COMMON.masterMaxOuterVolume.get();
 

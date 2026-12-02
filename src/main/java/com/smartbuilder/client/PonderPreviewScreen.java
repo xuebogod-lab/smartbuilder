@@ -13,7 +13,9 @@ import com.smartbuilder.ai.OpenAiArchitectClient;
 import com.smartbuilder.ai.SmartBuilderDebugLog;
 import com.smartbuilder.config.SmartBuilderConfig;
 import com.smartbuilder.data.BlueprintData;
+import com.smartbuilder.data.MasterWandData;
 import com.smartbuilder.data.SelectionBox;
+import com.smartbuilder.item.MasterBuilderWandItem;
 import com.smartbuilder.network.CreateBlueprintPayload;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
@@ -32,10 +34,13 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.FormattedCharSequence;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.neoforged.neoforge.network.PacketDistributor;
+import org.jetbrains.annotations.Nullable;
 import org.lwjgl.glfw.GLFW;
 
 import java.util.ArrayList;
@@ -49,6 +54,10 @@ public class PonderPreviewScreen extends Screen {
     private final PonderSessionState session;
     private final SelectionBox outerBox;
     private final SelectionBox innerBox;
+    @Nullable
+    private final InteractionHand masterWandHand;
+    @Nullable
+    private final MasterWandData masterWandData;
 
     // Live real world snapshot (refreshed each time screen opens)
     private final Map<BlockPos, BlockState> realWorldSnapshot = new HashMap<>();
@@ -106,11 +115,24 @@ public class PonderPreviewScreen extends Screen {
     private Button saveSettingsButton;
 
     public PonderPreviewScreen(SelectionBox outerBox, SelectionBox innerBox, boolean soloMode, boolean masterMode) {
+        this(outerBox, innerBox, soloMode, masterMode, null, null);
+    }
+
+    public PonderPreviewScreen(
+            SelectionBox outerBox,
+            SelectionBox innerBox,
+            boolean soloMode,
+            boolean masterMode,
+            @Nullable InteractionHand masterWandHand,
+            @Nullable MasterWandData masterWandData
+    ) {
         super(Component.translatable(masterMode
                 ? "screen.smartbuilder.ponder.title_master"
                 : "screen.smartbuilder.ponder.title"));
         this.outerBox = outerBox;
         this.innerBox = innerBox;
+        this.masterWandHand = masterWandHand;
+        this.masterWandData = masterWandData;
 
         Level level = Minecraft.getInstance().level;
         this.session = PonderSessionState.getOrCreate(outerBox, innerBox, soloMode, masterMode, level);
@@ -118,6 +140,10 @@ public class PonderPreviewScreen extends Screen {
             snapshotRealWorld(level);
         }
         rebuildPreviewBlocksFromSession();
+    }
+
+    private boolean isMasterTabbed() {
+        return masterWandHand != null && masterWandData != null;
     }
 
     private void snapshotRealWorld(Level level) {
@@ -230,13 +256,39 @@ public class PonderPreviewScreen extends Screen {
     protected void init() {
         int margin = 8;
         int gap = 8;
+        int topTabsH = isMasterTabbed() ? 24 : 0;
+
+        if (isMasterTabbed()) {
+            int tabW = 148;
+            addRenderableWidget(Button.builder(
+                    Component.translatable("screen.smartbuilder.master_wand.tab_bounds"),
+                    b -> {
+                        MasterWandData latest = masterWandData;
+                        Minecraft mc = Minecraft.getInstance();
+                        if (mc.player != null) {
+                            ItemStack held = mc.player.getItemInHand(masterWandHand);
+                            if (held.getItem() instanceof MasterBuilderWandItem) {
+                                latest = MasterBuilderWandItem.getData(held);
+                            }
+                        }
+                        mc.setScreen(new MasterWandConfigScreen(masterWandHand, latest));
+                    }
+            ).bounds(margin, margin, tabW, 20).build());
+
+            Button tabPage2 = addRenderableWidget(Button.builder(
+                    Component.translatable("screen.smartbuilder.master_wand.tab_preview"),
+                    b -> {}
+            ).bounds(margin + tabW + 4, margin, tabW, 20).build());
+            tabPage2.active = false; // Currently on Page 2
+        }
+
         vpX = margin;
-        vpY = margin;
+        vpY = margin + topTabsH;
         vpW = (int) ((this.width - margin * 2 - gap) * 0.60f);
-        vpH = this.height - margin * 2;
+        vpH = this.height - margin * 2 - topTabsH;
 
         panelX = vpX + vpW + gap;
-        panelY = margin;
+        panelY = vpY;
         panelW = this.width - panelX - margin;
         panelH = vpH;
 

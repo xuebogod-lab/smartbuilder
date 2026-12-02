@@ -1,8 +1,9 @@
 package com.smartbuilder.client;
 
-import com.smartbuilder.block.MasterArchitectMachineBlockEntity;
+import com.smartbuilder.data.MasterWandData;
 import com.smartbuilder.data.SelectionBox;
 import net.minecraft.client.Minecraft;
+import net.minecraft.world.InteractionHand;
 
 public final class ClientHooks {
 
@@ -12,7 +13,7 @@ public final class ClientHooks {
         Minecraft.getInstance().setScreen(new PonderPreviewScreen(outerBox, innerBox, soloMode, masterMode));
     }
 
-    public static void openMasterMachineScreen(MasterArchitectMachineBlockEntity machine) {
-        Minecraft.getInstance().setScreen(new MasterArchitectMachineScreen(machine));
+    public static void openMasterWandConfigScreen(InteractionHand hand, MasterWandData data) {
+        Minecraft.getInstance().setScreen(new MasterWandConfigScreen(hand, data));
     }
 }
