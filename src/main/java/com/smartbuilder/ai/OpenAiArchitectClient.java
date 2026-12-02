@@ -32,6 +32,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 /**
@@ -727,11 +729,22 @@ public class OpenAiArchitectClient {
         int effectiveTimeoutSec = Math.max(15, timeoutSec);
         long startMs = System.currentTimeMillis();
 
-        return CompletableFuture.supplyAsync(() -> {
+        CompletableFuture<LlmCallResult> request = new CompletableFuture<>();
+        AtomicReference<HttpURLConnection> connection = new AtomicReference<>();
+        request.whenCompleteAsync((result, failure) -> {
+            if (request.isCancelled()) {
+                HttpURLConnection active = connection.get();
+                if (active != null) active.disconnect();
+            }
+        }, IO_EXECUTOR);
+        CompletableFuture.supplyAsync(() -> {
             HttpURLConnection conn = null;
             try {
+                if (request.isCancelled()) throw new CancellationException();
                 SmartBuilderDebugLog.logInfo("Opening HTTP/1.1 streaming connection to " + endpoint + " (payload " + bodyBytes.length + " bytes, timeout " + effectiveTimeoutSec + "s)");
                 conn = (HttpURLConnection) URI.create(endpoint).toURL().openConnection();
+                connection.set(conn);
+                if (request.isCancelled()) throw new CancellationException();
                 conn.setRequestMethod("POST");
                 conn.setConnectTimeout(15_000);
                 conn.setReadTimeout(effectiveTimeoutSec * 1000);
@@ -875,14 +888,19 @@ public class OpenAiArchitectClient {
                 }
                 return new LlmCallResult(msgContent, promptTokens, completionTokens, usageReported, elapsedMs);
             } catch (Throwable t) {
-                SmartBuilderDebugLog.logError("HTTP request failed", t);
+                if (!request.isCancelled()) SmartBuilderDebugLog.logError("HTTP request failed", t);
                 throw (t instanceof RuntimeException re) ? re : new RuntimeException(t.getMessage(), t);
             } finally {
                 if (conn != null) {
+                    connection.compareAndSet(conn, null);
                     conn.disconnect();
                 }
             }
-        }, IO_EXECUTOR);
+        }, IO_EXECUTOR).whenComplete((result, failure) -> {
+            if (failure == null) request.complete(result);
+            else request.completeExceptionally(failure);
+        });
+        return request;
     }
 
     private static String readAllUtf8(@Nullable InputStream is) throws Exception {

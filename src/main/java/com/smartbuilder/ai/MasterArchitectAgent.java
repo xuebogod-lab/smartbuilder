@@ -8,6 +8,7 @@ import com.smartbuilder.config.SmartBuilderConfig;
 import com.smartbuilder.data.SelectionBox;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
+import net.neoforged.fml.loading.FMLPaths;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.List;
@@ -82,7 +83,8 @@ public final class MasterArchitectAgent {
                 paletteScope,
                 SmartBuilderConfig.CLIENT.masterAgentEnableVisualReview.get(),
                 6_000L,
-                player
+                player,
+                FMLPaths.GAMEDIR.get().resolve("smartbuilder").resolve("work")
         );
 
         MasterArchitectOrchestrator.LlmGateway llmGateway =

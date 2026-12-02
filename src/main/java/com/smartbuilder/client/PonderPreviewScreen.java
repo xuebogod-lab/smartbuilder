@@ -1396,6 +1396,10 @@ public class PonderPreviewScreen extends Screen {
         int clipMinX = Integer.MIN_VALUE, clipMaxX = Integer.MAX_VALUE;
         int clipMinY = Integer.MIN_VALUE, clipMaxY = Integer.MAX_VALUE;
         int clipMinZ = Integer.MIN_VALUE, clipMaxZ = Integer.MAX_VALUE;
+        if (agentReq != null && agentReq.future().isDone()) {
+            session.pendingAgentCapture = null;
+            agentReq = null;
+        }
         if (agentReq != null) {
             PonderCaptureCoordinator.CameraPose pose = PonderCaptureCoordinator.computePose(
                     agentReq.preset(), agentReq.worldFocusBox(), agentReq.worldTargetAnchor(), agentReq.anchorFacing(),

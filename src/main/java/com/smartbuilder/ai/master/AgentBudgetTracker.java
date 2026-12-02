@@ -86,6 +86,8 @@ public final class AgentBudgetTracker {
         return cancelled.get();
     }
 
+    public long remainingTimeMs() { return Math.max(0L, deadlineEpochMs - System.currentTimeMillis()); }
+
     public synchronized int getApiCallsUsed() { return apiCallsUsed; }
     public synchronized int getTotalTokensUsed() { return totalTokensUsed; }
     public synchronized int getRemainingApiCalls() { return Math.max(0, config.maxApiCalls() - apiCallsUsed); }

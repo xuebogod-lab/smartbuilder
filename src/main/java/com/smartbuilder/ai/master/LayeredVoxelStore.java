@@ -96,6 +96,15 @@ public final class LayeredVoxelStore {
      */
     public synchronized Set<String> commitCandidate(ModuleLayer layer) {
         Set<String> driftedAnchors = new LinkedHashSet<>();
+        ModuleLayer previousLayer = acceptedLayers.get(layer.moduleId());
+        if (previousLayer != null) {
+            for (String anchor : previousLayer.measuredAnchors().keySet()) {
+                if (!layer.measuredAnchors().containsKey(anchor)) {
+                    acceptedAnchors.remove(anchor);
+                    driftedAnchors.add(anchor);
+                }
+            }
+        }
         for (Map.Entry<String, MasterPlan.AnchorSpec> e : layer.measuredAnchors().entrySet()) {
             MasterPlan.AnchorSpec prev = acceptedAnchors.get(e.getKey());
             if (prev != null && !prev.toLocalPos().equals(e.getValue().toLocalPos())) {

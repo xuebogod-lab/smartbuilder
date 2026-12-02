@@ -66,6 +66,7 @@ public class PonderSessionState {
     private MasterArchitectAgent.ActiveTask activeMasterTask = null;
     @Nullable
     private String activeMasterTaskId = null;
+    private long masterRunGeneration;
     public String activeModuleStatus = "";
 
     public boolean whiteboxMode = true;
@@ -192,7 +193,8 @@ public class PonderSessionState {
             if (activeMasterTask != null) {
                 activeMasterTask.cancel();
             }
-            notifyGameChat("已启动大师建筑 Agent（总图规划 → 模块建模/地形体检 → 配色 → Ponder 定点验收）", ChatFormatting.LIGHT_PURPLE);
+            final long generation = ++masterRunGeneration;
+            notifyGameChat("已启动大师建筑 Agent，正在踏勘并决定第一项施工。", ChatFormatting.LIGHT_PURPLE);
 
             PonderCaptureCoordinator.CaptureGateway gateway = new PonderCaptureCoordinator.CaptureGateway() {
                 @Override
@@ -217,6 +219,7 @@ public class PonderSessionState {
                 ) {
                     CompletableFuture<PonderCaptureCoordinator.CaptureResult> fut = new CompletableFuture<>();
                     Minecraft.getInstance().execute(() -> {
+                        if (fut.isDone()) return;
                         if (!taskId.equals(activeMasterTaskId)) {
                             fut.complete(new PonderCaptureCoordinator.CaptureResult(
                                     moduleId, candidateVersion, preset, 45f, 28f, 1f, null, "任务已过期/取消"));
@@ -256,6 +259,7 @@ public class PonderSessionState {
                         Map<String, BlueprintDslCompiler.PaletteEntry> palette
                 ) {
                     Minecraft.getInstance().execute(() -> {
+                        if (generation != masterRunGeneration || !isThinking) return;
                         activeModuleStatus = statusLabel;
                         currentShape = compositeVoxels;
                         currentPalette = new LinkedHashMap<>(palette);
@@ -276,7 +280,9 @@ public class PonderSessionState {
                     paletteScope,
                     Minecraft.getInstance().player,
                     gateway,
-                    this::handleProgressCallback
+                    message -> Minecraft.getInstance().execute(() -> {
+                        if (generation == masterRunGeneration && isThinking) handleProgressCallback(message);
+                    })
             );
             activeMasterTask = task;
             activeMasterTaskId = task.taskId();
@@ -433,6 +439,7 @@ public class PonderSessionState {
     }
 
     public void clearAll() {
+        masterRunGeneration++;
         if (activeMasterTask != null) {
             activeMasterTask.cancel();
             activeMasterTask = null;

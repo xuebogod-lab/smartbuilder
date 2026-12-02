@@ -1,5 +1,7 @@
 package com.smartbuilder.ai.master;
 
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.smartbuilder.ai.BlueprintDslCompiler;
 import com.smartbuilder.ai.BlockSurfaceColorIndex;
 import com.smartbuilder.ai.ModpackBlockMatcher;
@@ -14,6 +16,10 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -39,6 +45,20 @@ class MasterArchitectAgentTest {
     static void bootstrapMinecraftRegistries() {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
+    }
+
+    private static String buildAction(String planJson, int index) {
+        JsonObject plan = JsonParser.parseString(planJson).getAsJsonObject();
+        var modules = plan.remove("modules").getAsJsonArray();
+        JsonObject action = new JsonObject();
+        action.addProperty("action", "build");
+        action.add("plan", plan);
+        action.add("module", modules.get(index));
+        return action.toString();
+    }
+
+    private static OpenAiArchitectClient.LlmCallResult reply(String content) {
+        return new OpenAiArchitectClient.LlmCallResult(content, 100, 50, true, 5);
     }
 
     // ==================== 1. MasterPlan DAG Validation & Cycle Detection ====================
@@ -284,7 +304,10 @@ class MasterArchitectAgentTest {
         MasterArchitectOrchestrator.LlmGateway mockLlm = (msgs, userText, img, cb) -> {
             int step = llmStep.incrementAndGet();
             String sys = msgs.get(0).content();
-            if (sys.contains("Chief Architect")) {
+            if (sys.contains("You are the SmartBuilder building agent")) {
+                if (userText.contains("Accepted gate") || userText.contains("Attached Ponder view of accepted scene")) {
+                    return CompletableFuture.completedFuture(reply("{\"action\":\"finish\"}"));
+                }
                 String plan = """
                         {
                           "title": "Mountain Gate Test",
@@ -305,7 +328,7 @@ class MasterArchitectAgentTest {
                           }]
                         }
                         """;
-                return CompletableFuture.completedFuture(new OpenAiArchitectClient.LlmCallResult(plan, 300, 200, true, 10));
+                return CompletableFuture.completedFuture(reply(buildAction(plan, 0)));
             }
             if (sys.contains("Procedural Voxel Architect")) {
                 int sc = scriptCalls.incrementAndGet();
@@ -375,7 +398,8 @@ class MasterArchitectAgentTest {
         MasterArchitectOrchestrator.LlmGateway repeatBadLlm = (msgs, userText, img, cb) -> {
             callsA.incrementAndGet();
             String sys = msgs.get(0).content();
-            if (sys.contains("Chief Architect")) {
+            if (sys.contains("You are the SmartBuilder building agent")) {
+                if (callsA.get() > 1) return CompletableFuture.failedFuture(new IllegalStateException("Mock provider disconnected after receiving the rejection"));
                 String plan = """
                         {"title":"Loop Test","summary":"test","global_style":"stone","modules":[{
                           "id":"m1","name":"M1","purpose":"test",
@@ -384,7 +408,7 @@ class MasterArchitectAgentTest {
                           "terrain_constraint":{"support_mode":"flat_grounded","allow_floating":false,"require_ground_access":false}
                         }]}
                         """;
-                return CompletableFuture.completedFuture(new OpenAiArchitectClient.LlmCallResult(plan, 100, 100, true, 5));
+                return CompletableFuture.completedFuture(reply(buildAction(plan, 0)));
             }
             // Always return the EXACT same floating script
             return CompletableFuture.completedFuture(new OpenAiArchitectClient.LlmCallResult(
@@ -404,19 +428,20 @@ class MasterArchitectAgentTest {
         MasterArchitectOrchestrator.MasterRunResult resA = orchA.run("test", null);
         assertTrue(resA.acceptedModuleIds().isEmpty());
         assertTrue(resA.pendingModulesWithReasons().containsKey("m1"));
-        assertTrue(callsA.get() <= 3, "No-progress detector must stop repeating retries early (actual calls=" + callsA.get() + ")");
+        assertEquals(4, callsA.get(), "Two script calls, followed by one planner turn after rejecting the repeated failure");
+        assertTrue(resA.pendingModulesWithReasons().get("m1").contains("无进展"));
 
         // Case B: Tight global API budget (maxApiCalls = 3) with 2 modules -> accepts m1, stops cleanly on m2, preserves m1!
         MasterArchitectOrchestrator.LlmGateway twoModLlm = (msgs, userText, img, cb) -> {
             String sys = msgs.get(0).content();
-            if (sys.contains("Chief Architect")) {
+            if (sys.contains("You are the SmartBuilder building agent")) {
                 String plan = """
                         {"title":"Budget Test","summary":"2 modules","global_style":"stone","modules":[
                           {"id":"m1","name":"M1","purpose":"base","bounds":{"min_x":4,"min_y":0,"min_z":4,"max_x":14,"max_y":8,"max_z":14},"depends_on":[],"input_anchors":[],"output_anchors":[],"terrain_constraint":{"support_mode":"flat_grounded","allow_floating":false,"require_ground_access":false}},
                           {"id":"m2","name":"M2","purpose":"tower","bounds":{"min_x":16,"min_y":0,"min_z":4,"max_x":26,"max_y":12,"max_z":14},"depends_on":["m1"],"input_anchors":[],"output_anchors":[],"terrain_constraint":{"support_mode":"flat_grounded","allow_floating":false,"require_ground_access":false}}
                         ]}
                         """;
-                return CompletableFuture.completedFuture(new OpenAiArchitectClient.LlmCallResult(plan, 100, 100, true, 5));
+                return CompletableFuture.completedFuture(reply(buildAction(plan, userText.contains("Accepted m1") ? 1 : 0)));
             }
             if (sys.contains("Procedural Voxel Architect")) {
                 return CompletableFuture.completedFuture(new OpenAiArchitectClient.LlmCallResult(
@@ -429,12 +454,12 @@ class MasterArchitectAgentTest {
         MasterArchitectOrchestrator orchB = new MasterArchitectOrchestrator(
                 box, flat, twoModLlm, timeoutCapture, // capture timeout MUST NOT crash or hang!
                 new MasterArchitectOrchestrator.Options(
-                        new AgentBudgetTracker.Config(3, 100_000, 30_000L, 1, 1, 1),
+                        new AgentBudgetTracker.Config(4, 100_000, 30_000L, 1, 1, 1),
                         ModpackBlockMatcher.Scope.SURVIVAL, true, 500L, null),
                 null
         );
         MasterArchitectOrchestrator.MasterRunResult resB = orchB.run("2 modules", null);
-        assertEquals(3, orchB.budget().getApiCallsUsed(), "Must strictly obey maxApiCalls=3");
+        assertEquals(4, orchB.budget().getApiCallsUsed(), "Must strictly obey maxApiCalls=4");
         assertTrue(resB.stoppedByBudgetOrTimeout(), "Must report budget stop");
         assertEquals(List.of("m1"), resB.acceptedModuleIds(), "Already-accepted module m1 must be preserved on budget stop");
         assertTrue(resB.pendingModulesWithReasons().containsKey("m2"), "Unfinished module m2 must be listed with stop reason");
@@ -496,7 +521,10 @@ class MasterArchitectAgentTest {
 
         MasterArchitectOrchestrator.LlmGateway mockLlm = (msgs, userText, img, cb) -> {
             String sys = msgs.get(0).content();
-            if (sys.contains("Chief Architect")) {
+            if (sys.contains("You are the SmartBuilder building agent")) {
+                if (userText.contains("Accepted terrace") || userText.contains("Attached Ponder view of accepted scene")) {
+                    return CompletableFuture.completedFuture(reply("{\"action\":\"finish\"}"));
+                }
                 String plan = """
                         {
                           "title": "Camera & Repair Test",
@@ -517,7 +545,7 @@ class MasterArchitectAgentTest {
                           ]
                         }
                         """;
-                return CompletableFuture.completedFuture(new OpenAiArchitectClient.LlmCallResult(plan, 100, 100, true, 5));
+                return CompletableFuture.completedFuture(reply(buildAction(plan, 0)));
             }
             if (sys.contains("Procedural Voxel Architect")) {
                 int c = scriptCalls.incrementAndGet();
@@ -587,4 +615,112 @@ class MasterArchitectAgentTest {
         assertTrue(capturedAngles.stream().anyMatch(s -> s.equals("terrace:BACK_OVERVIEW:210:34")),
                 "Ponder camera must actively steer to Vision LLM's requested BACK_OVERVIEW yaw=210 pitch=34, got: " + capturedAngles);
     }
+    @Test
+    void choosesNextBuildFromRealizedSceneAndRollsBackBrokenConnections(@TempDir Path workspace) throws Exception {
+        SelectionBox box = new SelectionBox(BlockPos.ZERO, new BlockPos(31, 15, 31));
+        TerrainSnapshot terrain = TerrainSnapshot.synthetic(32, 16, 32, (x, z) -> 1);
+        AtomicInteger decision = new AtomicInteger();
+        AtomicInteger terraceScripts = new AtomicInteger();
+        List<Map<BlockPos, BlockState>> panoramas = new ArrayList<>();
+        String terrace = """
+                box(10, 2, 10, 20, 3, 19, 'foundation');
+                box(10, 2, 20, 20, 2, 20, 'foundation');
+                box(14, 3, 20, 16, 3, 20, 'foundation');
+                """;
+        MasterArchitectOrchestrator.LlmGateway model = (messages, input, image, progress) -> {
+            String system = messages.getFirst().content();
+            String output;
+            if (system.contains("SmartBuilder building agent")) {
+                output = switch (decision.incrementAndGet()) {
+                    case 1 -> """
+                            {"action":"terrain","min_x":6,"max_x":24,"min_z":6,"max_z":23,
+                             "footprint_x":11,"footprint_z":11,
+                             "plan":{"title":"Temple courtyard","layout":"Courtyard first, south-facing approach next."}}
+                            """;
+                    case 2 -> {
+                        assertTrue(input.contains("PLACEMENT CANDIDATES"));
+                        yield """
+                                {"action":"build","module":{"id":"terrace","purpose":"courtyard",
+                                 "bounds":{"min_x":8,"min_y":0,"min_z":8,"max_x":22,"max_y":9,"max_z":20},
+                                 "output_anchors":[{"name":"terrace_entry","x":15,"y":3,"z":20,"role":"terrace"}]}}
+                                """;
+                    }
+                    case 3 -> {
+                        assertTrue(input.contains("Accepted terrace"));
+                        assertTrue(input.contains("\"terrace_entry\":{\"name\":\"terrace_entry\",\"x\":15,\"y\":4,\"z\":20"), input);
+                        yield """
+                                {"action":"build","instructions":"Bring the approach to actual foot Y 4.",
+                                 "module":{"id":"road","purpose":"south approach","depends_on":["terrace"],
+                                 "input_anchors":["terrace_entry"],
+                                 "bounds":{"min_x":12,"min_y":0,"min_z":21,"max_x":18,"max_y":9,"max_z":26},
+                                 "output_anchors":[{"name":"road_top","x":15,"y":4,"z":21,"role":"road"}]}}
+                                """;
+                    }
+                    case 4 -> """
+                            {"action":"revise","module_id":"terrace","instructions":"Lower the courtyard floor by a block."}
+                            """;
+                    case 5 -> {
+                        assertTrue(input.contains("Keep live connection terrace_entry unchanged"), input);
+                        assertTrue(input.contains("\"id\":\"road\""));
+                        yield """
+                                {"action":"revise","module_id":"terrace","instructions":"Add a low parapet while preserving the floor and exit."}
+                                """;
+                    }
+                    case 6 -> "{\"action\":\"finish\"}";
+                    case 7 -> {
+                        assertNotNull(image, "Finish must receive the panorama of the final composite");
+                        assertTrue(input.contains("Attached Ponder view of accepted scene v3"));
+                        yield "{\"action\":\"finish\",\"summary\":\"Courtyard and approach ready\"}";
+                    }
+                    default -> throw new AssertionError("Unexpected decision: " + input);
+                };
+            } else if (system.contains("Procedural Voxel Architect")) {
+                if (input.contains("CURRENT MODULE: id=road")) {
+                    assertTrue(input.contains("footY=4"), input);
+                    output = """
+                            var a = anchor('terrace_entry');
+                            box(14, 2, 21, 16, a.y - 1, 21, 'foundation');
+                            box(14, 2, 22, 16, 2, 23, 'foundation');
+                            """;
+                } else {
+                    output = switch (terraceScripts.incrementAndGet()) {
+                        case 1 -> terrace;
+                        case 2 -> "box(10, 2, 10, 20, 2, 20, 'foundation');";
+                        case 3 -> terrace + "box(10, 4, 10, 10, 4, 16, 'parapet');";
+                        default -> throw new AssertionError("Unexpected terrace script");
+                    };
+                }
+            } else if (system.contains("Architectural Colorist")) {
+                output = "{\"palette\":{\"foundation\":{\"color\":\"#707478\",\"texture\":\"stone\",\"variation\":false}}}";
+            } else if (system.contains("Visual Reviewer")) {
+                output = "{\"verdict\":\"PASS\"}";
+            } else {
+                throw new AssertionError(system);
+            }
+            return CompletableFuture.completedFuture(reply(output));
+        };
+        PonderCaptureCoordinator.CaptureGateway capture = (job, id, version, preset, focus, anchor, facing, surroundings, blocks) -> {
+            if (preset == PonderCaptureCoordinator.CameraPreset.FULL_PANORAMA) panoramas.add(Map.copyOf(blocks));
+            return CompletableFuture.completedFuture(new PonderCaptureCoordinator.CaptureResult(
+                    id, version, preset, 45f, 30f, 1f, "iVBORw0KGgo=", null));
+        };
+        MasterArchitectOrchestrator orchestrator = new MasterArchitectOrchestrator(box, terrain, model, capture,
+                new MasterArchitectOrchestrator.Options(new AgentBudgetTracker.Config(24, 150_000, 30_000L, 0, 0, 1),
+                        ModpackBlockMatcher.Scope.ALL_VANILLA, true, 1000, null, workspace), null);
+
+        var result = orchestrator.run("Build a temple courtyard with an approach", null);
+        assertEquals(List.of("terrace", "road"), result.acceptedModuleIds(), result.summary());
+        assertTrue(result.pendingModulesWithReasons().isEmpty(), result.summary());
+        assertFalse(result.stoppedByBudgetOrTimeout());
+        assertEquals(4, orchestrator.store().getAcceptedAnchorsSnapshot().get("terrace_entry").y());
+        assertTrue(result.compiledBlocks().containsKey(new BlockPos(10, 4, 10)));
+        assertEquals(List.of(result.compiledBlocks()), panoramas);
+        Path artifacts = workspace.resolve(result.taskId());
+        var savedScene = JsonParser.parseString(Files.readString(artifacts.resolve("accepted-scene.json"))).getAsJsonObject();
+        assertEquals(3, savedScene.get("version").getAsInt());
+        assertEquals(result.compiledBlocks().size(), savedScene.getAsJsonArray("blocks").size());
+        assertTrue(Files.isRegularFile(artifacts.resolve("api-calls.json")));
+        assertTrue(Files.isRegularFile(artifacts.resolve("layout-modules.json")));
+    }
+
 }

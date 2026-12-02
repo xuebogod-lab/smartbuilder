@@ -20,33 +20,22 @@ import org.jetbrains.annotations.Nullable;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.nio.file.Path;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/**
- * Modular Master Architect Agent Orchestrator implementing Sections 1–6 of the specification:
- *
- * Chief Architect Plan (DAG + terrain constraints)
- *  -> Serial Module Loop:
- *       Module JS -> Rhino Sandboxed Execution -> Local Geometry/Terrain/Walkability Validation
- *       -> Module Palette & Real Block Family Compilation
- *       -> Version-Bound Ponder Targeted Screenshot & Multimodal Visual Review
- *       -> Targeted Geometry / Color Rework (with No-Progress & Budget Stop Rules)
- *       -> Commit Layer & Propagate Drifted Anchors
- *  -> Full Panorama & Seam Acceptance
- *  -> Single-Source-of-Truth Compiled BlockState Output for Preview & Diff Blueprint.
- */
+/** Executes one architectural decision at a time against the current accepted scene. */
 public final class MasterArchitectOrchestrator {
 
     private static final Pattern CODE_FENCE = Pattern.compile("```(?:js|javascript)?\\s*([\\s\\S]*?)```", Pattern.CASE_INSENSITIVE);
@@ -65,8 +54,14 @@ public final class MasterArchitectOrchestrator {
             ModpackBlockMatcher.Scope paletteScope,
             boolean enableVisualReview,
             long captureTimeoutMs,
-            @Nullable Player player
-    ) {}
+            @Nullable Player player,
+            @Nullable Path workRoot
+    ) {
+        public Options(AgentBudgetTracker.Config budgetConfig, ModpackBlockMatcher.Scope paletteScope,
+                       boolean enableVisualReview, long captureTimeoutMs, @Nullable Player player) {
+            this(budgetConfig, paletteScope, enableVisualReview, captureTimeoutMs, player, null);
+        }
+    }
 
     public record VisualReviewVerdict(
             String verdict, // "PASS" | "REQUEST_VIEW" | "GEOMETRY_ISSUE" | "COLOR_ISSUE" | "REPLAN_NEEDED"
@@ -106,6 +101,14 @@ public final class MasterArchitectOrchestrator {
     @Nullable
     private final Consumer<String> progress;
 
+    private final AgentWorkspace workspace;
+    private final Map<String, MasterPlan.ModuleSpec> acceptedSpecs = new LinkedHashMap<>();
+    private final Map<String, String> moduleReviews = new LinkedHashMap<>();
+    private final Set<String> observations = new LinkedHashSet<>();
+    private int sceneVersion;
+    private String layoutNotes = "";
+    private boolean unresolvedFinish;
+    @Nullable private String nextImage;
     private final List<String> acceptedOrder = new ArrayList<>();
     private final Map<String, String> pendingReasons = new LinkedHashMap<>();
     private boolean stoppedEarly = false;
@@ -128,6 +131,7 @@ public final class MasterArchitectOrchestrator {
         this.budget = new AgentBudgetTracker(this.taskId, options.budgetConfig());
         this.store = new LayeredVoxelStore(terrain);
         this.progress = progress;
+        this.workspace = new AgentWorkspace(options.workRoot(), taskId);
     }
 
     public String taskId() { return taskId; }
@@ -138,161 +142,297 @@ public final class MasterArchitectOrchestrator {
         budget.cancel();
     }
 
-    /**
-     * Executes the complete modular Master Architect pipeline synchronously on the caller's background worker thread.
-     */
     public MasterRunResult run(String userPrompt, @Nullable String initialScreenshotBase64) {
-        report("[大师Agent " + taskId + "] 启动总设计师规划（预算 " + options.budgetConfig().maxApiCalls() + " 次调用）...");
-
-        // 1. Chief Architect Planning (DAG + Terrain Constraints)
-        MasterPlan plan = requestAndValidateMasterPlan(userPrompt, initialScreenshotBase64);
-        if (plan == null) {
-            return buildFinalResult("Master Architecture", "总图规划未能通过校验或达到预算上限：" + earlyStopReason);
-        }
-
-        MasterPlan.ValidationResult validation = MasterPlan.validateAndToposort(plan, innerBox);
-        List<MasterPlan.ModuleSpec> orderedModules = validation.sortedModules();
-        Map<String, MasterPlan.ModuleSpec> moduleById = new LinkedHashMap<>();
-        for (MasterPlan.ModuleSpec m : orderedModules) {
-            moduleById.put(m.id(), m);
-        }
-
-        report("[大师Agent] 总图「" + plan.title() + "」通过校验，共 " + orderedModules.size() + " 个模块："
-                + orderedModules.stream().map(MasterPlan.ModuleSpec::id).toList());
-
-        // 2. Serial Topological Module Execution Queue (supports downstream re-queue on anchor drift!)
-        Deque<String> queue = new ArrayDeque<>();
-        Set<String> inQueue = new LinkedHashSet<>();
-        for (MasterPlan.ModuleSpec m : orderedModules) {
-            queue.addLast(m.id());
-            inQueue.add(m.id());
-        }
-
-        Map<String, Integer> moduleVersions = new HashMap<>();
-        int maxQueueSteps = Math.max(orderedModules.size() * 3, 12);
-        int queueSteps = 0;
-
-        while (!queue.isEmpty() && queueSteps < maxQueueSteps) {
-            if (budget.isCancelled()) {
-                stoppedEarly = true;
-                earlyStopReason = "任务已被用户取消";
-                break;
-            }
-            String modId = queue.pollFirst();
-            inQueue.remove(modId);
-            MasterPlan.ModuleSpec mod = moduleById.get(modId);
-            if (mod == null) continue;
-            queueSteps++;
-
-            int nextVer = moduleVersions.getOrDefault(modId, 0) + 1;
-            moduleVersions.put(modId, nextVer);
-
-            Set<String> driftedAnchors = new LinkedHashSet<>();
-            boolean ok = processSingleModule(plan, mod, nextVer, userPrompt, driftedAnchors);
-            if (!ok) {
-                if (stoppedEarly) {
-                    // Mark remaining unaccepted modules as pending due to budget/timeout
-                    pendingReasons.putIfAbsent(modId, earlyStopReason);
-                    while (!queue.isEmpty()) {
-                        String rem = queue.pollFirst();
-                        pendingReasons.putIfAbsent(rem, "前置任务达到上限而跳过: " + earlyStopReason);
-                    }
-                    break;
-                }
-                continue;
-            }
-
-            // Module accepted! Check if any already-accepted downstream modules depend on drifted anchors -> re-queue them
-            LayeredVoxelStore.ModuleLayer accepted = store.getAcceptedLayer(modId);
-            if (accepted != null && !acceptedOrder.contains(modId)) {
-                acceptedOrder.add(modId);
-            }
-            pendingReasons.remove(modId);
-
-            if (!driftedAnchors.isEmpty()) {
-                for (MasterPlan.ModuleSpec downstream : orderedModules) {
-                    if (downstream.id().equals(modId) || inQueue.contains(downstream.id())) continue;
-                    boolean alreadyAccepted = store.getAcceptedLayer(downstream.id()) != null;
-                    if (!alreadyAccepted) continue; // Not built yet -> will naturally read new anchor when its turn comes
-                    boolean impacted = downstream.dependsOn().contains(modId);
-                    if (!impacted) {
-                        for (String inA : downstream.inputAnchors()) {
-                            if (driftedAnchors.contains(inA)) {
-                                impacted = true;
-                                break;
-                            }
-                        }
-                    }
-                    if (impacted && budget.canRetryGeo(downstream.id())) {
-                        report("[大师Agent] 因锚点 " + driftedAnchors + " 偏移，重新排队联动修订下游模块 " + downstream.id());
-                        queue.addLast(downstream.id());
-                        inQueue.add(downstream.id());
-                    }
-                }
-            }
-        }
-
-        // 3. Full Panorama & Cross-Module Seam Acceptance
-        if (!stoppedEarly && !budget.isCancelled() && !acceptedOrder.isEmpty() && options.enableVisualReview()) {
-            runPanoramaReview(plan, moduleById, moduleVersions, userPrompt);
-        }
-
-        String summary = buildSummaryText(plan);
-        return buildFinalResult(plan.title(), summary);
-    }
-
-    // ==================== Stage 1: Chief Architect Planning ====================
-
-    @Nullable
-    private MasterPlan requestAndValidateMasterPlan(String userPrompt, @Nullable String initialScreenshot) {
-        String terrainJson = terrain.summarizeRegionJson(0, 0, innerBox.sizeX() - 1, innerBox.sizeZ() - 1, 10);
-        String sysPrompt = buildChiefArchitectPrompt();
-        String userText = "PLAYER REQUEST:\n" + userPrompt
-                + "\n\nSITE TERRAIN SUMMARY (local coordinates 0..SX-1, 0..SZ-1):\n" + terrainJson
-                + "\n\nDecompose this build into 2 to 5 clean, well-bounded architectural modules with explicit dependencies, "
-                + "real walkable anchors (player foot Y!), slope-aware terrain constraints, and shared part tags. Respond ONLY with valid JSON.";
-
-        List<OpenAiArchitectClient.ChatMessage> msgs = new ArrayList<>();
-        msgs.add(new OpenAiArchitectClient.ChatMessage("system", sysPrompt));
-
-        for (int attempt = 1; attempt <= 2; attempt++) {
-            OpenAiArchitectClient.LlmCallResult res = callLlmBudgeted("chief_architect", "PLAN", attempt, msgs, userText,
-                    attempt == 1 ? initialScreenshot : null);
-            if (res == null) return null;
-
+        report("[大师Agent " + taskId + "] 踏勘选区，拟定总图和第一项施工任务…");
+        workspace.write("request.txt", userPrompt);
+        String siteSummary = terrain.summarizeRegionJson(0, 0, innerBox.sizeX() - 1, innerBox.sizeZ() - 1, 10);
+        MasterPlan plan = new MasterPlan(0, "大师建筑", "", "", Map.of(), List.of());
+        String receipt = "No construction yet. Set the layout and choose a first action.";
+        nextImage = options.enableVisualReview() ? initialScreenshotBase64 : null;
+        Deque<String> recentResults = new ArrayDeque<>();
+        int idleTurns = 0;
+        int panoramaAttemptedVersion = -1;
+        boolean panoramaCaptured = false;
+        for (int turn = 1; !stoppedEarly; turn++) {
+            String context = "PLAYER REQUEST:\n" + userPrompt + "\nSITE (ground Y, not foot Y):\n" + siteSummary
+                    + "\nCURRENT PLAN:\n" + AgentWorkspace.json(plan) + "\nLAYOUT NOTES: " + layoutNotes
+                    + "\nACCEPTED SCENE (version " + sceneVersion + "):\n" + sceneReceipt()
+                    + "\nPENDING FIXES: " + AgentWorkspace.json(pendingReasons)
+                    + "\nRECENT TOOL RESULTS: " + AgentWorkspace.json(recentResults)
+                    + "\nLAST TOOL RESULT: " + receipt + "\nBUDGET: " + budget.summaryLine()
+                    + "\nPonder available for requests: " + options.enableVisualReview();
+            var result = callLlmBudgeted("architect", "DECIDE", turn,
+                    List.of(new OpenAiArchitectClient.ChatMessage("system", buildDecisionPrompt())), context, nextImage);
+            nextImage = null;
+            if (result == null) break;
+            boolean advanced = false;
             try {
-                SmartBuilderDebugLog.logSection("CHIEF ARCHITECT PLAN (attempt=" + attempt + ")", res.content());
-                MasterPlan plan = MasterPlan.parse(res.content(), attempt, innerBox, terrain);
-                MasterPlan.ValidationResult val = MasterPlan.validateAndToposort(plan, innerBox);
-                if (val.valid()) {
-                    return plan;
+                JsonObject action = JsonParser.parseString(BlueprintDslCompiler.extractJsonObject(result.content())).getAsJsonObject();
+                String tool = text(action, "action", "");
+                if (!Set.of("build", "revise", "repaint", "terrain", "inspect", "view", "finish").contains(tool)) {
+                    throw new IllegalArgumentException("Unknown tool: " + tool);
                 }
-                report("[大师Agent] 总图校验发现问题，正在自动修正: " + val.errors());
-                msgs.add(new OpenAiArchitectClient.ChatMessage("user", userText));
-                msgs.add(new OpenAiArchitectClient.ChatMessage("assistant", res.content()));
-                userText = "MasterPlan validation failed:\n- " + String.join("\n- ", val.errors())
-                        + "\nFix all invalid bounds, unknown references, or dependency cycles and return the corrected JSON MasterPlan.";
-            } catch (Throwable parseErr) {
-                report("[大师Agent] 总图 JSON 解析失败，正在重试: " + parseErr.getMessage());
-                msgs.add(new OpenAiArchitectClient.ChatMessage("user", userText));
-                msgs.add(new OpenAiArchitectClient.ChatMessage("assistant", res.content()));
-                userText = "Your MasterPlan JSON could not be parsed (" + parseErr.getMessage()
-                        + "). Return ONLY a single valid JSON object matching the schema.";
+                if (action.has("plan")) {
+                    JsonObject planJson = action.getAsJsonObject("plan").deepCopy();
+                    if (planJson.has("modules")) throw new IllegalArgumentException("plan contains no module list. Choose one action.");
+                    MasterPlan updated = MasterPlan.parse(planJson.toString(), turn, innerBox, terrain);
+                    plan = new MasterPlan(turn, text(planJson, "title", plan.title()), text(planJson, "summary", plan.summary()),
+                            text(planJson, "global_style", plan.globalStyle()),
+                            planJson.has("shared_part_tags") ? updated.sharedPartTags() : plan.sharedPartTags(), List.of());
+                    layoutNotes = text(planJson, "layout", layoutNotes);
+                    workspace.write("layout.json", AgentWorkspace.json(Map.of("plan", plan, "layout", layoutNotes)));
+                }
+                if ("finish".equals(tool)) {
+                    if (acceptedOrder.isEmpty()) throw new IllegalArgumentException("No accepted construction yet.");
+                    if (options.enableVisualReview() && panoramaAttemptedVersion != sceneVersion) {
+                        panoramaAttemptedVersion = sceneVersion;
+                        receipt = captureScene("", PonderCaptureCoordinator.CameraPreset.FULL_PANORAMA, null, null, null, true);
+                        panoramaCaptured = nextImage != null;
+                        advanced = true;
+                        receipt += " Review the current composite for seams, circulation, scale and terrain integration, then choose a targeted repair or finish again.";
+                    } else {
+                        if (options.enableVisualReview() && !panoramaCaptured) {
+                            report("[大师Agent] 全景截图不可用，按已通过的本地检查交付。");
+                        }
+                        String remaining = text(action, "remaining", "");
+                        boolean partial = Boolean.TRUE.equals(booleanValue(action, "partial"));
+                        if ((!pendingReasons.isEmpty() || !remaining.isBlank()) && !partial) {
+                            throw new IllegalArgumentException("Pending work exists. Resolve it, or explicitly finish with partial=true and a reason.");
+                        }
+                        if (!remaining.isBlank()) pendingReasons.put("architect", remaining);
+                        if (partial && pendingReasons.isEmpty()) throw new IllegalArgumentException("Describe the unfinished work in remaining.");
+                        unresolvedFinish = partial;
+                        String finalSummary = text(action, "summary", plan.summary());
+                        workspace.write("turn-%03d-result.txt".formatted(turn), "finish: " + finalSummary);
+                        return buildFinalResult(plan.title(), buildSummaryText(finalSummary));
+                    }
+                } else if ("build".equals(tool) || "revise".equals(tool) || "repaint".equals(tool)) {
+                    int priorScene = sceneVersion;
+                    receipt = runConstructionTool(plan, action, tool, turn, userPrompt);
+                    advanced = sceneVersion != priorScene;
+                } else {
+                    receipt = switch (tool) {
+                        case "terrain" -> inspectTerrain(action);
+                        case "inspect" -> inspectModule(text(action, "module_id", ""));
+                        case "view" -> captureScene(text(action, "module_id", ""),
+                                PonderCaptureCoordinator.CameraPreset.parse(text(action, "camera_preset", "")),
+                                parseOptionalFloat(action, "yaw"), parseOptionalFloat(action, "pitch"), parseOptionalFloat(action, "zoom"), false);
+                        default -> throw new IllegalStateException(tool);
+                    };
+                }
+            } catch (RuntimeException ex) {
+                receipt = "Tool rejected: " + abbreviated(ex.getMessage(), 1800);
             }
+            recentResults.addLast(abbreviated(receipt, 1800));
+            if (recentResults.size() > 3) recentResults.removeFirst();
+            workspace.write("turn-%03d-result.txt".formatted(turn), receipt);
+            report("[大师Agent] " + abbreviated(receipt, 220));
+            idleTurns = advanced ? 0 : idleTurns + 1;
+            if (idleTurns >= 5 && !stoppedEarly) stop("连续五轮没有新施工成果，已停止自动重试");
         }
-        stoppedEarly = true;
-        earlyStopReason = "总图规划连续两次校验失败";
-        return null;
+        return buildFinalResult(plan.title(), buildSummaryText(plan.summary()));
     }
 
-    // ==================== Stage 2: Per-Module Execution -> Paint -> Ponder Review ====================
+    private String runConstructionTool(MasterPlan plan, JsonObject action, String tool, int turn, String playerRequest) {
+        boolean building = "build".equals(tool);
+        boolean repaint = "repaint".equals(tool);
+        JsonObject specification = action.has("module") ? action.getAsJsonObject("module") : null;
+        String id = specification != null ? text(specification, "id", "") : text(action, "module_id", "");
+        if (!id.matches("[a-z][a-z0-9_]{0,39}")) throw new IllegalArgumentException("Use a snake_case module id (max 40 chars).");
+        MasterPlan.ModuleSpec prior = acceptedSpecs.get(id);
+        if (building != (prior == null)) throw new IllegalArgumentException(building ? "Module already exists. Use revise or repaint." : "Unknown accepted module: " + id);
+        if (building && specification == null) throw new IllegalArgumentException("build requires module.");
+        MasterPlan.ModuleSpec module = specification == null || repaint ? prior : parseModule(specification);
+        String instruction = text(action, "instructions", "");
+        if (!building && instruction.isBlank()) throw new IllegalArgumentException("Describe the targeted fix in instructions.");
+        Map<String, MasterPlan.ModuleSpec> proposed = new LinkedHashMap<>(acceptedSpecs);
+        proposed.put(id, module);
+        var dag = MasterPlan.validateAndToposort(new MasterPlan(turn, plan.title(), plan.summary(), plan.globalStyle(),
+                plan.sharedPartTags(), List.copyOf(proposed.values())), innerBox);
+        if (!dag.valid()) throw new IllegalArgumentException(String.join("; ", dag.errors()));
+        var otherAnchors = store.createReadOnlyUpstreamView(id).upstreamAnchors();
+        for (String input : module.inputAnchors()) {
+            if (!otherAnchors.containsKey(input)) throw new IllegalArgumentException("Input anchor is not realized: " + input);
+        }
+        for (var anchor : module.outputAnchors()) {
+            if (otherAnchors.containsKey(anchor.name())) throw new IllegalArgumentException("Anchor is already owned: " + anchor.name());
+        }
+        List<String> paintTags = new ArrayList<>();
+        if (repaint && action.has("part_tags")) {
+            var placedTags = store.getAcceptedLayer(id).voxels().values().stream()
+                    .map(VoxelScriptEngine.TaggedVoxel::partTag).collect(java.util.stream.Collectors.toSet());
+            for (JsonElement tag : action.getAsJsonArray("part_tags")) {
+                String name = tag.getAsString();
+                if (!placedTags.contains(name)) throw new IllegalArgumentException("Unknown part tag: " + name);
+                paintTags.add(name);
+            }
+        }
+        String priorReview = moduleReviews.get(id);
+        try {
+            boolean accepted = processSingleModule(plan, module, turn * 32,
+                    playerRequest + "\nLAYOUT: " + layoutNotes + "\nARCHITECT INSTRUCTIONS: " + instruction,
+                    building ? null : instruction, repaint, paintTags);
+            if (!accepted) {
+                if (priorReview == null) moduleReviews.remove(id);
+                else moduleReviews.put(id, priorReview);
+                return "Construction rejected for " + id + ": " + pendingReasons.getOrDefault(id, "no validated candidate");
+            }
+            var layer = store.getAcceptedLayer(id);
+            acceptedSpecs.put(id, module);
+            if (building) acceptedOrder.add(id);
+            pendingReasons.remove(id);
+            sceneVersion++;
+            observations.clear();
+            workspace.write("layout-modules.json", AgentWorkspace.json(acceptedSpecs));
+            return "Accepted " + id + " v" + layer.version() + ", blocks=" + layer.voxels().size()
+                    + ", measured anchors=" + AgentWorkspace.json(layer.measuredAnchors())
+                    + ", review=" + moduleReviews.getOrDefault(id, "local checks passed");
+        } finally {
+            if (store.getActiveCandidate() != null) {
+                store.setActiveCandidate(null);
+                publishAccepted("[预览] 已恢复通过检查的场景");
+            }
+        }
+    }
+
+    private MasterPlan.ModuleSpec parseModule(JsonObject spec) {
+        JsonObject bounds = spec.getAsJsonObject("bounds");
+        int[] sizes = {innerBox.sizeX(), innerBox.sizeY(), innerBox.sizeZ()};
+        String[] axes = {"x", "y", "z"};
+        for (int i = 0; i < axes.length; i++) {
+            int min = integer(bounds, "min_" + axes[i]);
+            int max = integer(bounds, "max_" + axes[i]);
+            if (min < 0 || min > max || max >= sizes[i]) throw new IllegalArgumentException("Invalid module bounds for " + axes[i]);
+        }
+        JsonObject sanitized = spec.deepCopy();
+        JsonObject constraint = new JsonObject();
+        if (spec.has("terrain_constraint")) {
+            JsonObject requested = spec.getAsJsonObject("terrain_constraint");
+            String mode = text(requested, "support_mode", "");
+            if (!mode.isEmpty() && !Set.of("flat_grounded", "sloped_terraced", "stilts_or_bridge", "floating_special").contains(mode)) {
+                throw new IllegalArgumentException("Unknown terrain support mode: " + mode);
+            }
+            constraint.addProperty("support_mode", mode);
+            Boolean access = booleanValue(requested, "require_ground_access");
+            if (access != null) constraint.addProperty("require_ground_access", access);
+        }
+        sanitized.add("terrain_constraint", constraint);
+        JsonObject envelope = new JsonObject();
+        JsonArray modules = new JsonArray();
+        modules.add(sanitized);
+        envelope.add("modules", modules);
+        var module = MasterPlan.parse(envelope.toString(), 0, innerBox, terrain).modules().getFirst();
+        Set<String> names = new LinkedHashSet<>();
+        for (var anchor : module.outputAnchors()) {
+            if (!module.bounds().contains(anchor.x(), anchor.y(), anchor.z())) {
+                throw new IllegalArgumentException("Output anchor outside module bounds: " + anchor.name());
+            }
+            if (!names.add(anchor.name())) throw new IllegalArgumentException("Duplicate output anchor: " + anchor.name());
+        }
+        return module;
+    }
+
+    private String inspectTerrain(JsonObject query) {
+        int x1 = integer(query, "min_x"), x2 = integer(query, "max_x");
+        int z1 = integer(query, "min_z"), z2 = integer(query, "max_z");
+        if (!terrain.inXZ(x1, z1) || !terrain.inXZ(x2, z2) || x1 > x2 || z1 > z2) {
+            throw new IllegalArgumentException("Terrain rectangle is outside the site or inverted.");
+        }
+        boolean wantPlacement = query.has("footprint_x") || query.has("footprint_z");
+        int width = wantPlacement ? integer(query, "footprint_x") : 0;
+        int depth = wantPlacement ? integer(query, "footprint_z") : 0;
+        if (wantPlacement && (width < 1 || depth < 1 || width > x2 - x1 + 1 || depth > z2 - z1 + 1)) {
+            throw new IllegalArgumentException("Footprint must fit inside the queried rectangle.");
+        }
+        String key = "terrain/" + x1 + "/" + z1 + "/" + x2 + "/" + z2 + "/" + width + "/" + depth;
+        if (!observations.add(key)) throw new IllegalArgumentException("This terrain rectangle was already queried. Act on the results or request a different area.");
+        String summary = terrain.summarizeRegionJson(x1, z1, x2, z2, 10);
+        if (!wantPlacement) return summary;
+        return summary + "\nPLACEMENT CANDIDATES (original terrain; check accepted construction before choosing): "
+                + AgentWorkspace.json(terrain.suggestFootprints(x1, z1, x2, z2, width, depth));
+    }
+
+    private String inspectModule(String id) {
+        var layer = store.getAcceptedLayer(id);
+        if (layer == null) throw new IllegalArgumentException("Unknown accepted module: " + id);
+        if (!observations.add("inspect/" + id)) throw new IllegalArgumentException("This module version was already inspected.");
+        return AgentWorkspace.json(acceptedSpecs.get(id)) + "\n" + sceneReceipt(id)
+                + "\nSCRIPT EXCERPT (full script available to the revise tool):\n" + abbreviated(layer.script(), 4500);
+    }
+
+    private String sceneReceipt() {
+        return String.join("\n", acceptedOrder.stream().map(this::sceneReceipt).toList());
+    }
+
+    private String sceneReceipt(String id) {
+        var layer = store.getAcceptedLayer(id);
+        var spec = acceptedSpecs.get(id);
+        var bounds = computeRealizedWorldBox(spec, layer.voxels());
+        return AgentWorkspace.json(Map.of("id", id, "version", layer.version(), "purpose", spec.purpose(),
+                "realized_min", bounds.min().subtract(innerBox.min()).toShortString(),
+                "realized_max", bounds.max().subtract(innerBox.min()).toShortString(), "blocks", layer.voxels().size(),
+                "depends_on", spec.dependsOn(), "input_anchors", spec.inputAnchors(), "measured_anchors", layer.measuredAnchors(),
+                "review", moduleReviews.getOrDefault(id, "local checks passed")));
+    }
+
+    private String captureScene(String id, PonderCaptureCoordinator.CameraPreset preset,
+                                @Nullable Float yaw, @Nullable Float pitch, @Nullable Float zoom, boolean finalReview) {
+        if (!options.enableVisualReview()) return "Ponder is disabled. Continue using the local diagnostics.";
+        var layer = store.getAcceptedLayer(id);
+        if (!id.isBlank() && layer == null) throw new IllegalArgumentException("Unknown accepted module: " + id);
+        if (acceptedOrder.isEmpty()) throw new IllegalArgumentException("Capture requires accepted construction.");
+        String key = (finalReview ? "finish-view/" : "view/") + id + "/" + preset + "/" + yaw + "/" + pitch + "/" + zoom;
+        if (!observations.add(key)) return "This view was already requested for the current scene. Change the angle or decide the next action.";
+        var blocks = store.compositeCompiledBlocks(false);
+        var spec = acceptedSpecs.get(id);
+        var cap = requestCaptureWithTimeout(layer == null ? "panorama" : id, layer == null ? sceneVersion : layer.version(), preset,
+                layer == null ? computeCompositeWorldBox(blocks) : computeRealizedWorldBox(spec, layer.voxels()),
+                layer == null ? null : findPrimaryAnchorWorldPos(spec, layer.measuredAnchors()),
+                layer == null ? "south" : findPrimaryAnchorFacing(spec, layer.measuredAnchors()),
+                true, blocks, yaw, pitch, zoom);
+        if (!cap.isSuccess()) return "Ponder capture unavailable: " + cap.failureReason();
+        nextImage = cap.pngBase64();
+        return "Attached Ponder view of accepted scene v" + sceneVersion + " target=" + id + " preset=" + cap.preset()
+                + " actual yaw=" + cap.actualYaw() + " pitch=" + cap.actualPitch() + " zoom=" + cap.actualZoom();
+    }
+
+    private static String text(JsonObject object, String key, String fallback) {
+        var value = object.get(key);
+        return value != null && value.isJsonPrimitive() ? value.getAsString().strip() : fallback;
+    }
+
+    private static @Nullable Boolean booleanValue(JsonObject object, String key) {
+        var value = object.get(key);
+        return value != null && value.isJsonPrimitive() && value.getAsJsonPrimitive().isBoolean() ? value.getAsBoolean() : null;
+    }
+
+    private static int integer(@Nullable JsonObject object, String key) {
+        try {
+            return object.get(key).getAsBigDecimal().intValueExact();
+        } catch (RuntimeException e) {
+            throw new IllegalArgumentException("Expected integer " + key);
+        }
+    }
+
+    private static String abbreviated(@Nullable String value, int maxChars) {
+        if (value == null) return "";
+        return value.length() <= maxChars ? value : value.substring(0, maxChars) + "…";
+    }
+
+    private void stop(String reason) {
+        stoppedEarly = true;
+        earlyStopReason = reason;
+        report("[大师Agent] " + reason);
+    }
 
     private boolean processSingleModule(
             MasterPlan plan,
             MasterPlan.ModuleSpec mod,
             int startVersion,
             String globalUserPrompt,
-            Set<String> outDriftedAnchors
+            @Nullable String revisionInstructions,
+            boolean repaintOnly,
+            List<String> requestedPaintTags
     ) {
         report("[模块 " + mod.id() + "] 开始营造「" + mod.name() + "」（范围 " + mod.bounds().toShortString() + "）...");
 
@@ -313,17 +453,35 @@ public final class MasterArchitectOrchestrator {
         BlueprintDslCompiler.CompiledPaintResult compiledPaint = null;
         long currentMatHash = 0L;
 
-        String pendingGeoFeedback = null;
-        String pendingColorFeedback = null;
-        List<String> colorFeedbackTags = List.of();
+        String pendingGeoFeedback = repaintOnly ? null : revisionInstructions;
+        String pendingColorFeedback = repaintOnly ? revisionInstructions : null;
+        List<String> colorFeedbackTags = requestedPaintTags;
         PonderCaptureCoordinator.CameraPreset activePreset = PonderCaptureCoordinator.CameraPreset.parse(mod.defaultCameraPreset());
         Float activeOverrideYaw = null;
         Float activeOverridePitch = null;
         Float activeOverrideZoom = null;
         int viewAdjustments = 0;
         List<String> inspectedViewNotes = new ArrayList<>();
-        boolean needGeoPass = true;
+        boolean needGeoPass = !repaintOnly;
         boolean needPaintPass = true;
+        moduleReviews.put(mod.id(), "local checks only");
+        if (repaintOnly) {
+            // Reuse the accepted whitebox and verify its connection points against the current site.
+            Map<String, Set<VoxelScriptEngine.BlockShape>> shapes = new LinkedHashMap<>();
+            for (var voxel : priorAccepted.voxels().values()) {
+                if (voxel.shape() != VoxelScriptEngine.BlockShape.AIR) {
+                    shapes.computeIfAbsent(voxel.partTag(), unused -> new LinkedHashSet<>()).add(voxel.shape());
+                }
+            }
+            currentExec = new RhinoModuleExecutor.ModuleExecResult(priorAccepted.voxels(), shapes.keySet(), shapes,
+                    priorAccepted.measuredAnchors(), 0, 0, List.of());
+            currentGeoReport = ModuleGeometryValidator.validate(mod, currentExec, innerBox, siteView);
+            if (!currentGeoReport.passed() || !priorAccepted.measuredAnchors().equals(currentGeoReport.measuredAnchors())) {
+                pendingReasons.put(mod.id(), "Current site changes require a geometry revision before repainting.");
+                return false;
+            }
+            currentGeoHash = priorAccepted.geometryFingerprint();
+        }
 
         // Loop handles local geometry repairs + active Ponder camera steering + visual review reworks under unified budget
         for (int cycle = 0; cycle < 10; cycle++) {
@@ -365,6 +523,7 @@ public final class MasterArchitectOrchestrator {
                     }
                     currentScript = extractedCode;
                     version++;
+                    workspace.write(mod.id() + "-v" + version + ".js", currentScript);
 
                     try {
                         currentExec = RhinoModuleExecutor.execute(currentScript, mod, innerBox, siteView);
@@ -403,20 +562,24 @@ public final class MasterArchitectOrchestrator {
                     currentGeoReport = ModuleGeometryValidator.validate(mod, currentExec, innerBox, siteView);
                     currentGeoHash = LayeredVoxelStore.computeGeometryFingerprint(currentExec.voxels());
                     report("[模块 " + mod.id() + "] " + currentGeoReport.toChineseHudSummary(mod.id()));
+                    String conflict = validateConnections(mod, currentExec.voxels(), currentGeoReport.measuredAnchors(), siteView);
+                    workspace.write(mod.id() + "-v" + version + "-geometry.txt",
+                            currentGeoReport.toRepairPrompt(mod) + (conflict.isEmpty() ? "" : "\n" + conflict));
 
-                    if (currentGeoReport.passed()) {
+                    if (currentGeoReport.passed() && conflict.isEmpty()) {
                         geoPassed = true;
                         pendingGeoFeedback = null;
                     } else {
-                        boolean noProgress = budget.recordAndCheckGeoNoProgress(mod.id(), currentGeoHash, currentGeoReport.errorSignature());
+                        String error = conflict.isEmpty() ? currentGeoReport.errorSignature() : conflict;
+                        boolean noProgress = budget.recordAndCheckGeoNoProgress(mod.id(), currentGeoHash, error);
                         if (noProgress) {
-                            pendingReasons.put(mod.id(), "几何修订无进展（体素或报错完全重复），停止重试: " + currentGeoReport.errorSignature());
+                            pendingReasons.put(mod.id(), "几何修订无进展（体素或报错完全重复），停止重试: " + error);
                             report("[模块 " + mod.id() + "] 修订后体素/错误无变化，触发无进展停止规则。");
                             return false;
                         }
-                        pendingGeoFeedback = currentGeoReport.toRepairPrompt(mod);
+                        pendingGeoFeedback = conflict.isEmpty() ? currentGeoReport.toRepairPrompt(mod) : conflict;
                         if (!budget.canRetryGeo(mod.id())) {
-                            pendingReasons.put(mod.id(), "局部几何验收未通过且耗尽重试: " + currentGeoReport.errorSignature());
+                            pendingReasons.put(mod.id(), "局部几何验收未通过且耗尽重试: " + error);
                             report("[模块 " + mod.id() + "] 几何未通过且耗尽重试，记录原因并跳过提交。");
                             return false;
                         }
@@ -462,7 +625,9 @@ public final class MasterArchitectOrchestrator {
                         JsonObject palObj = root.has("palette") && root.get("palette").isJsonObject()
                                 ? root.getAsJsonObject("palette") : root;
                         Map<String, BlueprintDslCompiler.PaletteEntry> parsedPal = BlueprintDslCompiler.parsePaintPalette(palObj);
-                        modulePalette.putAll(parsedPal);
+                        for (String tag : tagsToPaint) {
+                            if (parsedPal.containsKey(tag)) modulePalette.put(tag, parsedPal.get(tag));
+                        }
                     } catch (Throwable t) {
                         SmartBuilderDebugLog.logError("Module " + mod.id() + " paint JSON parse failed, using existing/default palette", t);
                     }
@@ -485,6 +650,7 @@ public final class MasterArchitectOrchestrator {
                         break;
                     }
                 }
+                workspace.write(mod.id() + "-v" + version + "-palette.json", AgentWorkspace.json(modulePalette));
                 pendingColorFeedback = null;
                 colorFeedbackTags = List.of();
                 needPaintPass = false;
@@ -537,6 +703,7 @@ public final class MasterArchitectOrchestrator {
                         true, liveComposite, activeOverrideYaw, activeOverridePitch, activeOverrideZoom);
 
                 if (!cap.isSuccess()) {
+                    moduleReviews.put(mod.id(), "capture unavailable: " + cap.failureReason());
                     report("[模块 " + mod.id() + "] Ponder 截图跳过（" + cap.failureReason() + "），依据本地几何检查通过并提交模块。");
                     break;
                 }
@@ -564,6 +731,7 @@ public final class MasterArchitectOrchestrator {
             report("[模块 " + mod.id() + "] 视觉评审结论: " + verdict.verdict()
                     + (verdict.issueSummary().isEmpty() ? "" : " — " + verdict.issueSummary()));
 
+            moduleReviews.put(mod.id(), verdict.verdict() + " " + abbreviated(verdict.issueSummary(), 500));
             if ("PASS".equalsIgnoreCase(verdict.verdict())) {
                 break; // Accepted!
             } else if ("REQUEST_VIEW".equalsIgnoreCase(verdict.verdict())) {
@@ -591,7 +759,7 @@ public final class MasterArchitectOrchestrator {
                 needPaintPass = false;
                 continue;
             } else if ("GEOMETRY_ISSUE".equalsIgnoreCase(verdict.verdict())) {
-                if (!budget.canRetryGeo(mod.id())) {
+                if (repaintOnly || !budget.canRetryGeo(mod.id())) {
                     report("[模块 " + mod.id() + "] 视觉发现几何问题但已达几何修复上限，保留当前已通过本地校验版本并记录建议。");
                     break;
                 }
@@ -612,7 +780,7 @@ public final class MasterArchitectOrchestrator {
                 inspectedViewNotes.clear();
                 pendingColorFeedback = "VISUAL REVIEW COLOR/MATERIAL ISSUE (camera=" + activePreset + "):\n"
                         + verdict.issueSummary() + "\nActionable fix: " + verdict.actionableFix();
-                colorFeedbackTags = verdict.targetPartTags();
+                colorFeedbackTags = requestedPaintTags.isEmpty() ? verdict.targetPartTags() : requestedPaintTags;
                 // Spec Section 5: Color rework ONLY updates affected tags on the SAME voxel geometry, then re-captures SAME preset!
                 needGeoPass = false;
                 needPaintPass = true;
@@ -629,76 +797,66 @@ public final class MasterArchitectOrchestrator {
         // Commit accepted candidate layer & detect drifted anchors
         LayeredVoxelStore.ModuleLayer finalCandidate = store.getActiveCandidate();
         if (finalCandidate != null && finalCandidate.moduleId().equals(mod.id())) {
+            if (budget.isCancelled() || budget.remainingTimeMs() <= 0) {
+                stop(budget.isCancelled() ? "任务已被用户取消" : "达到整项任务截止时间");
+                pendingReasons.put(mod.id(), earlyStopReason);
+                return false;
+            }
+            if (priorAccepted != null && priorAccepted.geometryFingerprint() == finalCandidate.geometryFingerprint()
+                    && priorAccepted.materialFingerprint() == finalCandidate.materialFingerprint()
+                    && priorAccepted.measuredAnchors().equals(finalCandidate.measuredAnchors())
+                    && mod.equals(acceptedSpecs.get(mod.id()))) {
+                pendingReasons.put(mod.id(), "Revision produced no changes to blocks, materials or connection points.");
+                return false;
+            }
             Set<String> drifted = store.commitCandidate(finalCandidate);
-            outDriftedAnchors.addAll(drifted);
             if (!drifted.isEmpty()) {
-                report("[模块 " + mod.id() + "] 已提交（实测锚点偏移: " + drifted + "，下游模块将自动读取新实测标高）");
+                report("[模块 " + mod.id() + "] 已提交，实测锚点更新 " + drifted);
             } else {
                 report("[模块 " + mod.id() + "] 已验收提交（" + finalCandidate.voxels().size() + " 格）");
             }
             return true;
         }
+        pendingReasons.putIfAbsent(mod.id(), "No validated candidate was produced.");
         return false;
     }
 
-    // ==================== Stage 3: Full Panorama & Seam Acceptance ====================
-
-    private void runPanoramaReview(
-            MasterPlan plan,
-            Map<String, MasterPlan.ModuleSpec> moduleById,
-            Map<String, Integer> moduleVersions,
-            String globalUserPrompt
-    ) {
-        AgentBudgetTracker.BudgetDecision dec = budget.checkCanCall(1800, "PANORAMA_REVIEW");
-        if (!dec.allowed()) {
-            report("[大师Agent] 跳过全景评审（" + dec.stopReason() + "），保留全部已验收模块。");
-            return;
-        }
-
-        Map<BlockPos, BlockState> compositeBlocks = store.compositeCompiledBlocks(false);
-        SelectionBox panoramaWorldBox = computeCompositeWorldBox(compositeBlocks);
-        PonderCaptureCoordinator.CaptureResult cap = requestCaptureWithTimeout(
-                "panorama", plan.planVersion(), PonderCaptureCoordinator.CameraPreset.FULL_PANORAMA,
-                panoramaWorldBox, null, "south", true, compositeBlocks, null, null, null);
-        if (!cap.isSuccess()) {
-            report("[大师Agent] 全景截图跳过（" + cap.failureReason() + "），直接交付已验收模块。");
-            return;
-        }
-
-        String prompt = "Inspect this FULL PANORAMA of '" + plan.title() + "' (" + acceptedOrder.size()
-                + " accepted modules: " + acceptedOrder + ").\n"
-                + "Check overall silhouette, cross-module seams, scale harmony, and terrain blending.\n"
-                + "Respond ONLY with JSON: {\"verdict\":\"PASS\"|\"GEOMETRY_ISSUE\"|\"COLOR_ISSUE\", \"module_id\":\"...\", \"part_tags\":[...], \"issue\":\"...\", \"fix\":\"...\"}";
-        List<OpenAiArchitectClient.ChatMessage> msgs = List.of(
-                new OpenAiArchitectClient.ChatMessage("system", buildVisualReviewSystemPrompt())
-        );
-
-        OpenAiArchitectClient.LlmCallResult res = callLlmBudgeted("panorama", "PANORAMA_REVIEW", 1, msgs, prompt, cap.pngBase64());
-        if (res == null) return;
-
-        VisualReviewVerdict verdict = parseVisualReviewVerdict(res.content(), "");
-        report("[大师Agent] 全景验收结论: " + verdict.verdict()
-                + (verdict.issueSummary().isEmpty() ? "" : " — " + verdict.issueSummary()));
-
-        if (!"PASS".equalsIgnoreCase(verdict.verdict()) && moduleById.containsKey(verdict.targetModuleId())) {
-            String targetId = verdict.targetModuleId();
-            MasterPlan.ModuleSpec targetMod = moduleById.get(targetId);
-            if ("GEOMETRY_ISSUE".equalsIgnoreCase(verdict.verdict()) && budget.canRetryGeo(targetId)) {
-                report("[大师Agent] 全景定位到模块 " + targetId + " 接缝/几何问题，执行定向修订...");
-                int nextV = moduleVersions.getOrDefault(targetId, 1) + 1;
-                moduleVersions.put(targetId, nextV);
-                processSingleModule(plan, targetMod, nextV,
-                        globalUserPrompt + "\n[Panorama seam fix required: " + verdict.actionableFix() + "]",
-                        new LinkedHashSet<>());
-            } else if ("COLOR_ISSUE".equalsIgnoreCase(verdict.verdict()) && budget.canRetryPaint(targetId)) {
-                report("[大师Agent] 全景定位到模块 " + targetId + " 配色不协调，执行定向重涂...");
-                int nextV = moduleVersions.getOrDefault(targetId, 1) + 1;
-                moduleVersions.put(targetId, nextV);
-                processSingleModule(plan, targetMod, nextV,
-                        globalUserPrompt + "\n[Panorama palette fix required: " + verdict.actionableFix() + "]",
-                        new LinkedHashSet<>());
+    private String validateConnections(MasterPlan.ModuleSpec module, Map<BlockPos, VoxelScriptEngine.TaggedVoxel> voxels,
+                                       Map<String, MasterPlan.AnchorSpec> anchors, LayeredVoxelStore.LayeredSiteView siteView) {
+        for (var anchor : anchors.values()) {
+            if (siteView.upstreamAnchors().containsKey(anchor.name())) return "Another module owns anchor " + anchor.name();
+            if (!terrain.inXZ(anchor.x(), anchor.z()) || anchor.y() < 0 || anchor.y() >= innerBox.sizeY()) {
+                return "Realized anchor outside the selection at " + anchor.toLocalPos().toShortString();
             }
         }
+        for (var entry : voxels.entrySet()) {
+            var other = siteView.upstreamVoxels().get(entry.getKey());
+            if (other != null && !other.equals(entry.getValue())) {
+                return "Another module owns voxel at " + entry.getKey().toShortString() + ". Join at its edge without overwriting it.";
+            }
+        }
+        for (var anchor : siteView.upstreamAnchors().values()) {
+            if (!Set.of("entrance", "threshold", "road", "terrace", "bridge_head", "terrace_top").contains(anchor.role())) continue;
+            for (int dy = -1; dy <= 1; dy++) {
+                BlockPos pos = anchor.toLocalPos().above(dy);
+                if (voxels.containsKey(pos) && !voxels.get(pos).equals(siteView.upstreamVoxels().get(pos))) {
+                    return "Keep adjacent module anchor " + anchor.name() + " clear at " + pos.toShortString();
+                }
+            }
+        }
+        var old = store.getAcceptedLayer(module.id());
+        if (old != null) {
+            for (var downstream : acceptedSpecs.values()) {
+                if (downstream.id().equals(module.id())) continue;
+                for (String input : downstream.inputAnchors()) {
+                    var previous = old.measuredAnchors().get(input);
+                    if (previous != null && !previous.equals(anchors.get(input))) {
+                        return "Keep live connection " + input + " unchanged. " + downstream.id() + " currently uses it.";
+                    }
+                }
+            }
+        }
+        return "";
     }
 
     // ==================== Helpers: Budgeted LLM Call, Capture, Parsing & Prompts ====================
@@ -727,16 +885,21 @@ public final class MasterArchitectOrchestrator {
         }
 
         try {
-            OpenAiArchitectClient.LlmCallResult result = llm.complete(messages, userText, imageBase64, progress).join();
+            CompletableFuture<OpenAiArchitectClient.LlmCallResult> future = llm.complete(messages, userText, imageBase64, progress);
+            OpenAiArchitectClient.LlmCallResult result = await(future, budget.remainingTimeMs());
             budget.recordCall(moduleId, stage, attempt, result.promptTokens(), result.completionTokens(),
                     result.usageReported(), result.elapsedMs());
+            workspace.recordResponse(budget.getApiCallsUsed(), moduleId, stage, attempt, messages, userText,
+                    imageBase64 != null, result.content());
             return result;
         } catch (Throwable t) {
             Throwable cause = t.getCause() != null ? t.getCause() : t;
             SmartBuilderDebugLog.logError("MasterAgent LLM call failed (" + moduleId + "/" + stage + ")", cause);
             budget.recordCall(moduleId, stage + "_ERR", attempt, estInputTokens, 0, false, 0);
-            stoppedEarly = true;
-            earlyStopReason = "模型请求失败: " + cause.getMessage();
+            workspace.recordResponse(budget.getApiCallsUsed(), moduleId, stage + "_ERR", attempt, messages, userText,
+                    imageBase64 != null, cause.toString());
+            stop(budget.isCancelled() ? "任务已被用户取消" : budget.remainingTimeMs() <= 0
+                    ? "达到整项任务截止时间" : "模型请求失败: " + cause.getMessage());
             return null;
         }
     }
@@ -755,15 +918,39 @@ public final class MasterArchitectOrchestrator {
             @Nullable Float customZoom
     ) {
         try {
-            return captureGateway.captureWithOverrides(
+            if (budget.isCancelled() || budget.remainingTimeMs() <= 0) throw new TimeoutException();
+            var capture = await(captureGateway.captureWithOverrides(
                             taskId, moduleId, candidateVersion, preset,
                             worldFocusBox, worldTargetAnchor, anchorFacing, includeTerrain, compositeBlocks,
-                            customYaw, customPitch, customZoom)
-                    .get(Math.max(500L, options.captureTimeoutMs()), TimeUnit.MILLISECONDS);
+                            customYaw, customPitch, customZoom), Math.min(budget.remainingTimeMs(), options.captureTimeoutMs()));
+            if (!moduleId.equals(capture.moduleId()) || candidateVersion != capture.candidateVersion() || preset != capture.preset()) {
+                return new PonderCaptureCoordinator.CaptureResult(moduleId, candidateVersion, preset, 45f, 28f, 1f,
+                        null, "截图版本或视角与请求不一致");
+            }
+            workspace.recordCapture(moduleId, candidateVersion, capture);
+            return capture;
         } catch (Throwable t) {
             return new PonderCaptureCoordinator.CaptureResult(
                     moduleId, candidateVersion, preset, 45f, 28f, 1f, null,
                     "截图超时或视口不可用 (" + t.getClass().getSimpleName() + ")");
+        }
+    }
+
+    private <T> T await(CompletableFuture<T> future, long waitMs) throws Exception {
+        long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(waitMs);
+        try {
+            while (!budget.isCancelled()) {
+                long remaining = end - System.nanoTime();
+                if (remaining <= 0) break;
+                try {
+                    return future.get(Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(100)), TimeUnit.NANOSECONDS);
+                } catch (TimeoutException waiting) {
+                    // Recheck cancellation and the overall deadline while the provider/renderer runs.
+                }
+            }
+            throw new TimeoutException("Task cancelled or deadline reached");
+        } finally {
+            if (!future.isDone()) future.cancel(true);
         }
     }
 
@@ -881,9 +1068,11 @@ public final class MasterArchitectOrchestrator {
         SmartBuilderDebugLog.logSection("MODULE " + moduleId + " MATERIAL PROVENANCE", sb.toString());
     }
 
-    private String buildSummaryText(MasterPlan plan) {
+    private String buildSummaryText(String summary) {
         StringBuilder sb = new StringBuilder();
-        sb.append(plan.summary()).append("\n");
+        if (stoppedEarly || unresolvedFinish) sb.append(acceptedOrder.isEmpty() ? "未生成通过检查的建筑" : "部分完成").append("\n");
+        if (stoppedEarly) sb.append(earlyStopReason).append("\n");
+        sb.append(summary).append("\n");
         sb.append("已验收模块 (").append(acceptedOrder.size()).append("): ").append(acceptedOrder);
         if (!pendingReasons.isEmpty()) {
             sb.append("\n待修/跳过模块: ");
@@ -905,7 +1094,14 @@ public final class MasterArchitectOrchestrator {
         }
 
         // Publish final accepted blocks (clearing any uncommitted candidate)
-        captureGateway.publishLivePreview("大师建筑完成", compiledBlocks, compositeVoxels, sharedPal);
+        if (!budget.isCancelled() && !compiledBlocks.isEmpty()) {
+            captureGateway.publishLivePreview(stoppedEarly || unresolvedFinish ? "大师建筑部分完成" : "大师建筑完成",
+                    compiledBlocks, compositeVoxels, sharedPal);
+        }
+        workspace.write("accepted-scripts.js", allScripts.toString());
+        workspace.write("result.txt", summary);
+        workspace.write("api-calls.json", AgentWorkspace.json(budget.getCallLog()));
+        workspace.writeScene(innerBox, sceneVersion, compiledBlocks);
 
         return new MasterRunResult(
                 taskId,
@@ -923,80 +1119,50 @@ public final class MasterArchitectOrchestrator {
         );
     }
 
+    private void publishAccepted(String label) {
+        if (!budget.isCancelled()) captureGateway.publishLivePreview(label, store.compositeCompiledBlocks(false),
+                store.toCompositeScriptResult(false), store.getSharedPaletteSnapshot());
+    }
+
     private void report(String msg) {
         if (progress != null) progress.accept(msg);
     }
 
     // ==================== Concise Modular Prompts ====================
 
-    private String buildChiefArchitectPrompt() {
-        int sx = innerBox.sizeX();
-        int sy = innerBox.sizeY();
-        int sz = innerBox.sizeZ();
+    private String buildDecisionPrompt() {
         return """
-                You are the Chief Architect of SmartBuilder (Master Mode).
-                Analyze the player's request and the real site terrain summary inside innerBox [0..%d, 0..%d, 0..%d] (size %dx%dx%d).
-                Decompose the build into 2 to 6 cohesive architectural modules tailored freely to the player's request, style, and terrain.
-                Scale the layout naturally to make meaningful, well-proportioned use of the usable site rather than cramping everything into a tiny corner.
-                
-                TERRAIN ADAPTATION RULES:
-                - On flat ground (slope_span <= 2): use low ground-hugging bases (support_mode="flat_grounded") and connect thresholds directly to natural ground/paths.
-                - On sloped ground (slope_span >= 3): step platforms naturally along the terrain contour (support_mode="sloped_terraced") instead of creating tall flat cliff pedestals or deep fill burial.
-                - Use "stilts_or_bridge" or "floating_special" only when the design explicitly calls for stilts, bridges, or floating structures.
-                - Walkable anchors (role: "threshold"|"entrance"|"road"|"terrace"|"bridge_head") MUST specify the player's FOOT Y coordinate.
-                - Choose the clearest initial camera_preset for each module.
-                
-                Respond ONLY with a single valid JSON object conforming strictly to this abstract schema (no example values are implied — invent all ids, tags, styles, and coordinates freely for the request):
-                {
-                  "title": "<string>",
-                  "summary": "<string in user's language>",
-                  "global_style": "<string>",
-                  "shared_part_tags": {
-                    "<semantic_part_tag>": "<role/material description>"
-                  },
-                  "modules": [
-                    {
-                      "id": "<unique_snake_case_id>",
-                      "name": "<string>",
-                      "purpose": "<string>",
-                      "bounds": {
-                        "min_x": "<int in 0..%d>",
-                        "min_y": "<int in 0..%d>",
-                        "min_z": "<int in 0..%d>",
-                        "max_x": "<int in 0..%d>",
-                        "max_y": "<int in 0..%d>",
-                        "max_z": "<int in 0..%d>"
-                      },
-                      "depends_on": ["<upstream_module_id>"],
-                      "input_anchors": ["<upstream_anchor_name>"],
-                      "output_anchors": [
-                        {
-                          "name": "<string>",
-                          "x": "<int>",
-                          "y": "<int: player foot Y>",
-                          "z": "<int>",
-                          "role": "<string>",
-                          "facing": "north|south|east|west"
-                        }
-                      ],
-                      "terrain_constraint": {
-                        "support_mode": "flat_grounded|sloped_terraced|stilts_or_bridge|floating_special",
-                        "max_cut_depth": "<int>",
-                        "max_fill_thickness": "<int>",
-                        "max_exposed_wall_height": "<int>",
-                        "max_exposed_wall_run": "<int>",
-                        "allow_floating": "<boolean>",
-                        "require_ground_access": "<boolean>"
-                      },
-                      "acceptance_criteria": ["<string>"],
-                      "camera_preset": "OBLIQUE_OVERVIEW|ENTRANCE_FRONT|BACK_OVERVIEW|LEFT_SIDE|RIGHT_SIDE|SLOPE_FOOT_CLOSEUP|ANCHOR_CLOSEUP|TOP_DOWN"
-                    }
-                  ]
-                }
-                """.formatted(
-                sx - 1, sy - 1, sz - 1, sx, sy, sz,
-                sx - 1, sy - 1, sz - 1, sx - 1, sy - 1, sz - 1
-        );
+                You are the SmartBuilder building agent. Design only Minecraft architecture and its site connections.
+                Preserve existing terrain and routes. Decide ONE next action using the actual current scene and tool results.
+                Set a concise overall composition, elevations, circulation and preservation priorities first. You may update
+                the plan as construction reveals new constraints. Choose scope yourself: one complete build or incremental work.
+                Return one JSON object only. Optional plan on any action: {"title":"...","summary":"...","global_style":"...",
+                "layout":"...","shared_part_tags":{"tag":"purpose"}}. It contains no predefined module list.
+
+                Tools (JSON action):
+                - terrain: min_x, max_x, min_z, max_z (inclusive). Add footprint_x and footprint_z as sizes to
+                  shortlist locations on the original terrain. Check them against the accepted scene before building.
+                - inspect: module_id for accepted scope, anchors and script excerpt.
+                - build: module object and instructions written by you for that one construction operation.
+                - revise: module_id for a targeted geometry fix (or provide a replacement module object with the same id
+                  for a scope change), plus instructions. Reuse existing public connections and part tags.
+                - repaint: module_id, instructions, and optional part_tags [affected tag names]. Existing geometry is kept.
+                - view: module_id (omit for whole scene), camera_preset and optional yaw/pitch/zoom. Presets:
+                  OBLIQUE_OVERVIEW, ENTRANCE_FRONT, BACK_OVERVIEW, LEFT_SIDE, RIGHT_SIDE, TOP_DOWN, FULL_PANORAMA.
+                - finish: summary in player's language. If necessary, partial=true and remaining describing unfinished work.
+                  The first finish on a scene version requests a whole-scene Ponder view when enabled. Review that image before finishing again.
+
+                Module fields: id (snake_case), name, purpose, bounds {min_x,min_y,min_z,max_x,max_y,max_z}, depends_on [ids],
+                input_anchors [existing anchor names], output_anchors [{name,x,y,z,role,facing}], acceptance_criteria [strings],
+                camera_preset, and optional terrain_constraint {support_mode,require_ground_access}.
+                Coordinates are local to the selection corner, each axis starting at 0, bounds inclusive.
+                Walkable anchors use PLAYER FOOT Y. Use realized anchor heights for joins. Include route width, headroom,
+                shared boundary details and construction ownership in instructions. Consult terrain for difficult sites.
+                Use terrain-fit defaults. Only select stilts_or_bridge or floating_special if the requested design calls for it.
+                Write direct construction instructions with a chosen position, never ask the script to search for layouts.
+                A failed revision preserves the accepted version. Use failure coordinates to change your approach.
+                Decide completion against the player's request. Don't finish just because the first module passes.
+                """;
     }
 
     private String buildModuleScriptSystemPrompt(MasterPlan.ModuleSpec mod) {
@@ -1077,6 +1243,9 @@ public final class MasterArchitectOrchestrator {
                         .append(", z=").append(a.z()).append(", role=").append(a.role()).append(", facing=").append(a.facing()).append(")\n");
             }
         }
+        sb.append("DECLARED CONNECTIONS: dependencies=").append(mod.dependsOn())
+                .append(", input_anchors=").append(mod.inputAnchors()).append("\n");
+        sb.append("COORDINATE OWNERSHIP: keep existing modules' voxels and entrance clearance intact; join at the edge.\n");
         if (!mod.outputAnchors().isEmpty()) {
             sb.append("EXPECTED OUTPUT ANCHORS TO DECLARE WITH setAnchor(...):\n");
             for (MasterPlan.AnchorSpec a : mod.outputAnchors()) {
@@ -1085,7 +1254,7 @@ public final class MasterArchitectOrchestrator {
             }
         }
         if (feedback != null && !feedback.isBlank()) {
-            if (previousScript != null && !previousScript.isBlank() && previousScript.length() <= 10000) {
+            if (previousScript != null && !previousScript.isBlank() && previousScript.length() <= 24000) {
                 sb.append("\nPREVIOUS MODULE SCRIPT TO REVISE:\n```js\n").append(previousScript).append("\n```\n");
             }
             sb.append("\nREQUIRED LOCAL FIX:\n").append(feedback).append("\n");

@@ -13,6 +13,7 @@ import org.jetbrains.annotations.Nullable;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 
 /**
@@ -183,6 +184,62 @@ public final class TerrainSnapshot {
 
     public void markReserved(int lx, int lz) {
         if (inXZ(lx, lz)) reserved[lx][lz] = true;
+    }
+
+    public record Footprint(int minX, int minZ, int maxX, int maxZ, RegionStats terrain) {}
+
+    /** Shortlist dry, gently sloping footprints without running a placement search in Rhino. */
+    public List<Footprint> suggestFootprints(int minX, int minZ, int maxX, int maxZ, int width, int depth) {
+        int lastX = maxX - width + 1;
+        int lastZ = maxZ - depth + 1;
+        int stepX = Math.max(1, (lastX - minX + 30) / 31);
+        int stepZ = Math.max(1, (lastZ - minZ + 30) / 31);
+        record Candidate(int x, int z, int score) {}
+        if (width < 1 || depth < 1 || lastX < minX || lastZ < minZ) return List.of();
+        int[] xOffsets = sampleOffsets(width);
+        int[] zOffsets = sampleOffsets(depth);
+        List<Candidate> candidates = new ArrayList<>();
+        for (int z = minZ; ; z = Math.min(lastZ, z + stepZ)) {
+            for (int x = minX; ; x = Math.min(lastX, x + stepX)) {
+                int low = Integer.MAX_VALUE;
+                int high = Integer.MIN_VALUE;
+                int unsuitable = 0;
+                for (int dz : zOffsets) {
+                    for (int dx : xOffsets) {
+                        int y = originalGroundY(x + dx, z + dz);
+                        if (y == NO_KNOWN_SUPPORT || isWater(x + dx, z + dz) || isReserved(x + dx, z + dz)
+                                || surfaceKind(x + dx, z + dz) == SurfaceKind.ROAD) {
+                            unsuitable++;
+                        } else {
+                            low = Math.min(low, y);
+                            high = Math.max(high, y);
+                        }
+                    }
+                }
+                if (low <= high) candidates.add(new Candidate(x, z, high - low + 16 * unsuitable));
+                if (x == lastX) break;
+            }
+            if (z == lastZ) break;
+        }
+        candidates.sort(Comparator.comparingInt(Candidate::score));
+        List<Footprint> footprints = new ArrayList<>();
+        for (Candidate candidate : candidates.stream().limit(12).toList()) {
+            int x = candidate.x(), z = candidate.z();
+            if (footprints.stream().anyMatch(f -> Math.abs(f.minX() - x) < Math.max(1, width / 2)
+                    && Math.abs(f.minZ() - z) < Math.max(1, depth / 2))) continue;
+            var stats = analyzeRegion(x, z, x + width - 1, z + depth - 1);
+            if (stats.waterColumns() + stats.unsupportedColumns() >= stats.totalColumns()) continue;
+            footprints.add(new Footprint(x, z, x + width - 1, z + depth - 1, stats));
+            if (footprints.size() == 3) break;
+        }
+        return footprints;
+    }
+
+    private static int[] sampleOffsets(int size) {
+        int count = Math.min(size, 6);
+        int[] offsets = new int[count];
+        for (int i = 0; i < count; i++) offsets[i] = i * (size - 1) / Math.max(1, count - 1);
+        return offsets;
     }
 
     public record RegionStats(
