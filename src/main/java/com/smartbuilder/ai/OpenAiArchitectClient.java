@@ -47,6 +47,24 @@ public class OpenAiArchitectClient {
 
     public record ChatMessage(String role, String content) {}
 
+    public static final class EmptyModelResponseException extends RuntimeException {
+        private final String finishReason;
+        private final LlmCallResult usage;
+
+        public EmptyModelResponseException(String finishReason, int reasoningChars, LlmCallResult usage) {
+            super("AI stream ended with empty content (reasoning chars: " + reasoningChars
+                    + ", finish reason: " + (finishReason.isBlank() ? "unreported" : finishReason) + ")");
+            this.finishReason = finishReason;
+            this.usage = usage;
+        }
+
+        public boolean canRetry() {
+            return !"content_filter".equals(finishReason) && !"tool_calls".equals(finishReason);
+        }
+
+        public LlmCallResult usage() { return usage; }
+    }
+
     public record LlmCallResult(
             String content,
             int promptTokens,
@@ -776,6 +794,7 @@ public class OpenAiArchitectClient {
                 StringBuilder reasoningBuilder = new StringBuilder();
                 StringBuilder rawFallback = new StringBuilder();
                 boolean isSse = false;
+                String finishReason = "";
                 boolean usageReported = false;
                 int promptTokens = estPromptTokens;
                 int completionTokens = 0;
@@ -807,6 +826,9 @@ public class OpenAiArchitectClient {
                                 JsonArray choices = chunk.getAsJsonArray("choices");
                                 if (choices != null && !choices.isEmpty()) {
                                     JsonObject c0 = choices.get(0).getAsJsonObject();
+                                    if (c0.has("finish_reason") && !c0.get("finish_reason").isJsonNull()) {
+                                        finishReason = c0.get("finish_reason").getAsString();
+                                    }
                                     JsonObject delta = c0.has("delta") && c0.get("delta").isJsonObject()
                                             ? c0.getAsJsonObject("delta") : null;
                                     if (delta != null) {
@@ -845,13 +867,14 @@ public class OpenAiArchitectClient {
                 long elapsedMs = System.currentTimeMillis() - startMs;
                 if (isSse) {
                     String finalContent = contentBuilder.toString();
-                    if (finalContent.isBlank()) {
-                        throw new RuntimeException("AI stream ended with empty content (reasoning chars: " + reasoningBuilder.length() + ")");
-                    }
                     if (!usageReported) {
                         completionTokens = Math.max(1, (finalContent.length() + reasoningBuilder.length()) / 3);
                     }
-                    return new LlmCallResult(finalContent, promptTokens, completionTokens, usageReported, elapsedMs);
+                    var result = new LlmCallResult(finalContent, promptTokens, completionTokens, usageReported, elapsedMs);
+                    if (finalContent.isBlank()) {
+                        throw new EmptyModelResponseException(finishReason, reasoningBuilder.length(), result);
+                    }
+                    return result;
                 }
 
                 // Non-streaming JSON fallback

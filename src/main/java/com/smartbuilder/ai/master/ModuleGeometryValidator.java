@@ -4,6 +4,7 @@ import com.smartbuilder.ai.VoxelScriptEngine.BlockShape;
 import com.smartbuilder.ai.VoxelScriptEngine.TaggedVoxel;
 import com.smartbuilder.data.SelectionBox;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -203,43 +204,27 @@ public final class ModuleGeometryValidator {
                 int origG = terrain.originalGroundY(x, z);
                 if (origG == TerrainSnapshot.NO_KNOWN_SUPPORT) continue;
 
-                // Check if this column is on the exterior perimeter of the module's raised footprint
-                boolean hasExteriorSide = false;
-                int[][] h4 = {{1,0},{-1,0},{0,1},{0,-1}};
-                for (int[] d : h4) {
-                    int nx = x + d[0], nz = z + d[1];
-                    if (!hasSolidAtOrAbove(nx, nz, origG + 1, structuralSolids, siteView.upstreamVoxels())) {
-                        hasExteriorSide = true;
-                        break;
+                // Test backing inward from the actual exposed face, so a hollow building shell does
+                // not count as retained fill just because it has solid neighbors along its facade.
+                List<Direction> exposedFaces = new ArrayList<>(4);
+                for (Direction face : Direction.Plane.HORIZONTAL) {
+                    if (!hasSolidAtOrAbove(x + face.getStepX(), z + face.getStepZ(), origG + 1,
+                            structuralSolids, siteView.upstreamVoxels())) {
+                        exposedFaces.add(face);
                     }
                 }
-                if (!hasExteriorSide) continue;
+                if (exposedFaces.isEmpty()) continue;
 
-                // Measure contiguous solid vertical retaining face backed by solid fill/plinth (not hollow room!)
                 int plinthTop = origG;
                 for (int y = origG + 1; y < innerBox.sizeY(); y++) {
-                    BlockPos p = new BlockPos(x, y, z);
-                    if (!structuralSolids.contains(p)) break;
-                    // Check whether this level is backed by solid interior/plinth on at least one inward neighbor
+                    BlockPos pos = new BlockPos(x, y, z);
+                    if (!structuralSolids.contains(pos)) break;
                     boolean backed = false;
-                    int solidNeighbors = 0;
-                    for (int[] d : h4) {
-                        BlockPos nb = new BlockPos(x + d[0], y, z + d[1]);
-                        if (structuralSolids.contains(nb) || isUpstreamSolid(nb, siteView.upstreamVoxels())) {
-                            solidNeighbors++;
+                    for (Direction face : exposedFaces) {
+                        if (hasRetainedFillBehind(pos, face.getOpposite(), structuralSolids, siteView.upstreamVoxels())) {
+                            backed = true;
+                            break;
                         }
-                    }
-                    // A solid platform perimeter has >= 2 horizontal neighbors (corner=2, edge=3) AND its inward diagonal is also solid!
-                    if (solidNeighbors >= 2) {
-                        int diagSolid = 0;
-                        int[][] diags = {{1,1},{1,-1},{-1,1},{-1,-1}};
-                        for (int[] dg : diags) {
-                            BlockPos db = new BlockPos(x + dg[0], y, z + dg[1]);
-                            if (structuralSolids.contains(db) || isUpstreamSolid(db, siteView.upstreamVoxels())) {
-                                diagSolid++;
-                            }
-                        }
-                        if (diagSolid >= 1) backed = true;
                     }
                     if (!backed) break;
                     plinthTop = y;
@@ -629,6 +614,22 @@ public final class ModuleGeometryValidator {
     private static boolean isUpstreamSolid(BlockPos p, Map<BlockPos, TaggedVoxel> upstream) {
         TaggedVoxel tv = upstream.get(p);
         return tv != null && isStructural(tv.shape());
+    }
+
+    private static boolean hasRetainedFillBehind(BlockPos wall, Direction inward,
+                                                 Set<BlockPos> solids, Map<BlockPos, TaggedVoxel> upstream) {
+        // Check four blocks of depth and a lateral neighbor at the back. This excludes normal thick walls
+        // while still detecting solid platforms, including when their tags do not identify them as fill.
+        int depth = 4;
+        for (int distance = 1; distance <= depth; distance++) {
+            BlockPos pos = wall.relative(inward, distance);
+            if (!solids.contains(pos) && !isUpstreamSolid(pos, upstream)) return false;
+        }
+        BlockPos back = wall.relative(inward, depth);
+        BlockPos left = back.relative(inward.getCounterClockWise());
+        BlockPos right = back.relative(inward.getClockWise());
+        return solids.contains(left) || isUpstreamSolid(left, upstream)
+                || solids.contains(right) || isUpstreamSolid(right, upstream);
     }
 
     private static boolean hasSolidAtOrAbove(int x, int z, int yMin, Set<BlockPos> solids, Map<BlockPos, TaggedVoxel> upstream) {

@@ -617,6 +617,75 @@ class MasterArchitectAgentTest {
                 "Ponder camera must actively steer to Vision LLM's requested BACK_OVERVIEW yaw=210 pitch=34, got: " + capturedAngles);
     }
     @Test
+    void hollowCircularHallIsNotCountedAsASolidPedestal() {
+        SelectionBox box = new SelectionBox(BlockPos.ZERO, new BlockPos(47, 35, 47));
+        TerrainSnapshot terrain = TerrainSnapshot.synthetic(48, 36, 48, (x, z) -> 16);
+        var view = new LayeredVoxelStore(terrain).createReadOnlyUpstreamView("hall");
+        var spec = new MasterPlan.ModuleSpec("hall", "Hall", "", MasterPlan.siteBounds(box),
+                List.of(), List.of(), List.of(), new MasterPlan.TerrainConstraint(
+                "sloped_terraced", 3, 3, 3, 6, false, false), List.of(), "OBLIQUE_OVERVIEW");
+        String hall = """
+                for (var x = 5; x <= 41; x++) for (var z = 5; z <= 41; z++) {
+                    var dx = x - 23, dz = z - 23, r2 = dx*dx + dz*dz;
+                    if (r2 > 18.5*18.5) continue;
+                    box(x,17,z,x,19,z,'foundation');
+                    if (r2 > 16*16) box(x,20,z,x,30,z,'stone_wall');
+                }
+                """;
+        var report = ModuleGeometryValidator.validate(spec, RhinoModuleExecutor.execute(hall, spec, box, view), box, view);
+        assertTrue(report.passed(), () -> report.toRepairPrompt(spec));
+        var solid = ModuleGeometryValidator.validate(spec,
+                RhinoModuleExecutor.execute("box(6,17,6,40,24,40,'stone');", spec, box, view), box, view);
+        assertTrue(solid.issues().stream().anyMatch(issue -> issue.code().equals("EXPOSED_WALL_EXCEEDED")));
+    }
+
+    @Test
+    void retriesOneEmptyModelResponseAndKeepsRawTerrainOutOfGameChat(@TempDir Path workspace) throws Exception {
+        SelectionBox box = new SelectionBox(BlockPos.ZERO, new BlockPos(31, 15, 31));
+        TerrainSnapshot terrain = TerrainSnapshot.synthetic(32, 16, 32, (x, z) -> 1);
+        List<String> progress = new ArrayList<>();
+        AtomicInteger decision = new AtomicInteger();
+        AtomicInteger scripts = new AtomicInteger();
+        MasterArchitectOrchestrator.LlmGateway model = (messages, input, image, callback) -> {
+            String system = messages.getFirst().content();
+            if (system.contains("SmartBuilder building agent")) {
+                String action = switch (decision.incrementAndGet()) {
+                    case 1 -> "{\"action\":\"terrain\",\"min_x\":0,\"max_x\":24,\"min_z\":0,\"max_z\":24}";
+                    case 2 -> {
+                        assertTrue(input.contains("sampled_ground_y_grid"));
+                        yield "{\"action\":\"build\",\"step\":{\"id\":\"court\"}}";
+                    }
+                    case 3 -> "{\"action\":\"finish\"}";
+                    default -> throw new AssertionError(input);
+                };
+                return CompletableFuture.completedFuture(reply(action));
+            }
+            if (system.contains("Procedural Voxel Architect")) {
+                if (scripts.incrementAndGet() == 1) {
+                    return CompletableFuture.failedFuture(new OpenAiArchitectClient.EmptyModelResponseException(
+                            "stop", 569, new OpenAiArchitectClient.LlmCallResult("", 100, 70, true, 5)));
+                }
+                assertTrue(input.contains("The previous response had no final output."));
+                return CompletableFuture.completedFuture(reply("box(8,2,8,12,2,12,'foundation');"));
+            }
+            return CompletableFuture.completedFuture(reply("{\"palette\":{\"foundation\":{\"color\":\"#707478\",\"texture\":\"stone\"}}}"));
+        };
+        var orchestrator = new MasterArchitectOrchestrator(box, terrain, model,
+                (task, step, version, preset, focus, anchor, facing, surroundings, blocks) -> {
+                    throw new AssertionError("Disabled vision");
+                }, new MasterArchitectOrchestrator.Options(new AgentBudgetTracker.Config(6, 150_000, 30_000L, 0, 0, 1),
+                ModpackBlockMatcher.Scope.ALL_VANILLA, false, 1000, null, workspace), progress::add);
+        var result = orchestrator.run("Build nearby courtyard", null);
+        assertEquals(List.of("court"), result.acceptedModuleIds(), result.summary());
+        assertEquals(2, scripts.get());
+        var firstFailure = result.callLog().stream().filter(call -> call.stage().equals("SCRIPT_ERR")).findFirst().orElseThrow();
+        assertEquals(70, firstFailure.completionTokens());
+        assertTrue(progress.stream().anyMatch(text -> text.contains("已踏勘 X 0 至 24")));
+        assertTrue(progress.stream().noneMatch(text -> text.contains("region_x") || text.contains("sampled_ground_y_grid")));
+        assertTrue(Files.readString(workspace.resolve(result.taskId()).resolve("turn-001-result.txt")).contains("sampled_ground_y_grid"));
+    }
+
+    @Test
     void visualReviewRequiresAnExplicitPass() {
         assertEquals("UNVERIFIED", MasterArchitectOrchestrator.parseVisualReviewVerdict("{}", "road").verdict());
         assertEquals("UNVERIFIED", MasterArchitectOrchestrator.parseVisualReviewVerdict("image unavailable", "road").verdict());

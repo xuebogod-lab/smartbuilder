@@ -167,6 +167,7 @@ public final class MasterArchitectOrchestrator {
             nextImage = null;
             if (result == null) break;
             boolean advanced = false;
+            String playerStatus;
             try {
                 JsonObject action = JsonParser.parseString(BlueprintDslCompiler.extractJsonObject(result.content())).getAsJsonObject();
                 String tool = text(action, "action", "");
@@ -185,6 +186,7 @@ public final class MasterArchitectOrchestrator {
                 }
                 if ("finish".equals(tool)) {
                     if (acceptedOrder.isEmpty()) throw new IllegalArgumentException("No accepted construction yet.");
+                    playerStatus = "正在检查已建场景的全景和连接。";
                     if (options.enableVisualReview() && panoramaAttemptedVersion != sceneVersion) {
                         panoramaAttemptedVersion = sceneVersion;
                         receipt = captureScene("", PonderCaptureCoordinator.CameraPreset.FULL_PANORAMA, null, null, null, true);
@@ -211,6 +213,7 @@ public final class MasterArchitectOrchestrator {
                     int priorScene = sceneVersion;
                     receipt = runConstructionTool(plan, action, tool, turn, userPrompt);
                     advanced = sceneVersion != priorScene;
+                    playerStatus = advanced ? "施工已通过检查，正在规划下一步。" : "本步施工未通过，正在评估后续方案。";
                 } else {
                     receipt = switch (tool) {
                         case "terrain" -> inspectTerrain(action);
@@ -220,14 +223,21 @@ public final class MasterArchitectOrchestrator {
                                 parseOptionalFloat(action, "yaw"), parseOptionalFloat(action, "pitch"), parseOptionalFloat(action, "zoom"), false);
                         default -> throw new IllegalStateException(tool);
                     };
+                    playerStatus = switch (tool) {
+                        case "terrain" -> describeTerrainSurvey(action, receipt);
+                        case "inspect" -> "已查看施工步骤「" + actionStepId(action) + "」。";
+                        case "view" -> nextImage != null ? "已拍摄场景，正在检查。" : "当前视角无法截图。";
+                        default -> throw new IllegalStateException(tool);
+                    };
                 }
             } catch (RuntimeException ex) {
                 receipt = "Tool rejected: " + abbreviated(ex.getMessage(), 1800);
+                playerStatus = "这一步的指令需要调整，正在重新规划。";
             }
             recentResults.addLast(abbreviated(receipt, 1800));
             if (recentResults.size() > 3) recentResults.removeFirst();
             workspace.write("turn-%03d-result.txt".formatted(turn), receipt);
-            report("[大师Agent] " + abbreviated(receipt, 220));
+            if (!stoppedEarly) report("[大师Agent] " + playerStatus);
             idleTurns = advanced ? 0 : idleTurns + 1;
             if (idleTurns >= 5 && !stoppedEarly) stop("连续五轮没有新施工成果，已停止自动重试");
         }
@@ -369,6 +379,16 @@ public final class MasterArchitectOrchestrator {
         if (!wantPlacement) return summary;
         return summary + "\nPLACEMENT CANDIDATES (original terrain; check accepted construction before choosing): "
                 + AgentWorkspace.json(terrain.suggestFootprints(x1, z1, x2, z2, width, depth));
+    }
+
+    private static String describeTerrainSurvey(JsonObject action, String receipt) {
+        int jsonEnd = receipt.indexOf('\n');
+        JsonObject survey = JsonParser.parseString(jsonEnd < 0 ? receipt : receipt.substring(0, jsonEnd)).getAsJsonObject();
+        return "已踏勘 X %s 至 %s、Z %s 至 %s。地面标高 %s 至 %s，临水列 %s。".formatted(
+                action.get("min_x").getAsString(), action.get("max_x").getAsString(),
+                action.get("min_z").getAsString(), action.get("max_z").getAsString(),
+                survey.get("ground_min_y").getAsString(), survey.get("ground_max_y").getAsString(),
+                survey.get("water_columns").getAsString());
     }
 
     private String inspectModule(String id) {
@@ -900,32 +920,48 @@ public final class MasterArchitectOrchestrator {
         }
         int estInputTokens = Math.max(100, estChars / 3) + (imageBase64 != null ? 1000 : 0);
 
-        AgentBudgetTracker.BudgetDecision dec = budget.checkCanCall(estInputTokens, moduleId + "/" + stage);
-        if (!dec.allowed()) {
-            stoppedEarly = true;
-            earlyStopReason = dec.stopReason();
-            report("[大师Agent] 停止自动调用：" + dec.stopReason());
-            return null;
-        }
+        String requestText = userText;
+        for (int request = 0; request < 2; request++) {
+            int inputTokens = estInputTokens + (requestText.length() - userText.length()) / 3;
+            var decision = budget.checkCanCall(inputTokens, moduleId + "/" + stage);
+            if (!decision.allowed()) {
+                stop(decision.stopReason());
+                return null;
+            }
 
-        try {
-            CompletableFuture<OpenAiArchitectClient.LlmCallResult> future = llm.complete(messages, userText, imageBase64, progress);
-            OpenAiArchitectClient.LlmCallResult result = await(future, budget.remainingTimeMs());
-            budget.recordCall(moduleId, stage, attempt, result.promptTokens(), result.completionTokens(),
-                    result.usageReported(), result.elapsedMs());
-            workspace.recordResponse(budget.getApiCallsUsed(), moduleId, stage, attempt, messages, userText,
-                    imageBase64 != null, result.content());
-            return result;
-        } catch (Throwable t) {
-            Throwable cause = t.getCause() != null ? t.getCause() : t;
-            SmartBuilderDebugLog.logError("MasterAgent LLM call failed (" + moduleId + "/" + stage + ")", cause);
-            budget.recordCall(moduleId, stage + "_ERR", attempt, estInputTokens, 0, false, 0);
-            workspace.recordResponse(budget.getApiCallsUsed(), moduleId, stage + "_ERR", attempt, messages, userText,
-                    imageBase64 != null, cause.toString());
-            stop(budget.isCancelled() ? "任务已被用户取消" : budget.remainingTimeMs() <= 0
-                    ? "达到整项任务截止时间" : "模型请求失败: " + cause.getMessage());
-            return null;
+            try {
+                var future = llm.complete(messages, requestText, imageBase64, progress);
+                var result = await(future, budget.remainingTimeMs());
+                budget.recordCall(moduleId, stage, attempt, result.promptTokens(), result.completionTokens(),
+                        result.usageReported(), result.elapsedMs());
+                workspace.recordResponse(budget.getApiCallsUsed(), moduleId, stage, attempt, messages, requestText,
+                        imageBase64 != null, result.content());
+                return result;
+            } catch (Exception error) {
+                Throwable cause = error.getCause() != null ? error.getCause() : error;
+                String failedStage = stage + "_ERR";
+                SmartBuilderDebugLog.logError("MasterAgent LLM call failed (" + moduleId + "/" + stage + ")", cause);
+                if (cause instanceof OpenAiArchitectClient.EmptyModelResponseException empty) {
+                    var usage = empty.usage();
+                    budget.recordCall(moduleId, failedStage, attempt, usage.promptTokens(), usage.completionTokens(),
+                            usage.usageReported(), usage.elapsedMs());
+                } else {
+                    budget.recordCall(moduleId, failedStage, attempt, inputTokens, 0, false, 0);
+                }
+                workspace.recordResponse(budget.getApiCallsUsed(), moduleId, failedStage, attempt, messages, requestText,
+                        imageBase64 != null, cause.toString());
+                if (request == 0 && cause instanceof OpenAiArchitectClient.EmptyModelResponseException empty
+                        && empty.canRetry() && !budget.isCancelled()) {
+                    report("[大师Agent] 模型没有返回可用结果，正在重试当前步骤一次。");
+                    requestText += "\nThe previous response had no final output. Return the required answer directly and concisely.";
+                    continue;
+                }
+                stop(budget.isCancelled() ? "任务已被用户取消" : budget.remainingTimeMs() <= 0
+                        ? "达到整项任务截止时间" : "模型请求失败: " + cause.getMessage());
+                return null;
+            }
         }
+        throw new IllegalStateException("Unreachable model retry state");
     }
 
     private PonderCaptureCoordinator.CaptureResult requestCaptureWithTimeout(
@@ -1163,6 +1199,12 @@ public final class MasterArchitectOrchestrator {
                 the main form, connect built areas, or refine a previous part. Choose the scope and order from the design.
                 Treat a step ID as a revision handle. Every step uses the same coordinates and may span the player selection.
                 Do not pre-allocate construction zones, step counts or bounding boxes.
+                In the overall plan, describe the intended scale and what would make the scene feel complete for the player.
+                Use the selection size and terrain as design context. Preserve useful open space and take advantage of
+                suitable land. For a settlement-scale request, consider distinct places, a public focus, useful buildings
+                and connected exterior spaces. Choose features that fit the request, including any explicitly small scale.
+                Before finishing, compare the accepted buildings, routes and visual density with the planned scene and
+                player request. Passing the first buildings' checks is only evidence about those buildings.
                 Return one JSON object only. Optional plan on any action: {"title":"...","summary":"...","global_style":"...",
                 "layout":"...","shared_part_tags":{"tag":"purpose"}}. It contains no predefined module list.
 
