@@ -916,54 +916,69 @@ public final class MasterArchitectOrchestrator {
         int sx = innerBox.sizeX();
         int sy = innerBox.sizeY();
         int sz = innerBox.sizeZ();
-        int exMinX = Math.max(2, sx / 6);
-        int exMaxX = Math.min(sx - 3, Math.max(exMinX + 14, sx / 2));
-        int exMinZ = Math.max(2, sz / 6);
-        int exMaxZ = Math.min(sz - 3, Math.max(exMinZ + 14, sz / 2));
         return """
                 You are the Chief Architect of SmartBuilder (Master Mode).
                 Analyze the player's request and the real site terrain summary inside innerBox [0..%d, 0..%d, 0..%d] (size %dx%dx%d).
-                Decompose the architecture into 3 to 6 cohesive, substantial modules that use a well-proportioned, meaningful portion of the usable terrain (do NOT cram everything into a tiny corner on large sites!).
-                Make each module architecturally rich and well-scaled (e.g. main_hall/villa, courtyard_wing, terraced_plaza/deck, gatehouse_or_approach, dock_or_garden_pavilion — tailored to the user's request and terrain!).
+                Decompose the build into 2 to 6 cohesive architectural modules tailored freely to the player's request, style, and terrain.
+                Scale the layout naturally to make meaningful, well-proportioned use of the usable site rather than cramping everything into a tiny corner.
                 
                 TERRAIN ADAPTATION RULES:
-                - On flat ground (slope_span <= 2): keep low ground-hugging plinths (support_mode="flat_grounded", max_exposed_wall_height=2, max_fill_thickness=2). Connect thresholds directly to original grass/road.
-                - On sloped ground (slope_span >= 3): step terraces naturally along the contour (support_mode="sloped_terraced") instead of building a huge flat cliff pedestal or burying walls under thick fill soil.
-                - Only use "stilts_or_bridge" or "floating_special" when the architectural design explicitly requires bridges, stilts, or floating structures.
-                - Walkable anchors (role: "threshold"|"entrance"|"road"|"terrace"|"bridge_head") MUST record the player's FOOT Y coordinate!
-                - Set each module's "camera_preset" to the clearest viewing angle ("OBLIQUE_OVERVIEW", "ENTRANCE_FRONT", "SLOPE_FOOT_CLOSEUP", "BACK_OVERVIEW", "LEFT_SIDE", "RIGHT_SIDE", or "TOP_DOWN").
+                - On flat ground (slope_span <= 2): use low ground-hugging bases (support_mode="flat_grounded") and connect thresholds directly to natural ground/paths.
+                - On sloped ground (slope_span >= 3): step platforms naturally along the terrain contour (support_mode="sloped_terraced") instead of creating tall flat cliff pedestals or deep fill burial.
+                - Use "stilts_or_bridge" or "floating_special" only when the design explicitly calls for stilts, bridges, or floating structures.
+                - Walkable anchors (role: "threshold"|"entrance"|"road"|"terrace"|"bridge_head") MUST specify the player's FOOT Y coordinate.
+                - Choose the clearest initial camera_preset for each module.
                 
-                Respond ONLY with a valid JSON object matching this exact schema:
+                Respond ONLY with a single valid JSON object conforming strictly to this abstract schema (no example values are implied — invent all ids, tags, styles, and coordinates freely for the request):
                 {
-                  "title": "Poetic architectural name",
-                  "summary": "Brief master plan summary in user's language",
-                  "global_style": "Unified architectural style & material theme",
+                  "title": "<string>",
+                  "summary": "<string in user's language>",
+                  "global_style": "<string>",
                   "shared_part_tags": {
-                    "foundation": "stone plinth & steps",
-                    "wall_main": "primary facade material",
-                    "frame_dark": "timber beams & pillars",
-                    "roof_main": "primary roof tiles/shingles",
-                    "roof_trim": "eaves & ridge accent"
+                    "<semantic_part_tag>": "<role/material description>"
                   },
                   "modules": [
                     {
-                      "id": "main_villa",
-                      "name": "Main Villa",
-                      "purpose": "Rich multi-story centerpiece adapted to terrain",
-                      "bounds": {"min_x": %d, "min_y": 0, "min_z": %d, "max_x": %d, "max_y": %d, "max_z": %d},
-                      "depends_on": [],
-                      "input_anchors": [],
-                      "output_anchors": [{"name": "front_entry", "x": %d, "y": 2, "z": %d, "role": "entrance", "facing": "south"}],
-                      "terrain_constraint": {"support_mode": "flat_grounded", "max_cut_depth": 2, "max_fill_thickness": 2, "max_exposed_wall_height": 2, "max_exposed_wall_run": 4, "allow_floating": false, "require_ground_access": true},
-                      "acceptance_criteria": ["Grounded stone plinth", "Detailed roof & entrance"],
-                      "camera_preset": "OBLIQUE_OVERVIEW"
+                      "id": "<unique_snake_case_id>",
+                      "name": "<string>",
+                      "purpose": "<string>",
+                      "bounds": {
+                        "min_x": "<int in 0..%d>",
+                        "min_y": "<int in 0..%d>",
+                        "min_z": "<int in 0..%d>",
+                        "max_x": "<int in 0..%d>",
+                        "max_y": "<int in 0..%d>",
+                        "max_z": "<int in 0..%d>"
+                      },
+                      "depends_on": ["<upstream_module_id>"],
+                      "input_anchors": ["<upstream_anchor_name>"],
+                      "output_anchors": [
+                        {
+                          "name": "<string>",
+                          "x": "<int>",
+                          "y": "<int: player foot Y>",
+                          "z": "<int>",
+                          "role": "<string>",
+                          "facing": "north|south|east|west"
+                        }
+                      ],
+                      "terrain_constraint": {
+                        "support_mode": "flat_grounded|sloped_terraced|stilts_or_bridge|floating_special",
+                        "max_cut_depth": "<int>",
+                        "max_fill_thickness": "<int>",
+                        "max_exposed_wall_height": "<int>",
+                        "max_exposed_wall_run": "<int>",
+                        "allow_floating": "<boolean>",
+                        "require_ground_access": "<boolean>"
+                      },
+                      "acceptance_criteria": ["<string>"],
+                      "camera_preset": "OBLIQUE_OVERVIEW|ENTRANCE_FRONT|BACK_OVERVIEW|LEFT_SIDE|RIGHT_SIDE|SLOPE_FOOT_CLOSEUP|ANCHOR_CLOSEUP|TOP_DOWN"
                     }
                   ]
                 }
                 """.formatted(
                 sx - 1, sy - 1, sz - 1, sx, sy, sz,
-                exMinX, exMinZ, exMaxX, Math.min(sy - 1, 24), exMaxZ,
-                (exMinX + exMaxX) / 2, exMaxZ - 1
+                sx - 1, sy - 1, sz - 1, sx - 1, sy - 1, sz - 1
         );
     }
 
@@ -1068,8 +1083,16 @@ public final class MasterArchitectOrchestrator {
                 for each requested architectural part tag.
                 Our local engine will match coherent block families (stairs + slabs + full blocks from the same series)
                 using sampled linear-RGB top/side surface textures!
-                Respond ONLY with valid JSON:
-                {"palette": {"part_tag": {"color": "#RRGGBB", "texture": "stone", "variation": true}}}
+                Respond ONLY with a single valid JSON object matching this abstract schema:
+                {
+                  "palette": {
+                    "<part_tag>": {
+                      "color": "<#RRGGBB>",
+                      "texture": "stone|wood|plaster|metal|glass|leaves|wool",
+                      "variation": "<boolean>"
+                    }
+                  }
+                }
                 """;
     }
 
@@ -1125,17 +1148,17 @@ public final class MasterArchitectOrchestrator {
                 - "GEOMETRY_ISSUE": Clear visible structural/geometric defect (overhang blocking doorway, tall exposed flat pedestal, disconnected steps, severe proportion flaw).
                 - "COLOR_ISSUE": Clear visible material/color clash (roof too bright/light, mismatched texture, poor contrast).
                 
-                Respond ONLY with valid JSON:
+                Respond ONLY with a single valid JSON object matching this abstract schema:
                 {
-                  "verdict": "PASS" | "REQUEST_VIEW" | "GEOMETRY_ISSUE" | "COLOR_ISSUE",
-                  "module_id": "affected module id",
-                  "part_tags": ["affected_tag_1"],
-                  "camera_preset": "OBLIQUE_OVERVIEW",
-                  "yaw": null,
-                  "pitch": null,
-                  "zoom": null,
-                  "issue": "Specific visual defect observed (or why you want another angle)",
-                  "fix": "Concrete actionable fix for script or palette"
+                  "verdict": "PASS|REQUEST_VIEW|GEOMETRY_ISSUE|COLOR_ISSUE",
+                  "module_id": "<string>",
+                  "part_tags": ["<string>"],
+                  "camera_preset": "OBLIQUE_OVERVIEW|ENTRANCE_FRONT|BACK_OVERVIEW|LEFT_SIDE|RIGHT_SIDE|SLOPE_FOOT_CLOSEUP|ANCHOR_CLOSEUP|TOP_DOWN|FULL_PANORAMA",
+                  "yaw": "<number|null>",
+                  "pitch": "<number|null>",
+                  "zoom": "<number|null>",
+                  "issue": "<string>",
+                  "fix": "<string>"
                 }
                 """;
     }
