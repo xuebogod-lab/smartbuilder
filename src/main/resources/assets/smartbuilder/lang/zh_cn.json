@@ -121,6 +121,9 @@
   "screen.smartbuilder.ponder.scope_all_modpack": "色卡: 整合包",
   "screen.smartbuilder.ponder.layer_all": "全层",
   "screen.smartbuilder.ponder.reset_view": "重置视角",
+  "screen.smartbuilder.ponder.render_on": "3D渲染: 开",
+  "screen.smartbuilder.ponder.render_off": "3D渲染: 关",
+  "screen.smartbuilder.ponder.chat_focus_banner": "专注对话模式（3D 渲染已关闭）| 施工区 %dx%dx%d | 差异方块：%d",
 
   "screen.smartbuilder.master_wand.title": "大师建筑杖 · 六向范围设置",
   "screen.smartbuilder.master_wand.subtitle": "以选定中心点为原点，输入六个面向外扩展的距离（格）：",

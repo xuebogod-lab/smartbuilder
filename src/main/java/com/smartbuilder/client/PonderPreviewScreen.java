@@ -60,8 +60,10 @@ public class PonderPreviewScreen extends Screen {
     @Nullable
     private final MasterWandData masterWandData;
 
-    // Live real world snapshot (refreshed each time screen opens)
+    // Live real world snapshot (lazily captured when 3D rendering is enabled)
     private final Map<BlockPos, BlockState> realWorldSnapshot = new HashMap<>();
+    private boolean realWorldSnapshotLoaded = false;
+    private String savedPromptDraft = "";
 
     // Compiled preview blocks (either Whitebox or Painted)
     private Map<BlockPos, BlockState> plannedInnerBlocks = new HashMap<>();
@@ -111,6 +113,7 @@ public class PonderPreviewScreen extends Screen {
     private Button layerUpButton;
     private Button layerAllButton;
     private Button resetViewButton;
+    private Button renderToggleButton;
 
     // Settings widgets & combo-box dropdown state
     private enum SettingsDropdown { NONE, MODEL, REASONING }
@@ -155,14 +158,23 @@ public class PonderPreviewScreen extends Screen {
 
         Level level = Minecraft.getInstance().level;
         this.session = PonderSessionState.getOrCreate(outerBox, innerBox, soloMode, masterMode, level);
-        if (level != null) {
-            snapshotRealWorld(level);
+        if (session.previewRenderEnabled) {
+            ensureRealWorldSnapshot();
         }
         rebuildPreviewBlocksFromSession();
     }
 
     private boolean isMasterTabbed() {
         return masterWandHand != null && masterWandData != null;
+    }
+
+    private void ensureRealWorldSnapshot() {
+        if (realWorldSnapshotLoaded) return;
+        Level level = Minecraft.getInstance().level;
+        if (level != null) {
+            snapshotRealWorld(level);
+            realWorldSnapshotLoaded = true;
+        }
     }
 
     private void snapshotRealWorld(Level level) {
@@ -202,6 +214,28 @@ public class PonderPreviewScreen extends Screen {
         cachedRenderBlocks.clear();
         currentDiffCount = 0;
 
+        // Low-load Chat Focus Mode: skip heavy outer-box scan & 3D occlusion mesh entirely!
+        if (!session.previewRenderEnabled) {
+            Level level = Minecraft.getInstance().level;
+            for (Map.Entry<BlockPos, BlockState> entry : plannedInnerBlocks.entrySet()) {
+                BlockPos local = entry.getKey();
+                BlockPos worldPos = innerBox.min().offset(local.getX(), local.getY(), local.getZ());
+                BlockState planned = entry.getValue();
+                BlockState real = realWorldSnapshotLoaded
+                        ? realWorldSnapshot.get(worldPos)
+                        : (level != null ? level.getBlockState(worldPos) : null);
+                boolean isDifferent = (real == null || real.isAir())
+                        ? !planned.isAir()
+                        : !planned.equals(real);
+                if (isDifferent) {
+                    currentDiffCount++;
+                }
+            }
+            updateActionButtonsActive();
+            return;
+        }
+
+        ensureRealWorldSnapshot();
         Map<BlockPos, BlockState> combined = new HashMap<>(realWorldSnapshot);
         Map<BlockPos, Boolean> diffFlags = new HashMap<>();
 
@@ -257,6 +291,12 @@ public class PonderPreviewScreen extends Screen {
         if (scopeToggleButton != null) {
             scopeToggleButton.setMessage(scopeBtnLabel());
         }
+        if (renderToggleButton != null) {
+            renderToggleButton.setMessage(renderToggleBtnLabel());
+        }
+        if (captureButton != null) {
+            captureButton.active = session.previewRenderEnabled || attachedScreenshotBase64 != null;
+        }
     }
 
     private boolean isCompletelyOccluded(BlockPos pos, Map<BlockPos, BlockState> map) {
@@ -278,9 +318,35 @@ public class PonderPreviewScreen extends Screen {
         int margin = 8;
         int gap = 8;
         int topTabsH = isMasterTabbed() ? 24 : 0;
+        boolean renderOn = session.previewRenderEnabled;
+
+        if (renderOn) {
+            vpX = margin;
+            vpY = margin + topTabsH;
+            vpW = (int) ((this.width - margin * 2 - gap) * 0.60f);
+            vpH = this.height - margin * 2 - topTabsH;
+
+            panelX = vpX + vpW + gap;
+            panelY = vpY;
+            panelW = this.width - panelX - margin;
+            panelH = vpH;
+        } else {
+            // Chat Focus Mode: collapse 3D viewport completely & center a wide conversation panel
+            vpX = 0;
+            vpY = 0;
+            vpW = 0;
+            vpH = 0;
+
+            panelW = Math.min(this.width - margin * 2, Math.max(320, (int) (this.width * 0.82f)));
+            panelX = (this.width - panelW) / 2;
+            panelY = margin + topTabsH;
+            panelH = this.height - margin * 2 - topTabsH;
+        }
 
         if (isMasterTabbed()) {
-            int tabW = 148;
+            int tabsX = renderOn ? margin : panelX;
+            int tabW = Math.min(148, (panelW - 4) / 2);
+            if (renderOn) tabW = 148;
             addRenderableWidget(Button.builder(
                     Component.translatable("screen.smartbuilder.master_wand.tab_bounds"),
                     b -> {
@@ -294,113 +360,129 @@ public class PonderPreviewScreen extends Screen {
                         }
                         mc.setScreen(new MasterWandConfigScreen(masterWandHand, latest));
                     }
-            ).bounds(margin, margin, tabW, 20).build());
+            ).bounds(tabsX, margin, tabW, 20).build());
 
             Button tabPage2 = addRenderableWidget(Button.builder(
                     Component.translatable("screen.smartbuilder.master_wand.tab_preview"),
                     b -> {}
-            ).bounds(margin + tabW + 4, margin, tabW, 20).build());
+            ).bounds(tabsX + tabW + 4, margin, tabW, 20).build());
             tabPage2.active = false; // Currently on Page 2
         }
 
-        vpX = margin;
-        vpY = margin + topTabsH;
-        vpW = (int) ((this.width - margin * 2 - gap) * 0.60f);
-        vpH = this.height - margin * 2 - topTabsH;
+        contextToggleButton = null;
+        diffToggleButton = null;
+        stageViewToggleButton = null;
+        scopeToggleButton = null;
+        layerDownButton = null;
+        layerUpButton = null;
+        layerAllButton = null;
+        resetViewButton = null;
 
-        panelX = vpX + vpW + gap;
-        panelY = vpY;
-        panelW = this.width - panelX - margin;
-        panelH = vpH;
+        if (renderOn) {
+            // Viewport bottom toolbar: dynamically fit all 4 buttons strictly inside vpW
+            int barY2 = vpY + vpH - 22;
+            int barY1 = vpY + vpH - 43;
 
-        // Viewport bottom toolbar: dynamically fit all 4 buttons strictly inside vpW
-        int barY2 = vpY + vpH - 22;
-        int barY1 = vpY + vpH - 43;
+            int innerVpW = vpW - 12;
+            int btnGap = 3;
+            int b4W = (innerVpW - btnGap * 3) / 4;
+            int bx = vpX + 6;
+            contextToggleButton = addRenderableWidget(Button.builder(
+                    contextBtnLabel(),
+                    b -> {
+                        session.showOuterContext = !session.showOuterContext;
+                        b.setMessage(contextBtnLabel());
+                        rebuildRenderCache();
+                    }).bounds(bx, barY2, b4W, 18).build());
+            if (session.soloMode) {
+                contextToggleButton.active = false;
+            }
+            bx += b4W + btnGap;
 
-        int innerVpW = vpW - 12;
-        int btnGap = 3;
-        int b4W = (innerVpW - btnGap * 3) / 4;
-        int bx = vpX + 6;
-        contextToggleButton = addRenderableWidget(Button.builder(
-                contextBtnLabel(),
-                b -> {
-                    session.showOuterContext = !session.showOuterContext;
-                    b.setMessage(contextBtnLabel());
-                    rebuildRenderCache();
-                }).bounds(bx, barY2, b4W, 18).build());
-        if (session.soloMode) {
-            contextToggleButton.active = false;
+            diffToggleButton = addRenderableWidget(Button.builder(
+                    diffBtnLabel(),
+                    b -> {
+                        session.diffOnlyMode = !session.diffOnlyMode;
+                        b.setMessage(diffBtnLabel());
+                        rebuildRenderCache();
+                    }).bounds(bx, barY2, b4W, 18).build());
+            bx += b4W + btnGap;
+
+            stageViewToggleButton = addRenderableWidget(Button.builder(
+                    stageViewBtnLabel(),
+                    b -> {
+                        session.whiteboxMode = !session.whiteboxMode;
+                        rebuildPreviewBlocksFromSession();
+                    }).bounds(bx, barY2, b4W, 18).build());
+            bx += b4W + btnGap;
+
+            int lastW = (vpX + vpW - 6) - bx;
+            scopeToggleButton = addRenderableWidget(Button.builder(
+                    scopeBtnLabel(),
+                    b -> {
+                        session.paletteScope = session.paletteScope.next();
+                        session.compiledMasterBlocks = null; // Re-compile using newly chosen palette scope
+                        rebuildPreviewBlocksFromSession();
+                    }).bounds(bx, barY2, lastW, 18).build());
+
+            // Row above bottom bar: slice, reset view, and 3D Render ON/OFF switch
+            int rx = vpX + 6;
+            layerDownButton = addRenderableWidget(Button.builder(
+                    Component.literal("Y-"),
+                    b -> {
+                        session.layerSliceMaxY = Math.max(outerBox.min().getY(), session.layerSliceMaxY - 1);
+                        rebuildRenderCache();
+                    }).bounds(rx, barY1, 24, 18).build());
+            rx += 26;
+
+            layerUpButton = addRenderableWidget(Button.builder(
+                    Component.literal("Y+"),
+                    b -> {
+                        session.layerSliceMaxY = Math.min(outerBox.max().getY(), session.layerSliceMaxY + 1);
+                        rebuildRenderCache();
+                    }).bounds(rx, barY1, 24, 18).build());
+            rx += 26;
+
+            layerAllButton = addRenderableWidget(Button.builder(
+                    Component.translatable("screen.smartbuilder.ponder.layer_all"),
+                    b -> {
+                        session.layerSliceMaxY = outerBox.max().getY();
+                        rebuildRenderCache();
+                    }).bounds(rx, barY1, 32, 18).build());
+            rx += 35;
+
+            resetViewButton = addRenderableWidget(Button.builder(
+                    Component.translatable("screen.smartbuilder.ponder.reset_view"),
+                    b -> {
+                        session.camYaw = 45.0f;
+                        session.camPitch = 28.0f;
+                        session.camZoom = 1.0f;
+                        session.panX = 0.0f;
+                        session.panY = 0.0f;
+                    }).bounds(rx, barY1, 46, 18).build());
+
+            int renderBtnW = Math.min(72, Math.max(52, (vpX + vpW - 6) - (rx + 49)));
+            renderToggleButton = addRenderableWidget(Button.builder(
+                    renderToggleBtnLabel(),
+                    b -> togglePreviewRender()
+            ).bounds(vpX + vpW - 6 - renderBtnW, barY1, renderBtnW, 18).build());
         }
-        bx += b4W + btnGap;
 
-        diffToggleButton = addRenderableWidget(Button.builder(
-                diffBtnLabel(),
-                b -> {
-                    session.diffOnlyMode = !session.diffOnlyMode;
-                    b.setMessage(diffBtnLabel());
-                    rebuildRenderCache();
-                }).bounds(bx, barY2, b4W, 18).build());
-        bx += b4W + btnGap;
-
-        stageViewToggleButton = addRenderableWidget(Button.builder(
-                stageViewBtnLabel(),
-                b -> {
-                    session.whiteboxMode = !session.whiteboxMode;
-                    rebuildPreviewBlocksFromSession();
-                }).bounds(bx, barY2, b4W, 18).build());
-        bx += b4W + btnGap;
-
-        int lastW = (vpX + vpW - 6) - bx;
-        scopeToggleButton = addRenderableWidget(Button.builder(
-                scopeBtnLabel(),
-                b -> {
-                    session.paletteScope = session.paletteScope.next();
-                    session.compiledMasterBlocks = null; // Re-compile using newly chosen palette scope
-                    rebuildPreviewBlocksFromSession();
-                }).bounds(bx, barY2, lastW, 18).build());
-
-        // Row above bottom bar: slice & reset view
-        int rx = vpX + 6;
-        layerDownButton = addRenderableWidget(Button.builder(
-                Component.literal("Y-"),
-                b -> {
-                    session.layerSliceMaxY = Math.max(outerBox.min().getY(), session.layerSliceMaxY - 1);
-                    rebuildRenderCache();
-                }).bounds(rx, barY1, 24, 18).build());
-        rx += 26;
-
-        layerUpButton = addRenderableWidget(Button.builder(
-                Component.literal("Y+"),
-                b -> {
-                    session.layerSliceMaxY = Math.min(outerBox.max().getY(), session.layerSliceMaxY + 1);
-                    rebuildRenderCache();
-                }).bounds(rx, barY1, 24, 18).build());
-        rx += 26;
-
-        layerAllButton = addRenderableWidget(Button.builder(
-                Component.translatable("screen.smartbuilder.ponder.layer_all"),
-                b -> {
-                    session.layerSliceMaxY = outerBox.max().getY();
-                    rebuildRenderCache();
-                }).bounds(rx, barY1, 32, 18).build());
-        rx += 35;
-
-        resetViewButton = addRenderableWidget(Button.builder(
-                Component.translatable("screen.smartbuilder.ponder.reset_view"),
-                b -> {
-                    session.camYaw = 45.0f;
-                    session.camPitch = 28.0f;
-                    session.camZoom = 1.0f;
-                    session.panX = 0.0f;
-                    session.panY = 0.0f;
-                }).bounds(rx, barY1, 46, 18).build());
-
-        // Right Panel top row: [撤销] [清空] [API 配置] cleanly on one row (no blue title text)
+        // Right / Focused Panel top row: [3D渲染: 关 (when collapsed)] [撤销] [清空] [API 配置]
         int topGap = 3;
         int apiBtnW = 50;
-        int remW = panelW - 12 - apiBtnW - topGap * 2;
-        int undoW = remW / 2;
-        int clearW = remW - undoW;
+        int curTopX = panelX + 6;
+        if (!renderOn) {
+            int renderBtnW = 76;
+            renderToggleButton = addRenderableWidget(Button.builder(
+                    renderToggleBtnLabel(),
+                    b -> togglePreviewRender()
+            ).bounds(curTopX, panelY + 5, renderBtnW, 18).build());
+            curTopX += renderBtnW + topGap;
+        }
+        int remW = (panelX + panelW - 6 - apiBtnW - topGap) - curTopX;
+        int undoW = Math.max(32, remW / 2);
+        int clearW = Math.max(32, remW - undoW - topGap);
 
         undoButton = addRenderableWidget(Button.builder(
                 Component.translatable("screen.smartbuilder.ponder.undo"),
@@ -408,7 +490,7 @@ public class PonderPreviewScreen extends Screen {
                     if (session.undo()) {
                         rebuildPreviewBlocksFromSession();
                     }
-                }).bounds(panelX + 6, panelY + 5, undoW, 18).build());
+                }).bounds(curTopX, panelY + 5, undoW, 18).build());
 
         clearSessionButton = addRenderableWidget(Button.builder(
                 Component.translatable("screen.smartbuilder.ponder.clear_all"),
@@ -418,7 +500,7 @@ public class PonderPreviewScreen extends Screen {
                     attachedScreenshotBase64 = null;
                     if (captureButton != null) captureButton.setMessage(captureBtnLabel());
                     rebuildPreviewBlocksFromSession();
-                }).bounds(panelX + 6 + undoW + topGap, panelY + 5, clearW, 18).build());
+                }).bounds(curTopX + undoW + topGap, panelY + 5, clearW, 18).build());
 
         settingsToggleButton = addRenderableWidget(Button.builder(
                 Component.translatable("screen.smartbuilder.ponder.api_settings"),
@@ -483,6 +565,10 @@ public class PonderPreviewScreen extends Screen {
         ));
         promptInput.setMaxLength(512);
         promptInput.setHint(promptHint);
+        if (!savedPromptDraft.isEmpty()) {
+            promptInput.setValue(savedPromptDraft);
+            savedPromptDraft = "";
+        }
 
         // API Settings inputs (compact layout + provider model fetcher + editable combo-boxes)
         int sx = panelX + 8;
@@ -581,6 +667,9 @@ public class PonderPreviewScreen extends Screen {
         exportLitematicButton.visible = !showingSettings;
         clearSessionButton.visible = !showingSettings;
         undoButton.visible = !showingSettings;
+        if (renderToggleButton != null && !session.previewRenderEnabled) {
+            renderToggleButton.visible = !showingSettings;
+        }
 
         endpointInput.visible = showingSettings;
         apiKeyInput.visible = showingSettings;
@@ -740,6 +829,23 @@ public class PonderPreviewScreen extends Screen {
         int h = visibleRows * itemH + 4;
         int y = openDown ? belowY : (anchor.getY() - 1 - h);
         return new DropdownRect(x, y, w, h, itemH, visibleRows);
+    }
+
+    private Component renderToggleBtnLabel() {
+        return Component.translatable(session.previewRenderEnabled
+                ? "screen.smartbuilder.ponder.render_on"
+                : "screen.smartbuilder.ponder.render_off");
+    }
+
+    private void togglePreviewRender() {
+        if (promptInput != null) {
+            savedPromptDraft = promptInput.getValue();
+        }
+        session.previewRenderEnabled = !session.previewRenderEnabled;
+        draggingOrbit = false;
+        draggingPan = false;
+        rebuildRenderCache();
+        this.rebuildWidgets();
     }
 
     private Component contextBtnLabel() {
@@ -1023,11 +1129,16 @@ public class PonderPreviewScreen extends Screen {
     }
 
     private boolean isInsideViewport(double mx, double my) {
-        return mx >= vpX && mx <= vpX + vpW && my >= vpY && my <= vpY + vpH - 46;
+        return session.previewRenderEnabled && vpW > 0
+                && mx >= vpX && mx <= vpX + vpW && my >= vpY && my <= vpY + vpH - 46;
+    }
+
+    private int getChatTopY() {
+        return session.previewRenderEnabled ? (panelY + 28) : (panelY + 42);
     }
 
     private boolean isInsideChatBox(double mx, double my) {
-        int chatTop = panelY + 28;
+        int chatTop = getChatTopY();
         int chatBottom = panelY + panelH - 90;
         return mx >= panelX + 5 && mx <= panelX + panelW - 5 && my >= chatTop && my <= chatBottom;
     }
@@ -1037,37 +1148,48 @@ public class PonderPreviewScreen extends Screen {
         this.renderBlurredBackground(partialTick);
         graphics.fill(0, 0, this.width, this.height, 0xB80D1117);
 
-        // Left 3D Ponder viewport frame
-        graphics.fill(vpX, vpY, vpX + vpW, vpY + vpH, 0xF0131A26);
-        graphics.renderOutline(vpX, vpY, vpW, vpH, 0xFF3A506B);
+        if (session.previewRenderEnabled && vpW > 0) {
+            // Left 3D Ponder viewport frame
+            graphics.fill(vpX, vpY, vpX + vpW, vpY + vpH, 0xF0131A26);
+            graphics.renderOutline(vpX, vpY, vpW, vpH, 0xFF3A506B);
 
-        // Render crisp 3D scene inside viewport
-        renderPonder3DScene(graphics);
+            // Render crisp 3D scene inside viewport
+            renderPonder3DScene(graphics);
 
-        // Viewport top overlay info + compass legend
-        graphics.fill(vpX + 1, vpY + 1, vpX + vpW - 1, vpY + 22, 0xCC0B1018);
-        String headerLabel = (session.activeModuleStatus != null && !session.activeModuleStatus.isBlank())
-                ? session.activeModuleStatus : "SmartBuilder";
-        Component vpHeader = Component.translatable("screen.smartbuilder.ponder.viewport_header",
-                headerLabel, currentDiffCount, session.layerSliceMaxY - outerBox.min().getY() + 1, outerBox.sizeY());
-        graphics.drawString(this.font, vpHeader, vpX + 8, vpY + 7, 0xFFE6F1FF, false);
+            // Viewport top overlay info + compass legend
+            graphics.fill(vpX + 1, vpY + 1, vpX + vpW - 1, vpY + 22, 0xCC0B1018);
+            String headerLabel = (session.activeModuleStatus != null && !session.activeModuleStatus.isBlank())
+                    ? session.activeModuleStatus : "SmartBuilder";
+            Component vpHeader = Component.translatable("screen.smartbuilder.ponder.viewport_header",
+                    headerLabel, currentDiffCount, session.layerSliceMaxY - outerBox.min().getY() + 1, outerBox.sizeY());
+            graphics.drawString(this.font, vpHeader, vpX + 8, vpY + 7, 0xFFE6F1FF, false);
 
-        // Compass legend for player & multimodal AI screenshot
-        graphics.drawString(this.font,
-                Component.translatable("screen.smartbuilder.ponder.compass_legend"),
-                vpX + 8, vpY + 26, 0xFFAEC5DE, false);
+            // Compass legend for player & multimodal AI screenshot
+            graphics.drawString(this.font,
+                    Component.translatable("screen.smartbuilder.ponder.compass_legend"),
+                    vpX + 8, vpY + 26, 0xFFAEC5DE, false);
 
-        graphics.drawString(this.font,
-                Component.translatable("screen.smartbuilder.ponder.mouse_hint"),
-                vpX + 8, vpY + vpH - 56, 0xFF9EB4CC, false);
+            graphics.drawString(this.font,
+                    Component.translatable("screen.smartbuilder.ponder.mouse_hint"),
+                    vpX + 8, vpY + vpH - 56, 0xFF9EB4CC, false);
+        }
 
-        // Right AI Panel frame (top blue title removed for cleaner layout)
+        // Right / Centered Chat-Focus AI Panel frame
         graphics.fill(panelX, panelY, panelX + panelW, panelY + panelH, 0xF0171E2C);
         graphics.renderOutline(panelX, panelY, panelW, panelH, 0xFF3A506B);
 
         if (showingSettings) {
             renderSettingsLabels(graphics);
         } else {
+            if (!session.previewRenderEnabled) {
+                graphics.fill(panelX + 5, panelY + 26, panelX + panelW - 5, panelY + 40, 0xCC132030);
+                String statusSuffix = (session.activeModuleStatus != null && !session.activeModuleStatus.isBlank())
+                        ? " | " + session.activeModuleStatus : "";
+                String banner = Component.translatable("screen.smartbuilder.ponder.chat_focus_banner",
+                        innerBox.sizeX(), innerBox.sizeY(), innerBox.sizeZ(), currentDiffCount).getString() + statusSuffix;
+                String clipped = this.font.plainSubstrByWidth(banner, panelW - 18);
+                graphics.drawString(this.font, clipped, panelX + 9, panelY + 29, 0xFF9ED5FF, false);
+            }
             renderChatHistory(graphics);
         }
     }
@@ -1215,7 +1337,7 @@ public class PonderPreviewScreen extends Screen {
     }
 
     private void renderChatHistory(GuiGraphics graphics) {
-        int chatTop = panelY + 28;
+        int chatTop = getChatTopY();
         int chatBottom = panelY + panelH - 90;
         int maxWidth = panelW - 20;
 

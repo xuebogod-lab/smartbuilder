@@ -121,6 +121,9 @@
   "screen.smartbuilder.ponder.scope_all_modpack": "Modpack",
   "screen.smartbuilder.ponder.layer_all": "All",
   "screen.smartbuilder.ponder.reset_view": "Reset",
+  "screen.smartbuilder.ponder.render_on": "3D: ON",
+  "screen.smartbuilder.ponder.render_off": "3D: OFF",
+  "screen.smartbuilder.ponder.chat_focus_banner": "Chat Focus Mode (3D Render OFF) | Inner %dx%dx%d | Diff: %d",
 
   "screen.smartbuilder.master_wand.title": "Master Builder Wand · 6-Face Bounds",
   "screen.smartbuilder.master_wand.subtitle": "Set outward face distances (blocks) from the selected center:",

@@ -84,6 +84,7 @@ public class PonderSessionState {
     public float panY = 0.0f;
     public boolean showOuterContext = true;
     public boolean diffOnlyMode = false;
+    public boolean previewRenderEnabled = true;
     public int layerSliceMaxY;
 
     private PonderSessionState(SelectionBox outerBox, SelectionBox innerBox, boolean soloMode, boolean masterMode, @Nullable Level level) {
@@ -211,6 +212,11 @@ public class PonderSessionState {
                         if (!(Minecraft.getInstance().screen instanceof PonderPreviewScreen)) {
                             fut.complete(new PonderCaptureCoordinator.CaptureResult(
                                     moduleId, candidateVersion, preset, 45f, 28f, 1f, null, "Ponder 窗口未打开"));
+                            return;
+                        }
+                        if (!previewRenderEnabled) {
+                            fut.complete(new PonderCaptureCoordinator.CaptureResult(
+                                    moduleId, candidateVersion, preset, 45f, 28f, 1f, null, "3D 预览渲染已关闭（专注对话模式）"));
                             return;
                         }
                         compiledMasterBlocks = new HashMap<>(previewInnerBlocks);
