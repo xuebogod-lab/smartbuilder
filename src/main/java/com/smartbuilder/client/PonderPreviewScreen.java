@@ -112,11 +112,26 @@ public class PonderPreviewScreen extends Screen {
     private Button layerAllButton;
     private Button resetViewButton;
 
-    // Settings widgets
+    // Settings widgets & combo-box dropdown state
+    private enum SettingsDropdown { NONE, MODEL, REASONING }
+
     private EditBox endpointInput;
     private EditBox apiKeyInput;
+    private Button fetchModelsButton;
     private EditBox modelInput;
+    private Button modelDropdownButton;
+    private EditBox reasoningInput;
+    private Button reasoningDropdownButton;
     private Button saveSettingsButton;
+
+    private SettingsDropdown activeDropdown = SettingsDropdown.NONE;
+    private int dropdownScroll = 0;
+    private boolean filterModelDropdown = false;
+    private boolean fetchingModels = false;
+    private String modelsStatusText = "";
+    private int modelsStatusColor = 0xFF9EB4CC;
+    @Nullable
+    private OpenAiArchitectClient.ProviderCatalog cachedProviderCatalog = null;
 
     public PonderPreviewScreen(SelectionBox outerBox, SelectionBox innerBox, boolean soloMode, boolean masterMode) {
         this(outerBox, innerBox, soloMode, masterMode, null, null);
@@ -469,27 +484,64 @@ public class PonderPreviewScreen extends Screen {
         promptInput.setMaxLength(512);
         promptInput.setHint(promptHint);
 
-        // API Settings inputs
+        // API Settings inputs (compact layout + provider model fetcher + editable combo-boxes)
         int sx = panelX + 8;
         int sw = panelW - 16;
-        int sy = panelY + 46;
-        endpointInput = addRenderableWidget(new EditBox(this.font, sx, sy, sw, 20,
+        int sy = panelY + 26;
+        int dropBtnW = 20;
+        int comboW = Math.max(40, sw - dropBtnW - 2);
+
+        endpointInput = addRenderableWidget(new EditBox(this.font, sx, sy + 10, sw, 16,
                 Component.translatable("screen.smartbuilder.ponder.label_endpoint")));
         endpointInput.setMaxLength(256);
         endpointInput.setValue(SmartBuilderConfig.CLIENT.apiEndpoint.get());
         endpointInput.setHint(Component.translatable("screen.smartbuilder.ponder.hint_endpoint"));
 
-        apiKeyInput = addRenderableWidget(new EditBox(this.font, sx, sy + 44, sw, 20,
+        apiKeyInput = addRenderableWidget(new EditBox(this.font, sx, sy + 40, sw, 16,
                 Component.translatable("screen.smartbuilder.ponder.label_apikey")));
         apiKeyInput.setMaxLength(256);
         apiKeyInput.setValue(SmartBuilderConfig.CLIENT.apiKey.get());
         apiKeyInput.setHint(Component.translatable("screen.smartbuilder.ponder.hint_apikey"));
 
-        modelInput = addRenderableWidget(new EditBox(this.font, sx, sy + 88, sw, 20,
+        cachedProviderCatalog = OpenAiArchitectClient.getCachedCatalog(endpointInput.getValue());
+        if (cachedProviderCatalog != null && !cachedProviderCatalog.models().isEmpty()) {
+            modelsStatusText = Component.translatable("screen.smartbuilder.ponder.models_loaded",
+                    cachedProviderCatalog.models().size()).getString();
+            modelsStatusColor = 0xFF7CE8A4;
+        }
+
+        fetchModelsButton = addRenderableWidget(Button.builder(
+                fetchModelsBtnLabel(),
+                b -> triggerFetchProviderModels(false)
+        ).bounds(sx, sy + 60, sw, 17).build());
+
+        modelInput = addRenderableWidget(new EditBox(this.font, sx, sy + 91, comboW, 16,
                 Component.translatable("screen.smartbuilder.ponder.label_model")));
         modelInput.setMaxLength(128);
         modelInput.setValue(SmartBuilderConfig.CLIENT.modelName.get());
         modelInput.setHint(Component.translatable("screen.smartbuilder.ponder.hint_model"));
+        modelInput.setResponder(v -> {
+            if (activeDropdown == SettingsDropdown.MODEL) {
+                filterModelDropdown = true;
+                dropdownScroll = 0;
+            }
+        });
+
+        modelDropdownButton = addRenderableWidget(Button.builder(
+                Component.literal("▾"),
+                b -> toggleSettingsDropdown(SettingsDropdown.MODEL)
+        ).bounds(sx + comboW + 2, sy + 91, dropBtnW, 16).build());
+
+        reasoningInput = addRenderableWidget(new EditBox(this.font, sx, sy + 121, comboW, 16,
+                Component.translatable("screen.smartbuilder.ponder.label_reasoning")));
+        reasoningInput.setMaxLength(64);
+        reasoningInput.setValue(SmartBuilderConfig.CLIENT.reasoningEffort.get());
+        reasoningInput.setHint(Component.translatable("screen.smartbuilder.ponder.hint_reasoning"));
+
+        reasoningDropdownButton = addRenderableWidget(Button.builder(
+                Component.literal("▾"),
+                b -> toggleSettingsDropdown(SettingsDropdown.REASONING)
+        ).bounds(sx + comboW + 2, sy + 121, dropBtnW, 16).build());
 
         saveSettingsButton = addRenderableWidget(Button.builder(
                 Component.translatable("screen.smartbuilder.ponder.save_settings"),
@@ -497,13 +549,15 @@ public class PonderPreviewScreen extends Screen {
                     SmartBuilderConfig.CLIENT.apiEndpoint.set(endpointInput.getValue().trim());
                     SmartBuilderConfig.CLIENT.apiKey.set(apiKeyInput.getValue().trim());
                     SmartBuilderConfig.CLIENT.modelName.set(modelInput.getValue().trim());
+                    SmartBuilderConfig.CLIENT.reasoningEffort.set(reasoningInput.getValue().trim());
                     SmartBuilderConfig.CLIENT_SPEC.save();
                     session.chatLog.add(Component.translatable("screen.smartbuilder.ponder.settings_saved")
                             .withStyle(ChatFormatting.GREEN));
+                    activeDropdown = SettingsDropdown.NONE;
                     showingSettings = false;
                     updatePanelVisibility();
                 }
-        ).bounds(sx, sy + 120, sw, 20).build());
+        ).bounds(sx, sy + 154, sw, 18).build());
 
         updatePanelVisibility();
         updateActionButtonsActive();
@@ -530,12 +584,162 @@ public class PonderPreviewScreen extends Screen {
 
         endpointInput.visible = showingSettings;
         apiKeyInput.visible = showingSettings;
+        fetchModelsButton.visible = showingSettings;
         modelInput.visible = showingSettings;
+        modelDropdownButton.visible = showingSettings;
+        reasoningInput.visible = showingSettings;
+        reasoningDropdownButton.visible = showingSettings;
         saveSettingsButton.visible = showingSettings;
+        if (!showingSettings) {
+            activeDropdown = SettingsDropdown.NONE;
+        }
+        updateDropdownButtonArrows();
 
         settingsToggleButton.setMessage(showingSettings
                 ? Component.translatable("screen.smartbuilder.ponder.back_chat")
                 : Component.translatable("screen.smartbuilder.ponder.api_settings"));
+    }
+
+    private Component fetchModelsBtnLabel() {
+        if (fetchingModels) {
+            return Component.translatable("screen.smartbuilder.ponder.fetching_models");
+        }
+        if (cachedProviderCatalog != null && !cachedProviderCatalog.models().isEmpty()) {
+            return Component.translatable("screen.smartbuilder.ponder.refresh_models",
+                    cachedProviderCatalog.models().size());
+        }
+        return Component.translatable("screen.smartbuilder.ponder.fetch_models");
+    }
+
+    private void updateDropdownButtonArrows() {
+        if (modelDropdownButton != null) {
+            modelDropdownButton.setMessage(Component.literal(activeDropdown == SettingsDropdown.MODEL ? "▴" : "▾"));
+        }
+        if (reasoningDropdownButton != null) {
+            reasoningDropdownButton.setMessage(Component.literal(activeDropdown == SettingsDropdown.REASONING ? "▴" : "▾"));
+        }
+    }
+
+    private void toggleSettingsDropdown(SettingsDropdown target) {
+        if (activeDropdown == target) {
+            activeDropdown = SettingsDropdown.NONE;
+            updateDropdownButtonArrows();
+            return;
+        }
+        if (target == SettingsDropdown.MODEL
+                && (cachedProviderCatalog == null || cachedProviderCatalog.models().isEmpty())
+                && !fetchingModels) {
+            triggerFetchProviderModels(true);
+            return;
+        }
+        activeDropdown = target;
+        dropdownScroll = 0;
+        filterModelDropdown = false;
+        updateDropdownButtonArrows();
+    }
+
+    private void triggerFetchProviderModels(boolean openModelDropdownOnSuccess) {
+        if (fetchingModels) return;
+        String ep = endpointInput != null ? endpointInput.getValue().trim() : "";
+        String key = apiKeyInput != null ? apiKeyInput.getValue().trim() : "";
+        if (ep.isEmpty()) {
+            modelsStatusText = Component.translatable("screen.smartbuilder.ponder.models_empty_endpoint").getString();
+            modelsStatusColor = 0xFFFF7070;
+            return;
+        }
+
+        fetchingModels = true;
+        modelsStatusText = Component.translatable("screen.smartbuilder.ponder.fetching_models").getString();
+        modelsStatusColor = 0xFFF5D76E;
+        if (fetchModelsButton != null) {
+            fetchModelsButton.active = false;
+            fetchModelsButton.setMessage(fetchModelsBtnLabel());
+        }
+
+        OpenAiArchitectClient.fetchProviderModels(ep, key).whenComplete((catalog, err) ->
+                Minecraft.getInstance().execute(() -> {
+                    fetchingModels = false;
+                    if (fetchModelsButton != null) {
+                        fetchModelsButton.active = true;
+                    }
+                    if (err != null) {
+                        Throwable cause = err.getCause() != null ? err.getCause() : err;
+                        modelsStatusText = Component.translatable("screen.smartbuilder.ponder.models_fetch_failed",
+                                cause.getMessage() != null ? cause.getMessage() : "Error").getString();
+                        modelsStatusColor = 0xFFFF7070;
+                    } else if (catalog.models().isEmpty()) {
+                        cachedProviderCatalog = catalog;
+                        modelsStatusText = Component.translatable("screen.smartbuilder.ponder.models_none_found").getString();
+                        modelsStatusColor = 0xFFF5D76E;
+                    } else {
+                        cachedProviderCatalog = catalog;
+                        modelsStatusText = Component.translatable("screen.smartbuilder.ponder.models_loaded",
+                                catalog.models().size()).getString();
+                        modelsStatusColor = 0xFF7CE8A4;
+                        if (openModelDropdownOnSuccess && showingSettings) {
+                            activeDropdown = SettingsDropdown.MODEL;
+                            dropdownScroll = 0;
+                            filterModelDropdown = false;
+                        }
+                    }
+                    if (fetchModelsButton != null) {
+                        fetchModelsButton.setMessage(fetchModelsBtnLabel());
+                    }
+                    updateDropdownButtonArrows();
+                })
+        );
+    }
+
+    private List<String> getActiveDropdownItems() {
+        if (activeDropdown == SettingsDropdown.MODEL) {
+            if (cachedProviderCatalog == null || cachedProviderCatalog.models().isEmpty()) {
+                return List.of();
+            }
+            String filter = (filterModelDropdown && modelInput != null)
+                    ? modelInput.getValue().trim().toLowerCase(java.util.Locale.ROOT) : "";
+            List<String> out = new ArrayList<>();
+            for (OpenAiArchitectClient.ProviderModelInfo info : cachedProviderCatalog.models()) {
+                if (filter.isEmpty() || info.id().toLowerCase(java.util.Locale.ROOT).contains(filter)) {
+                    out.add(info.id());
+                }
+            }
+            return out;
+        }
+        if (activeDropdown == SettingsDropdown.REASONING) {
+            String curModel = modelInput != null ? modelInput.getValue().trim() : "";
+            return OpenAiArchitectClient.getReasoningOptionsForModel(cachedProviderCatalog, curModel);
+        }
+        return List.of();
+    }
+
+    private record DropdownRect(int x, int y, int w, int h, int itemH, int visibleRows) {
+        boolean contains(double mx, double my) {
+            return mx >= x && mx <= x + w && my >= y && my <= y + h;
+        }
+    }
+
+    @Nullable
+    private DropdownRect computeActiveDropdownRect(int itemCount) {
+        if (!showingSettings || activeDropdown == SettingsDropdown.NONE) return null;
+        EditBox anchor = activeDropdown == SettingsDropdown.MODEL ? modelInput : reasoningInput;
+        if (anchor == null) return null;
+
+        int x = panelX + 8;
+        int w = panelW - 16;
+        int itemH = 13;
+        int desiredRows = Math.max(1, Math.min(7, itemCount));
+        int desiredH = desiredRows * itemH + 4;
+
+        int belowY = anchor.getY() + anchor.getHeight() + 1;
+        int spaceBelow = (panelY + panelH - 4) - belowY;
+        int spaceAbove = (anchor.getY() - 1) - (panelY + 24);
+
+        boolean openDown = spaceBelow >= desiredH || spaceBelow >= spaceAbove;
+        int availH = Math.max(itemH + 4, openDown ? spaceBelow : spaceAbove);
+        int visibleRows = Math.max(1, Math.min(desiredRows, (availH - 4) / itemH));
+        int h = visibleRows * itemH + 4;
+        int y = openDown ? belowY : (anchor.getY() - 1 - h);
+        return new DropdownRect(x, y, w, h, itemH, visibleRows);
     }
 
     private Component contextBtnLabel() {
@@ -696,6 +900,11 @@ public class PonderPreviewScreen extends Screen {
 
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+        if (showingSettings && activeDropdown != SettingsDropdown.NONE && keyCode == GLFW.GLFW_KEY_ESCAPE) {
+            activeDropdown = SettingsDropdown.NONE;
+            updateDropdownButtonArrows();
+            return true;
+        }
         if (!showingSettings && promptInput.isFocused() && (keyCode == GLFW.GLFW_KEY_ENTER || keyCode == GLFW.GLFW_KEY_KP_ENTER)) {
             sendShapePromptToAi();
             return true;
@@ -705,6 +914,47 @@ public class PonderPreviewScreen extends Screen {
 
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if (showingSettings && activeDropdown != SettingsDropdown.NONE && button == 0) {
+            List<String> items = getActiveDropdownItems();
+            DropdownRect rect = computeActiveDropdownRect(Math.max(1, items.size()));
+            if (rect != null && rect.contains(mouseX, mouseY)) {
+                int maxScroll = Math.max(0, items.size() - rect.visibleRows());
+                dropdownScroll = Math.max(0, Math.min(dropdownScroll, maxScroll));
+                int relY = (int) mouseY - (rect.y() + 2);
+                int row = relY / rect.itemH();
+                int idx = dropdownScroll + row;
+                if (idx >= 0 && idx < items.size()) {
+                    String chosen = items.get(idx);
+                    if (activeDropdown == SettingsDropdown.MODEL) {
+                        modelInput.setValue(chosen);
+                        modelInput.moveCursorToStart(false);
+                        // Notify if the chosen model exposes provider-specific reasoning efforts
+                        if (cachedProviderCatalog != null) {
+                            OpenAiArchitectClient.ProviderModelInfo info = cachedProviderCatalog.findModel(chosen);
+                            if (info != null && !info.reasoningEfforts().isEmpty()) {
+                                modelsStatusText = Component.translatable("screen.smartbuilder.ponder.reasoning_provider_opts",
+                                        String.join("/", info.reasoningEfforts())).getString();
+                                modelsStatusColor = 0xFF7CE8FF;
+                            }
+                        }
+                    } else if (activeDropdown == SettingsDropdown.REASONING) {
+                        reasoningInput.setValue(chosen);
+                    }
+                }
+                activeDropdown = SettingsDropdown.NONE;
+                updateDropdownButtonArrows();
+                return true;
+            }
+            // Click outside dropdown -> close it unless clicking its own toggle button (which toggles cleanly)
+            boolean onModelToggle = modelDropdownButton != null && modelDropdownButton.isMouseOver(mouseX, mouseY);
+            boolean onReasonToggle = reasoningDropdownButton != null && reasoningDropdownButton.isMouseOver(mouseX, mouseY);
+            boolean onModelBox = activeDropdown == SettingsDropdown.MODEL && modelInput != null && modelInput.isMouseOver(mouseX, mouseY);
+            boolean onReasonBox = activeDropdown == SettingsDropdown.REASONING && reasoningInput != null && reasoningInput.isMouseOver(mouseX, mouseY);
+            if (!onModelToggle && !onReasonToggle && !onModelBox && !onReasonBox) {
+                activeDropdown = SettingsDropdown.NONE;
+                updateDropdownButtonArrows();
+            }
+        }
         if (super.mouseClicked(mouseX, mouseY, button)) {
             return true;
         }
@@ -750,6 +1000,16 @@ public class PonderPreviewScreen extends Screen {
 
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+        if (showingSettings && activeDropdown != SettingsDropdown.NONE) {
+            List<String> items = getActiveDropdownItems();
+            DropdownRect rect = computeActiveDropdownRect(Math.max(1, items.size()));
+            if (rect != null && rect.contains(mouseX, mouseY)) {
+                int maxScroll = Math.max(0, items.size() - rect.visibleRows());
+                int delta = scrollY > 0 ? -1 : 1;
+                dropdownScroll = Math.max(0, Math.min(maxScroll, dropdownScroll + delta));
+                return true;
+            }
+        }
         if (isInsideViewport(mouseX, mouseY)) {
             session.camZoom = Math.max(0.35f, Math.min(4.0f, session.camZoom * (scrollY > 0 ? 1.12f : 0.89f)));
             return true;
@@ -819,6 +1079,10 @@ public class PonderPreviewScreen extends Screen {
 
         super.render(graphics, mouseX, mouseY, partialTick);
 
+        if (showingSettings && activeDropdown != SettingsDropdown.NONE) {
+            renderSettingsDropdownOverlay(graphics, mouseX, mouseY);
+        }
+
         if (pendingCaptureScreenshot) {
             pendingCaptureScreenshot = false;
             performViewportScreenshotCapture();
@@ -847,10 +1111,107 @@ public class PonderPreviewScreen extends Screen {
 
     private void renderSettingsLabels(GuiGraphics graphics) {
         int sx = panelX + 8;
-        int sy = panelY + 34;
-        graphics.drawString(this.font, Component.translatable("screen.smartbuilder.ponder.label_endpoint"), sx, sy, 0xFFE2ECF8, false);
-        graphics.drawString(this.font, Component.translatable("screen.smartbuilder.ponder.label_apikey"), sx, sy + 44, 0xFFE2ECF8, false);
-        graphics.drawString(this.font, Component.translatable("screen.smartbuilder.ponder.label_model"), sx, sy + 88, 0xFFE2ECF8, false);
+        int sw = panelW - 16;
+        int sy = panelY + 26;
+
+        graphics.drawString(this.font, Component.translatable("screen.smartbuilder.ponder.settings_panel_title"),
+                sx, panelY + 9, 0xFFF5D76E, false);
+        graphics.drawString(this.font, Component.translatable("screen.smartbuilder.ponder.label_endpoint"),
+                sx, sy, 0xFFE2ECF8, false);
+        graphics.drawString(this.font, Component.translatable("screen.smartbuilder.ponder.label_apikey"),
+                sx, sy + 30, 0xFFE2ECF8, false);
+        graphics.drawString(this.font, Component.translatable("screen.smartbuilder.ponder.label_model"),
+                sx, sy + 81, 0xFFE2ECF8, false);
+        graphics.drawString(this.font, Component.translatable("screen.smartbuilder.ponder.label_reasoning"),
+                sx, sy + 111, 0xFFE2ECF8, false);
+
+        if (modelsStatusText != null && !modelsStatusText.isEmpty()) {
+            String clipped = this.font.plainSubstrByWidth(modelsStatusText, sw);
+            graphics.drawString(this.font, clipped, sx, sy + 141, modelsStatusColor, false);
+        }
+    }
+
+    private void renderSettingsDropdownOverlay(GuiGraphics graphics, int mouseX, int mouseY) {
+        List<String> items = getActiveDropdownItems();
+        DropdownRect rect = computeActiveDropdownRect(Math.max(1, items.size()));
+        if (rect == null) return;
+
+        int maxScroll = Math.max(0, items.size() - rect.visibleRows());
+        dropdownScroll = Math.max(0, Math.min(dropdownScroll, maxScroll));
+
+        String currentVal = activeDropdown == SettingsDropdown.MODEL
+                ? (modelInput != null ? modelInput.getValue().trim() : "")
+                : (reasoningInput != null ? reasoningInput.getValue().trim() : "");
+
+        graphics.pose().pushPose();
+        graphics.pose().translate(0.0f, 0.0f, 400.0f);
+
+        // Solid dark backdrop + bright cyan/purple outline
+        graphics.fill(rect.x(), rect.y(), rect.x() + rect.w(), rect.y() + rect.h(), 0xFA0E1522);
+        graphics.renderOutline(rect.x(), rect.y(), rect.w(), rect.h(), 0xFF6BB5FF);
+
+        if (items.isEmpty()) {
+            Component emptyLabel = Component.translatable("screen.smartbuilder.ponder.dropdown_no_match");
+            graphics.drawString(this.font, emptyLabel, rect.x() + 5, rect.y() + 4, 0xFF9EB4CC, false);
+        } else {
+            int scrollbarW = maxScroll > 0 ? 5 : 0;
+            int textMaxW = rect.w() - 10 - scrollbarW;
+
+            for (int r = 0; r < rect.visibleRows(); r++) {
+                int idx = dropdownScroll + r;
+                if (idx >= items.size()) break;
+                String rawVal = items.get(idx);
+                int rowY = rect.y() + 2 + r * rect.itemH();
+                boolean hovered = mouseX >= rect.x() + 1 && mouseX <= rect.x() + rect.w() - 1 - scrollbarW
+                        && mouseY >= rowY && mouseY < rowY + rect.itemH();
+                boolean selected = rawVal.equalsIgnoreCase(currentVal);
+
+                if (hovered) {
+                    graphics.fill(rect.x() + 1, rowY, rect.x() + rect.w() - 1 - scrollbarW, rowY + rect.itemH(), 0xFF284366);
+                } else if (selected) {
+                    graphics.fill(rect.x() + 1, rowY, rect.x() + rect.w() - 1 - scrollbarW, rowY + rect.itemH(), 0xFF1C2D45);
+                }
+
+                String display = formatDropdownItemLabel(activeDropdown, rawVal);
+                if (selected) {
+                    display = "✓ " + display;
+                }
+                String clipped = this.font.plainSubstrByWidth(display, textMaxW);
+                int color = hovered ? 0xFFFFFFFF : (selected ? 0xFF7CE8FF : 0xFFD9E6F2);
+                graphics.drawString(this.font, clipped, rect.x() + 5, rowY + 3, color, false);
+            }
+
+            if (maxScroll > 0) {
+                int trackX = rect.x() + rect.w() - 4;
+                int trackTop = rect.y() + 2;
+                int trackH = rect.h() - 4;
+                graphics.fill(trackX, trackTop, trackX + 2, trackTop + trackH, 0x663A506B);
+                int thumbH = Math.max(10, (int) (trackH * ((float) rect.visibleRows() / items.size())));
+                float ratio = (float) dropdownScroll / maxScroll;
+                int thumbY = trackTop + (int) ((trackH - thumbH) * ratio);
+                graphics.fill(trackX, thumbY, trackX + 2, thumbY + thumbH, 0xDD7CE8FF);
+            }
+        }
+
+        graphics.pose().popPose();
+    }
+
+    private String formatDropdownItemLabel(SettingsDropdown kind, String rawVal) {
+        if (kind == SettingsDropdown.REASONING) {
+            if (rawVal.isEmpty()) {
+                return Component.translatable("screen.smartbuilder.ponder.reasoning_default").getString();
+            }
+            return switch (rawVal.toLowerCase(java.util.Locale.ROOT)) {
+                case "none" -> Component.translatable("screen.smartbuilder.ponder.reasoning_none").getString();
+                case "minimal" -> Component.translatable("screen.smartbuilder.ponder.reasoning_minimal").getString();
+                case "low" -> Component.translatable("screen.smartbuilder.ponder.reasoning_low").getString();
+                case "medium" -> Component.translatable("screen.smartbuilder.ponder.reasoning_medium").getString();
+                case "high" -> Component.translatable("screen.smartbuilder.ponder.reasoning_high").getString();
+                case "xhigh" -> Component.translatable("screen.smartbuilder.ponder.reasoning_xhigh").getString();
+                default -> rawVal;
+            };
+        }
+        return rawVal;
     }
 
     private void renderChatHistory(GuiGraphics graphics) {

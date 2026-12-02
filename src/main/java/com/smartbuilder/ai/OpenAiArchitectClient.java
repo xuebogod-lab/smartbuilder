@@ -1,6 +1,7 @@
 package com.smartbuilder.ai;
 
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.smartbuilder.ai.VoxelScriptEngine.BlockShape;
@@ -18,12 +19,16 @@ import java.net.HttpURLConnection;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -423,6 +428,203 @@ public class OpenAiArchitectClient {
                 .thenApply(LlmCallResult::content);
     }
 
+    public static final List<String> DEFAULT_REASONING_EFFORTS =
+            List.of("", "minimal", "low", "medium", "high", "xhigh", "none");
+
+    public record ProviderModelInfo(String id, List<String> reasoningEfforts) {}
+
+    public record ProviderCatalog(String modelsEndpoint, List<ProviderModelInfo> models) {
+        @Nullable
+        public ProviderModelInfo findModel(String id) {
+            if (id == null || id.isBlank()) return null;
+            String needle = id.trim();
+            for (ProviderModelInfo m : models) {
+                if (m.id().equalsIgnoreCase(needle)) return m;
+            }
+            return null;
+        }
+    }
+
+    private static final Map<String, ProviderCatalog> PROVIDER_CATALOG_CACHE = new ConcurrentHashMap<>();
+
+    @Nullable
+    public static ProviderCatalog getCachedCatalog(String rawEndpoint) {
+        String key = normalizeModelsEndpoint(rawEndpoint);
+        return key.isEmpty() ? null : PROVIDER_CATALOG_CACHE.get(key);
+    }
+
+    public static List<String> getReasoningOptionsForModel(@Nullable ProviderCatalog catalog, String modelId) {
+        if (catalog != null) {
+            ProviderModelInfo info = catalog.findModel(modelId);
+            if (info != null && !info.reasoningEfforts().isEmpty()) {
+                LinkedHashSet<String> opts = new LinkedHashSet<>();
+                opts.add(""); // Always allow Default (omit parameter)
+                opts.addAll(info.reasoningEfforts());
+                return List.copyOf(opts);
+            }
+        }
+        return DEFAULT_REASONING_EFFORTS;
+    }
+
+    public static String normalizeModelsEndpoint(String raw) {
+        if (raw == null) return "";
+        String cleaned = raw.trim();
+        while (cleaned.endsWith("/")) {
+            cleaned = cleaned.substring(0, cleaned.length() - 1);
+        }
+        if (cleaned.isEmpty()) return "";
+        String lower = cleaned.toLowerCase(Locale.ROOT);
+        if (lower.endsWith("/models")) {
+            return cleaned;
+        }
+        if (lower.endsWith("/chat/completions")) {
+            cleaned = cleaned.substring(0, cleaned.length() - "/chat/completions".length());
+            return cleaned + "/models";
+        }
+        if (lower.endsWith("/completions")) {
+            cleaned = cleaned.substring(0, cleaned.length() - "/completions".length());
+            return cleaned + "/models";
+        }
+        try {
+            URI uri = URI.create(cleaned);
+            String path = uri.getPath();
+            if (path == null || path.isEmpty() || "/".equals(path)) {
+                return cleaned + "/v1/models";
+            }
+            return cleaned + "/models";
+        } catch (IllegalArgumentException ignored) {
+            return cleaned + "/models";
+        }
+    }
+
+    public static CompletableFuture<ProviderCatalog> fetchProviderModels(String rawEndpoint, String rawApiKey) {
+        String modelsUrl = normalizeModelsEndpoint(rawEndpoint);
+        String apiKey = rawApiKey != null ? rawApiKey.trim() : "";
+        if (modelsUrl.isEmpty()) {
+            return CompletableFuture.failedFuture(new IllegalStateException("API 地址为空，请先填写 API 地址"));
+        }
+
+        return CompletableFuture.supplyAsync(() -> {
+            HttpURLConnection conn = null;
+            try {
+                SmartBuilderDebugLog.logInfo("Fetching provider models from " + modelsUrl);
+                conn = (HttpURLConnection) URI.create(modelsUrl).toURL().openConnection();
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(15_000);
+                conn.setReadTimeout(15_000);
+                conn.setRequestProperty("Accept", "application/json");
+                if (!apiKey.isEmpty()) {
+                    conn.setRequestProperty("Authorization", "Bearer " + apiKey);
+                }
+
+                int status = conn.getResponseCode();
+                if (status < 200 || status >= 300) {
+                    String errBody = readAllUtf8(conn.getErrorStream());
+                    SmartBuilderDebugLog.logSection("MODELS HTTP ERROR " + status, errBody);
+                    throw new RuntimeException("HTTP " + status + ": " + truncate(errBody, 160));
+                }
+
+                String body = readAllUtf8(conn.getInputStream());
+                ProviderCatalog catalog = parseModelsResponse(modelsUrl, body);
+                PROVIDER_CATALOG_CACHE.put(modelsUrl, catalog);
+                SmartBuilderDebugLog.logInfo("Fetched " + catalog.models().size() + " models from " + modelsUrl);
+                return catalog;
+            } catch (Throwable t) {
+                SmartBuilderDebugLog.logError("Failed to fetch provider models", t);
+                throw (t instanceof RuntimeException re) ? re : new RuntimeException(t.getMessage(), t);
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }, IO_EXECUTOR);
+    }
+
+    public static ProviderCatalog parseModelsResponse(String modelsEndpoint, String jsonBody) {
+        String trimmed = jsonBody != null ? jsonBody.trim() : "";
+        JsonElement root;
+        try {
+            root = JsonParser.parseString(trimmed);
+        } catch (Throwable parseErr) {
+            throw new RuntimeException("模型列表接口返回了非 JSON 内容（" + modelsEndpoint + "）：" + truncate(trimmed, 100));
+        }
+
+        JsonArray arr = null;
+        if (root.isJsonArray()) {
+            arr = root.getAsJsonArray();
+        } else if (root.isJsonObject()) {
+            JsonObject obj = root.getAsJsonObject();
+            if (obj.has("data") && obj.get("data").isJsonArray()) {
+                arr = obj.getAsJsonArray("data");
+            } else if (obj.has("models") && obj.get("models").isJsonArray()) {
+                arr = obj.getAsJsonArray("models");
+            }
+        }
+        if (arr == null) {
+            throw new RuntimeException("模型列表 JSON 缺少 data/models 数组");
+        }
+
+        Map<String, ProviderModelInfo> byId = new LinkedHashMap<>();
+        for (JsonElement el : arr) {
+            if (el.isJsonPrimitive() && el.getAsJsonPrimitive().isString()) {
+                String id = el.getAsString().trim();
+                if (!id.isEmpty()) {
+                    byId.putIfAbsent(id, new ProviderModelInfo(id, List.of()));
+                }
+            } else if (el.isJsonObject()) {
+                JsonObject mObj = el.getAsJsonObject();
+                String id = "";
+                if (mObj.has("id") && mObj.get("id").isJsonPrimitive()) {
+                    id = mObj.get("id").getAsString().trim();
+                } else if (mObj.has("name") && mObj.get("name").isJsonPrimitive()) {
+                    id = mObj.get("name").getAsString().trim();
+                }
+                if (id.isEmpty()) continue;
+                List<String> efforts = extractReasoningEfforts(mObj);
+                byId.put(id, new ProviderModelInfo(id, efforts));
+            }
+        }
+
+        List<ProviderModelInfo> sorted = new ArrayList<>(byId.values());
+        sorted.sort(Comparator.comparing(m -> m.id().toLowerCase(Locale.ROOT)));
+        return new ProviderCatalog(modelsEndpoint, List.copyOf(sorted));
+    }
+
+    private static List<String> extractReasoningEfforts(JsonObject modelObj) {
+        LinkedHashSet<String> efforts = new LinkedHashSet<>();
+        String[] directArrayKeys = {
+                "supported_reasoning_efforts",
+                "reasoning_efforts",
+                "reasoning_effort_levels",
+                "thinking_levels",
+                "supported_thinking_levels",
+                "effort_levels"
+        };
+        for (String key : directArrayKeys) {
+            collectStringArray(modelObj.get(key), efforts);
+        }
+        String[] nestedObjKeys = {"reasoning", "thinking", "capabilities", "metadata"};
+        String[] subArrayKeys = {"efforts", "supported_efforts", "reasoning_efforts", "levels", "values", "enum"};
+        for (String objKey : nestedObjKeys) {
+            JsonElement nested = modelObj.get(objKey);
+            if (nested != null && nested.isJsonObject()) {
+                JsonObject nObj = nested.getAsJsonObject();
+                for (String subKey : subArrayKeys) {
+                    collectStringArray(nObj.get(subKey), efforts);
+                }
+            }
+        }
+        return List.copyOf(efforts);
+    }
+
+    private static void collectStringArray(@Nullable JsonElement el, Set<String> out) {
+        if (el == null || !el.isJsonArray()) return;
+        for (JsonElement item : el.getAsJsonArray()) {
+            if (item != null && item.isJsonPrimitive()) {
+                String v = item.getAsString().trim();
+                if (!v.isEmpty()) out.add(v);
+            }
+        }
+    }
+
     public static String normalizeChatCompletionsEndpoint(String raw) {
         if (raw == null) return "";
         String cleaned = raw.trim();
@@ -459,6 +661,7 @@ public class OpenAiArchitectClient {
         String rawEndpoint = SmartBuilderConfig.CLIENT.apiEndpoint.get().trim();
         String apiKey = SmartBuilderConfig.CLIENT.apiKey.get().trim();
         String model = SmartBuilderConfig.CLIENT.modelName.get().trim();
+        String reasoningEffort = SmartBuilderConfig.CLIENT.reasoningEffort.get().trim();
         double temperature = SmartBuilderConfig.CLIENT.temperature.get();
         int timeoutSec = SmartBuilderConfig.CLIENT.requestTimeoutSeconds.get();
 
@@ -473,6 +676,12 @@ public class OpenAiArchitectClient {
         JsonObject payload = new JsonObject();
         payload.addProperty("model", model);
         payload.addProperty("temperature", temperature);
+        if (!reasoningEffort.isEmpty()
+                && !"default".equalsIgnoreCase(reasoningEffort)
+                && !"默认".equals(reasoningEffort)) {
+            payload.addProperty("reasoning_effort", reasoningEffort);
+            SmartBuilderDebugLog.logInfo("Using reasoning_effort=" + reasoningEffort);
+        }
         payload.addProperty("stream", true);
         JsonObject streamOpts = new JsonObject();
         streamOpts.addProperty("include_usage", true);

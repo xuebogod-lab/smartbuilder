@@ -452,4 +452,36 @@ class MasterArchitectAgentTest {
         assertEquals("https://api.openai.com/v1/chat/completions",
                 OpenAiArchitectClient.normalizeChatCompletionsEndpoint("https://api.openai.com/v1/chat/completions"));
     }
+
+    @Test
+    void normalizesModelsEndpointAndParsesProviderModelsAndReasoningEfforts() {
+        assertEquals("https://api.smallice.xyz/v1/models",
+                OpenAiArchitectClient.normalizeModelsEndpoint("https://api.smallice.xyz/v1"));
+        assertEquals("https://api.smallice.xyz/v1/models",
+                OpenAiArchitectClient.normalizeModelsEndpoint("https://api.smallice.xyz/v1/chat/completions"));
+        assertEquals("https://api.deepseek.com/v1/models",
+                OpenAiArchitectClient.normalizeModelsEndpoint("https://api.deepseek.com"));
+        assertEquals("https://api.openai.com/v1/models",
+                OpenAiArchitectClient.normalizeModelsEndpoint("https://api.openai.com/v1/models"));
+
+        String providerJson = """
+                {
+                  "object": "list",
+                  "data": [
+                    {"id": "gpt-6.2-sol", "supported_reasoning_efforts": ["low", "medium", "high", "xhigh"]},
+                    {"id": "deepseek-chat"},
+                    {"id": "claude-sonnet-4", "reasoning": {"efforts": ["none", "low", "high"]}}
+                  ]
+                }
+                """;
+        OpenAiArchitectClient.ProviderCatalog catalog = OpenAiArchitectClient.parseModelsResponse(
+                "https://api.smallice.xyz/v1/models", providerJson);
+        assertEquals(3, catalog.models().size());
+        assertEquals(List.of("", "low", "medium", "high", "xhigh"),
+                OpenAiArchitectClient.getReasoningOptionsForModel(catalog, "gpt-6.2-sol"));
+        assertEquals(List.of("", "none", "low", "high"),
+                OpenAiArchitectClient.getReasoningOptionsForModel(catalog, "claude-sonnet-4"));
+        assertEquals(OpenAiArchitectClient.DEFAULT_REASONING_EFFORTS,
+                OpenAiArchitectClient.getReasoningOptionsForModel(catalog, "deepseek-chat"));
+    }
 }

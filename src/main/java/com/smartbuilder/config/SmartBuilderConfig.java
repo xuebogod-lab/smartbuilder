@@ -24,6 +24,7 @@ public class SmartBuilderConfig {
         public final ModConfigSpec.ConfigValue<String> apiEndpoint;
         public final ModConfigSpec.ConfigValue<String> apiKey;
         public final ModConfigSpec.ConfigValue<String> modelName;
+        public final ModConfigSpec.ConfigValue<String> reasoningEffort;
         public final ModConfigSpec.DoubleValue temperature;
         public final ModConfigSpec.IntValue requestTimeoutSeconds;
         public final ModConfigSpec.IntValue masterAgentMaxApiCalls;
@@ -48,6 +49,10 @@ public class SmartBuilderConfig {
             modelName = builder
                     .comment("Model identifier (e.g. gpt-4o-mini, deepseek-chat, gemini-2.0-flash, qwen2.5-coder)")
                     .define("modelName", "gpt-4o-mini");
+
+            reasoningEffort = builder
+                    .comment("Optional AI reasoning effort sent as reasoning_effort (e.g. minimal, low, medium, high, xhigh, none, or custom). Leave empty for provider default.")
+                    .define("reasoningEffort", "");
 
             temperature = builder
                     .comment("Sampling temperature for architectural generation")
