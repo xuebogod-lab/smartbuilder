@@ -19,6 +19,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -422,20 +423,51 @@ public class OpenAiArchitectClient {
                 .thenApply(LlmCallResult::content);
     }
 
+    public static String normalizeChatCompletionsEndpoint(String raw) {
+        if (raw == null) return "";
+        String cleaned = raw.trim();
+        while (cleaned.endsWith("/")) {
+            cleaned = cleaned.substring(0, cleaned.length() - 1);
+        }
+        if (cleaned.isEmpty()) return "";
+        try {
+            URI uri = URI.create(cleaned);
+            String path = uri.getPath();
+            String lowerPath = path != null ? path.toLowerCase(Locale.ROOT) : "";
+            if (lowerPath.endsWith("/chat/completions") || lowerPath.endsWith("/completions")) {
+                return cleaned;
+            }
+            if (lowerPath.isEmpty() || "/".equals(lowerPath)) {
+                return cleaned + "/v1/chat/completions";
+            }
+            return cleaned + "/chat/completions";
+        } catch (IllegalArgumentException ignored) {
+            String lower = cleaned.toLowerCase(Locale.ROOT);
+            if (lower.endsWith("/chat/completions") || lower.endsWith("/completions")) {
+                return cleaned;
+            }
+            return cleaned + "/chat/completions";
+        }
+    }
+
     private CompletableFuture<LlmCallResult> sendChatCompletionDetailed(
             List<ChatMessage> priorMessages,
             String userText,
             @Nullable String screenshotBase64,
             @Nullable Consumer<String> progressCallback
     ) {
-        String endpoint = SmartBuilderConfig.CLIENT.apiEndpoint.get().trim();
+        String rawEndpoint = SmartBuilderConfig.CLIENT.apiEndpoint.get().trim();
         String apiKey = SmartBuilderConfig.CLIENT.apiKey.get().trim();
         String model = SmartBuilderConfig.CLIENT.modelName.get().trim();
         double temperature = SmartBuilderConfig.CLIENT.temperature.get();
         int timeoutSec = SmartBuilderConfig.CLIENT.requestTimeoutSeconds.get();
 
-        if (endpoint.isEmpty()) {
+        if (rawEndpoint.isEmpty()) {
             return CompletableFuture.failedFuture(new IllegalStateException("API Endpoint is empty. Configure it in API Settings."));
+        }
+        final String endpoint = normalizeChatCompletionsEndpoint(rawEndpoint);
+        if (!endpoint.equals(rawEndpoint)) {
+            SmartBuilderDebugLog.logInfo("Normalized API endpoint: " + rawEndpoint + " -> " + endpoint);
         }
 
         JsonObject payload = new JsonObject();
@@ -601,8 +633,15 @@ public class OpenAiArchitectClient {
                 }
 
                 // Non-streaming JSON fallback
-                String respBody = rawFallback.toString();
-                JsonObject body = JsonParser.parseString(respBody).getAsJsonObject();
+                String respBody = rawFallback.toString().trim();
+                JsonObject body;
+                try {
+                    body = JsonParser.parseString(respBody).getAsJsonObject();
+                } catch (Throwable parseErr) {
+                    SmartBuilderDebugLog.logSection("NON-JSON HTTP 200 RESPONSE (" + endpoint + ")", truncate(respBody, 600));
+                    throw new RuntimeException("API 返回了非 JSON 内容（请检查 API 地址是否为有效的 OpenAI Chat Completions 接口，当前请求: "
+                            + endpoint + "，返回预览: " + truncate(respBody, 120) + "）");
+                }
                 if (body.has("usage") && body.get("usage").isJsonObject()) {
                     JsonObject u = body.getAsJsonObject("usage");
                     if (u.has("prompt_tokens") && !u.get("prompt_tokens").isJsonNull()) {

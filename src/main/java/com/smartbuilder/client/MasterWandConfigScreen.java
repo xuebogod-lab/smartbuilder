@@ -26,8 +26,9 @@ import net.neoforged.neoforge.network.PacketDistributor;
 public class MasterWandConfigScreen extends Screen {
 
     private static final int PANEL_W = 324;
-    private static final int PANEL_H = 248;
-    private static final int TAB_H = 22;
+    private static final int PANEL_H = 204;
+    private static final int TAB_H = 18;
+    private static final int TAB_GAP = 3;
 
     private final InteractionHand wandHand;
     private MasterWandData currentData;
@@ -58,10 +59,10 @@ public class MasterWandConfigScreen extends Screen {
     @Override
     protected void init() {
         super.init();
-        int totalH = TAB_H + 4 + PANEL_H;
+        int totalH = TAB_H + TAB_GAP + PANEL_H;
         this.leftPos = (this.width - PANEL_W) / 2;
-        int tabsY = (this.height - totalH) / 2;
-        this.topPos = tabsY + TAB_H + 4;
+        int tabsY = Math.max(4, (this.height - totalH) / 2);
+        this.topPos = tabsY + TAB_H + TAB_GAP;
 
         // Top 2-Page Tab Switcher
         int tabW = (PANEL_W - 4) / 2;
@@ -79,22 +80,22 @@ public class MasterWandConfigScreen extends Screen {
         int col1X = leftPos + 88;
         int col2X = leftPos + 236;
         int boxW = 64;
-        int boxH = 18;
+        int boxH = 16;
 
         // Row 1: X Axis (+X East, -X West)
-        eastInput = createIntBox(col1X, topPos + 46, boxW, boxH, currentData.eastPosX());
-        westInput = createIntBox(col2X, topPos + 46, boxW, boxH, currentData.westNegX());
+        eastInput = createIntBox(col1X, topPos + 36, boxW, boxH, currentData.eastPosX());
+        westInput = createIntBox(col2X, topPos + 36, boxW, boxH, currentData.westNegX());
 
         // Row 2: Y Axis (+Y Up, -Y Down)
-        upInput = createIntBox(col1X, topPos + 72, boxW, boxH, currentData.upPosY());
-        downInput = createIntBox(col2X, topPos + 72, boxW, boxH, currentData.downNegY());
+        upInput = createIntBox(col1X, topPos + 57, boxW, boxH, currentData.upPosY());
+        downInput = createIntBox(col2X, topPos + 57, boxW, boxH, currentData.downNegY());
 
         // Row 3: Z Axis (+Z South, -Z North)
-        southInput = createIntBox(col1X, topPos + 98, boxW, boxH, currentData.southPosZ());
-        northInput = createIntBox(col2X, topPos + 98, boxW, boxH, currentData.northNegZ());
+        southInput = createIntBox(col1X, topPos + 78, boxW, boxH, currentData.southPosZ());
+        northInput = createIntBox(col2X, topPos + 78, boxW, boxH, currentData.northNegZ());
 
         // Row 4: Outer Margin + Mode toggles
-        outerMarginInput = createIntBox(leftPos + 104, topPos + 128, 44, boxH, currentData.outerMargin());
+        outerMarginInput = createIntBox(leftPos + 104, topPos + 100, 44, boxH, currentData.outerMargin());
 
         addRenderableWidget(Button.builder(
                 getSoloLabel(),
@@ -103,7 +104,7 @@ public class MasterWandConfigScreen extends Screen {
                     b.setMessage(getSoloLabel());
                     errorMessage = "";
                 }
-        ).bounds(leftPos + 156, topPos + 128, 82, 18).build());
+        ).bounds(leftPos + 156, topPos + 100, 82, 16).build());
 
         addRenderableWidget(Button.builder(
                 getBoundsLabel(),
@@ -111,21 +112,22 @@ public class MasterWandConfigScreen extends Screen {
                     showBounds = !showBounds;
                     b.setMessage(getBoundsLabel());
                 }
-        ).bounds(leftPos + 242, topPos + 128, 70, 18).build());
+        ).bounds(leftPos + 242, topPos + 100, 70, 16).build());
 
         // Bottom Buttons: Save Bounds & Switch to Page 2 (3D Ponder Preview)
+        int btnY = topPos + PANEL_H - 27;
         addRenderableWidget(Button.builder(
                 Component.translatable("screen.smartbuilder.master_machine.save"),
                 b -> {
                     commitBoundsToWand();
                     this.onClose();
                 }
-        ).bounds(leftPos + 14, topPos + PANEL_H - 30, 118, 20).build());
+        ).bounds(leftPos + 14, btnY, 118, 19).build());
 
         addRenderableWidget(Button.builder(
                 Component.translatable("screen.smartbuilder.master_wand.enter_preview"),
                 b -> switchToPreviewPage()
-        ).bounds(leftPos + 140, topPos + PANEL_H - 30, 170, 20).build());
+        ).bounds(leftPos + 140, btnY, 170, 19).build());
     }
 
     private EditBox createIntBox(int x, int y, int w, int h, int initialValue) {
@@ -220,30 +222,30 @@ public class MasterWandConfigScreen extends Screen {
         // Panel body (Obsidian + Purple/Gold Nether Star trim)
         graphics.fill(leftPos, topPos, leftPos + PANEL_W, topPos + PANEL_H, 0xF5181524);
         graphics.renderOutline(leftPos, topPos, PANEL_W, PANEL_H, 0xFFB87BFF);
-        graphics.fill(leftPos + 1, topPos + 1, leftPos + PANEL_W - 1, topPos + 24, 0xFF281D3D);
+        graphics.fill(leftPos + 1, topPos + 1, leftPos + PANEL_W - 1, topPos + 19, 0xFF281D3D);
 
         // Title & Center Coordinates
         BlockPos origin = currentData.center().orElse(BlockPos.ZERO);
-        graphics.drawString(this.font, this.title, leftPos + 10, topPos + 8, 0xFFF5D76E, false);
+        graphics.drawString(this.font, this.title, leftPos + 10, topPos + 5, 0xFFF5D76E, false);
         String originStr = String.format("(%d, %d, %d)", origin.getX(), origin.getY(), origin.getZ());
-        graphics.drawString(this.font, originStr, leftPos + PANEL_W - this.font.width(originStr) - 10, topPos + 8, 0xFFCDB4FF, false);
+        graphics.drawString(this.font, originStr, leftPos + PANEL_W - this.font.width(originStr) - 10, topPos + 5, 0xFFCDB4FF, false);
 
         // Subtitle instruction
         graphics.drawString(this.font,
                 Component.translatable("screen.smartbuilder.master_wand.subtitle"),
-                leftPos + 12, topPos + 30, 0xFFB9B5C9, false);
+                leftPos + 12, topPos + 23, 0xFFB9B5C9, false);
 
         // 6 Face Labels (Color-coded by RGB axes)
-        graphics.drawString(this.font, Component.translatable("screen.smartbuilder.master_machine.east"), leftPos + 14, topPos + 51, 0xFFFF6E6E, false);
-        graphics.drawString(this.font, Component.translatable("screen.smartbuilder.master_machine.west"), leftPos + 164, topPos + 51, 0xFFFF9E9E, false);
+        graphics.drawString(this.font, Component.translatable("screen.smartbuilder.master_machine.east"), leftPos + 14, topPos + 40, 0xFFFF6E6E, false);
+        graphics.drawString(this.font, Component.translatable("screen.smartbuilder.master_machine.west"), leftPos + 164, topPos + 40, 0xFFFF9E9E, false);
 
-        graphics.drawString(this.font, Component.translatable("screen.smartbuilder.master_machine.up"), leftPos + 14, topPos + 77, 0xFFFFE766, false);
-        graphics.drawString(this.font, Component.translatable("screen.smartbuilder.master_machine.down"), leftPos + 164, topPos + 77, 0xFFD9C77A, false);
+        graphics.drawString(this.font, Component.translatable("screen.smartbuilder.master_machine.up"), leftPos + 14, topPos + 61, 0xFFFFE766, false);
+        graphics.drawString(this.font, Component.translatable("screen.smartbuilder.master_machine.down"), leftPos + 164, topPos + 61, 0xFFD9C77A, false);
 
-        graphics.drawString(this.font, Component.translatable("screen.smartbuilder.master_machine.south"), leftPos + 14, topPos + 103, 0xFF6BB5FF, false);
-        graphics.drawString(this.font, Component.translatable("screen.smartbuilder.master_machine.north"), leftPos + 164, topPos + 103, 0xFFA6D1FF, false);
+        graphics.drawString(this.font, Component.translatable("screen.smartbuilder.master_machine.south"), leftPos + 14, topPos + 82, 0xFF6BB5FF, false);
+        graphics.drawString(this.font, Component.translatable("screen.smartbuilder.master_machine.north"), leftPos + 164, topPos + 82, 0xFFA6D1FF, false);
 
-        graphics.drawString(this.font, Component.translatable("screen.smartbuilder.master_machine.outer_margin"), leftPos + 14, topPos + 133, 0xFFD8B8FF, false);
+        graphics.drawString(this.font, Component.translatable("screen.smartbuilder.master_machine.outer_margin"), leftPos + 14, topPos + 104, 0xFFD8B8FF, false);
 
         // Live Bounding Box Volume Readout
         SelectionBox inner = MasterWandData.computeInnerBox(origin, east(), west(), up(), down(), south(), north());
@@ -251,30 +253,30 @@ public class MasterWandConfigScreen extends Screen {
         int maxInner = SmartBuilderConfig.COMMON.masterMaxInnerVolume.get();
         int maxOuter = SmartBuilderConfig.COMMON.masterMaxOuterVolume.get();
 
-        int infoY = topPos + 156;
-        graphics.fill(leftPos + 12, infoY, leftPos + PANEL_W - 12, infoY + 52, 0xCC100E18);
-        graphics.renderOutline(leftPos + 12, infoY, PANEL_W - 24, 52, 0xFF4B3D68);
+        int infoY = topPos + 122;
+        graphics.fill(leftPos + 12, infoY, leftPos + PANEL_W - 12, infoY + 48, 0xCC100E18);
+        graphics.renderOutline(leftPos + 12, infoY, PANEL_W - 24, 48, 0xFF4B3D68);
 
         int innerColor = inner.volume() > maxInner ? 0xFFFF6060 : 0xFFF5D76E;
         graphics.drawString(this.font,
                 Component.translatable("screen.smartbuilder.master_machine.inner_info",
                         inner.sizeX(), inner.sizeY(), inner.sizeZ(), inner.volume(), maxInner),
-                leftPos + 18, infoY + 8, innerColor, false);
+                leftPos + 18, infoY + 6, innerColor, false);
 
         int outerColor = (!soloMode && outer.volume() > maxOuter) ? 0xFFFF6060 : 0xFFD5A6FF;
         Component outerInfo = soloMode
                 ? Component.translatable("screen.smartbuilder.master_machine.outer_info_solo")
                 : Component.translatable("screen.smartbuilder.master_machine.outer_info",
                         outer.sizeX(), outer.sizeY(), outer.sizeZ(), outer.volume(), maxOuter);
-        graphics.drawString(this.font, outerInfo, leftPos + 18, infoY + 23, outerColor, false);
+        graphics.drawString(this.font, outerInfo, leftPos + 18, infoY + 19, outerColor, false);
 
         if (!errorMessage.isEmpty()) {
             graphics.drawString(this.font, Component.literal(errorMessage).withStyle(ChatFormatting.RED),
-                    leftPos + 18, infoY + 38, 0xFFFF6060, false);
+                    leftPos + 18, infoY + 33, 0xFFFF6060, false);
         } else {
             graphics.drawString(this.font,
                     Component.translatable("screen.smartbuilder.master_machine.axis_hint"),
-                    leftPos + 18, infoY + 38, 0xFF8C86A0, false);
+                    leftPos + 18, infoY + 33, 0xFF8C86A0, false);
         }
     }
 

@@ -433,29 +433,41 @@ public class PonderPreviewScreen extends Screen {
                 b -> toggleOrCaptureScreenshot()
         ).bounds(panelX + 6, row2Y, panelW - 12, 18).build());
 
-        // Action row 1: [阶段1: 造型/修改] [阶段2: AI涂装]
+        // Action row 1: Master Mode uses a single unified "Send" button (painting is automated);
+        // Lite Mode retains 2-step [Shape / Edit] + [AI Paint].
         int row1Y = row2Y - 21;
-        sendShapeButton = addRenderableWidget(Button.builder(
-                Component.translatable("screen.smartbuilder.ponder.send_shape"),
-                b -> sendShapePromptToAi()
-        ).bounds(panelX + 6, row1Y, halfW, 18).build());
+        if (session.masterMode) {
+            sendShapeButton = addRenderableWidget(Button.builder(
+                    Component.translatable("screen.smartbuilder.ponder.master_send"),
+                    b -> sendShapePromptToAi()
+            ).bounds(panelX + 6, row1Y, panelW - 12, 18).build());
+            paintButton = null;
+        } else {
+            sendShapeButton = addRenderableWidget(Button.builder(
+                    Component.translatable("screen.smartbuilder.ponder.send_shape"),
+                    b -> sendShapePromptToAi()
+            ).bounds(panelX + 6, row1Y, halfW, 18).build());
 
-        paintButton = addRenderableWidget(Button.builder(
-                Component.translatable("screen.smartbuilder.ponder.send_paint"),
-                b -> sendPaintPromptToAi()
-        ).bounds(panelX + 10 + halfW, row1Y, panelW - 16 - halfW, 18).build());
+            paintButton = addRenderableWidget(Button.builder(
+                    Component.translatable("screen.smartbuilder.ponder.send_paint"),
+                    b -> sendPaintPromptToAi()
+            ).bounds(panelX + 10 + halfW, row1Y, panelW - 16 - halfW, 18).build());
+        }
 
         // Prompt input box
+        Component promptHint = Component.translatable(session.masterMode
+                ? "screen.smartbuilder.ponder.master_prompt_hint"
+                : "screen.smartbuilder.ponder.prompt_hint");
         promptInput = addRenderableWidget(new EditBox(
                 this.font,
                 panelX + 6,
                 row1Y - 22,
                 panelW - 12,
                 19,
-                Component.translatable("screen.smartbuilder.ponder.prompt_hint")
+                promptHint
         ));
         promptInput.setMaxLength(512);
-        promptInput.setHint(Component.translatable("screen.smartbuilder.ponder.prompt_hint"));
+        promptInput.setHint(promptHint);
 
         // API Settings inputs
         int sx = panelX + 8;
@@ -507,7 +519,9 @@ public class PonderPreviewScreen extends Screen {
     private void updatePanelVisibility() {
         promptInput.visible = !showingSettings;
         sendShapeButton.visible = !showingSettings;
-        paintButton.visible = !showingSettings;
+        if (paintButton != null) {
+            paintButton.visible = !showingSettings && !session.masterMode;
+        }
         captureButton.visible = !showingSettings;
         createBlueprintButton.visible = !showingSettings;
         exportLitematicButton.visible = !showingSettings;
@@ -941,22 +955,41 @@ public class PonderPreviewScreen extends Screen {
             );
             poseStack.popPose();
         }
+        // Flush opaque/cutout blocks first so translucent inner boundary walls depth-sort accurately
+        bufferSource.endBatch();
 
-        // Draw outer (cyan) and inner (green) wireframes + RGB orientation axes at inner origin
+        AABB innerAabb = new AABB(
+                innerBox.min().getX(), innerBox.min().getY(), innerBox.min().getZ(),
+                innerBox.max().getX() + 1, innerBox.max().getY() + 1, innerBox.max().getZ() + 1
+        ).inflate(0.01);
+
+        float ir = session.masterMode ? 1.0f : 0.25f;
+        float ig = session.masterMode ? 0.82f : 1.0f;
+        float ib = session.masterMode ? 0.18f : 0.35f;
+
+        // Draw translucent inner-ring boundary walls during interactive player viewing
+        // (skipped during automated AI vision screenshot capture so reviews see untinted architecture)
+        if (agentReq == null) {
+            VertexConsumer wallQuads = bufferSource.getBuffer(RenderType.debugStructureQuads());
+            SelectionRenderer.renderTranslucentWalls(poseStack, wallQuads, innerAabb, ir, ig, ib, 0.11f, 0.05f);
+            bufferSource.endBatch(RenderType.debugStructureQuads());
+        }
+
+        // Draw outer (cyan/purple) and inner (gold/green) wireframes + RGB orientation axes at inner origin
         VertexConsumer lineConsumer = bufferSource.getBuffer(RenderType.lines());
         if (session.showOuterContext) {
             AABB outerAabb = new AABB(
                     outerBox.min().getX(), outerBox.min().getY(), outerBox.min().getZ(),
                     outerBox.max().getX() + 1, outerBox.max().getY() + 1, outerBox.max().getZ() + 1
             );
-            LevelRenderer.renderLineBox(poseStack, lineConsumer, outerAabb, 0.2f, 0.85f, 1.0f, 0.55f);
+            if (session.masterMode) {
+                LevelRenderer.renderLineBox(poseStack, lineConsumer, outerAabb, 0.85f, 0.35f, 1.0f, 0.55f);
+            } else {
+                LevelRenderer.renderLineBox(poseStack, lineConsumer, outerAabb, 0.2f, 0.85f, 1.0f, 0.55f);
+            }
         }
 
-        AABB innerAabb = new AABB(
-                innerBox.min().getX(), innerBox.min().getY(), innerBox.min().getZ(),
-                innerBox.max().getX() + 1, innerBox.max().getY() + 1, innerBox.max().getZ() + 1
-        ).inflate(0.01);
-        LevelRenderer.renderLineBox(poseStack, lineConsumer, innerAabb, 0.25f, 1.0f, 0.35f, 0.95f);
+        LevelRenderer.renderLineBox(poseStack, lineConsumer, innerAabb, ir, ig, ib, 0.95f);
 
         // X (Red = East), Y (Yellow = Up), Z (Blue = South) compass guide lines at inner origin
         float ox = innerBox.min().getX();

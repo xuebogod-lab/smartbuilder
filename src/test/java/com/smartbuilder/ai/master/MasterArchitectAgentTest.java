@@ -440,4 +440,16 @@ class MasterArchitectAgentTest {
         assertTrue(resB.pendingModulesWithReasons().containsKey("m2"), "Unfinished module m2 must be listed with stop reason");
         assertFalse(resB.compiledBlocks().isEmpty(), "Accepted m1 compiled blocks must remain available for preview & blueprint");
     }
+
+    @Test
+    void normalizesOpenAiBaseEndpointsToChatCompletions() {
+        assertEquals("https://api.smallice.xyz/v1/chat/completions",
+                OpenAiArchitectClient.normalizeChatCompletionsEndpoint("https://api.smallice.xyz/v1"));
+        assertEquals("https://api.smallice.xyz/v1/chat/completions",
+                OpenAiArchitectClient.normalizeChatCompletionsEndpoint("https://api.smallice.xyz/v1/"));
+        assertEquals("https://api.deepseek.com/v1/chat/completions",
+                OpenAiArchitectClient.normalizeChatCompletionsEndpoint("https://api.deepseek.com"));
+        assertEquals("https://api.openai.com/v1/chat/completions",
+                OpenAiArchitectClient.normalizeChatCompletionsEndpoint("https://api.openai.com/v1/chat/completions"));
+    }
 }

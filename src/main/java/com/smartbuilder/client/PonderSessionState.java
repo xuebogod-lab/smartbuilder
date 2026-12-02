@@ -177,7 +177,9 @@ public class PonderSessionState {
     public void startShapeRequest(String prompt, @Nullable String screenshotBase64) {
         if (isThinking) return;
 
-        String prefix = screenshotBase64 != null ? "[造型+图] > " : "[造型] > ";
+        String prefix = masterMode
+                ? (screenshotBase64 != null ? "[大师+图] > " : "[大师] > ")
+                : (screenshotBase64 != null ? "[造型+图] > " : "[造型] > ");
         lastLineWasStream = false;
         chatLog.add(Component.literal(prefix + prompt).withStyle(ChatFormatting.WHITE));
         isThinking = true;
@@ -302,9 +304,14 @@ public class PonderSessionState {
     private void applyShapePlan(OpenAiArchitectClient.ShapePlan plan) {
         if (plan.scriptResult().voxels().isEmpty()
                 && (plan.compiledBlocks() == null || plan.compiledBlocks().isEmpty())) {
-            String warn = "警告：AI 脚本执行后生成了 0 个有效方块（越界丢弃 "
-                    + plan.scriptResult().outOfBoundsCount() + " 个，未知函数 "
-                    + plan.scriptResult().unknownFunctions() + "）";
+            String warn;
+            if (masterMode && plan.summary() != null && !plan.summary().isBlank()) {
+                warn = "大师建筑 Agent 未能生成方块：" + plan.summary();
+            } else {
+                warn = "警告：AI 脚本执行后生成了 0 个有效方块（越界丢弃 "
+                        + plan.scriptResult().outOfBoundsCount() + " 个，未知函数 "
+                        + plan.scriptResult().unknownFunctions() + "）";
+            }
             chatLog.add(Component.literal(warn).withStyle(ChatFormatting.RED));
             notifyGameChat(warn, ChatFormatting.RED);
             return;
