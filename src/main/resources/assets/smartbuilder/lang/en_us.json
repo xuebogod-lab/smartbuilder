@@ -52,7 +52,7 @@
   "screen.smartbuilder.ponder.welcome_master": "★ Master Architect Agent Active (Chief Plan -> Rhino Modules & Terrain Fit -> Family Paint -> Ponder Visual Review)",
   "screen.smartbuilder.ponder.viewport_header": "%s | Diff: %d | Layer: %d/%d",
   "screen.smartbuilder.ponder.compass_legend": "Axes: Red +X(E)  Yellow +Y(Up)  Blue +Z(S)",
-  "screen.smartbuilder.ponder.mouse_hint": "Left-Drag: Orbit | Right-Drag: Pan | Scroll: Zoom",
+  "screen.smartbuilder.ponder.mouse_hint": "Left-Drag: Orbit | Right-Drag: Pan | Scroll: Zoom at Cursor",
   "screen.smartbuilder.ponder.ai_panel_title": "AI Architect",
   "screen.smartbuilder.ponder.welcome": "Loaded Outer %dx%dx%d and Inner %dx%dx%d.",
   "screen.smartbuilder.ponder.welcome_solo": "Solo Build Mode: Inner %dx%dx%d only (no environment context).",

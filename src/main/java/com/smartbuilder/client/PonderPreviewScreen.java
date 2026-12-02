@@ -42,6 +42,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.neoforged.neoforge.network.PacketDistributor;
 import org.jetbrains.annotations.Nullable;
+import org.joml.Vector3f;
 import org.lwjgl.glfw.GLFW;
 
 import java.util.ArrayList;
@@ -1129,8 +1130,17 @@ public class PonderPreviewScreen extends Screen {
                 return true;
             }
         }
-        if (isInsideViewport(mouseX, mouseY)) {
-            session.camZoom = Math.max(0.35f, Math.min(4.0f, session.camZoom * (scrollY > 0 ? 1.12f : 0.89f)));
+        if (isInsideViewport(mouseX, mouseY) && scrollY != 0.0) {
+            SelectionBox focusBox = session.showOuterContext ? outerBox : innerBox;
+            float maxZoom = Math.max(4.0f, 48.0f / basePreviewScale(focusBox));
+            float oldZoom = session.camZoom;
+            float newZoom = (float) Math.clamp(oldZoom * Math.pow(1.12, scrollY), 0.35, maxZoom);
+            float ratio = newZoom / oldZoom;
+            double cursorX = mouseX - viewportCenterX();
+            double cursorY = mouseY - viewportCenterY();
+            session.panX = (float) (cursorX + (session.panX - cursorX) * ratio);
+            session.panY = (float) (cursorY + (session.panY - cursorY) * ratio);
+            session.camZoom = newZoom;
             return true;
         }
         if (!showingSettings && isInsideChatBox(mouseX, mouseY)) {
@@ -1391,6 +1401,19 @@ public class PonderPreviewScreen extends Screen {
         }
     }
 
+    private float viewportCenterX() {
+        return vpX + vpW * 0.5f;
+    }
+
+    private float viewportCenterY() {
+        return vpY + (vpH - 36) * 0.52f;
+    }
+
+    private float basePreviewScale(SelectionBox box) {
+        int longestSide = Math.max(box.sizeX(), Math.max(box.sizeY(), box.sizeZ()));
+        return Math.max(1, Math.min(vpW, vpH - 72)) * 0.54f / longestSide;
+    }
+
     private void renderPonder3DScene(GuiGraphics graphics) {
         graphics.enableScissor(vpX + 1, vpY + 22, vpX + vpW - 1, vpY + vpH - 46);
 
@@ -1401,16 +1424,15 @@ public class PonderPreviewScreen extends Screen {
         float maxDim = Math.max(1, Math.max(focusBox.sizeX(), Math.max(focusBox.sizeY(), focusBox.sizeZ())));
         float yaw = session.camYaw;
         float pitch = session.camPitch;
-        float zoom = session.camZoom;
-        float panX = session.panX;
-        float panY = session.panY;
-
-        float scale = (Math.min(vpW, vpH - 72) * 0.54f) / maxDim * zoom;
-        float viewportCenterY = vpY + (vpH - 36) * 0.52f;
+        float scale = basePreviewScale(focusBox) * session.camZoom;
+        // Keep depth ordering inside the viewport's GUI layers at high zoom. Only compress camera-space Z.
+        float diagonal = new Vector3f(focusBox.sizeX() + 16, focusBox.sizeY() + 16, focusBox.sizeZ() + 16).length();
+        float depthCompensation = Math.min(1.0f, 600.0f / (diagonal * scale));
 
         PoseStack poseStack = graphics.pose();
         poseStack.pushPose();
-        poseStack.translate(vpX + vpW * 0.5f + panX, viewportCenterY + panY, 450.0f);
+        poseStack.translate(viewportCenterX() + session.panX, viewportCenterY() + session.panY, 450.0f);
+        poseStack.last().pose().scale(1.0f, 1.0f, depthCompensation);
         poseStack.scale(scale, -scale, scale);
         poseStack.mulPose(Axis.XP.rotationDegrees(pitch));
         poseStack.mulPose(Axis.YP.rotationDegrees(yaw));

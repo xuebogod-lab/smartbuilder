@@ -52,7 +52,7 @@
   "screen.smartbuilder.ponder.welcome_master": "★ 已启用大师建筑 Agent（总图规划 → 模块白模与地形体检 → 同系列材质编译 → Ponder 定点视觉验收）",
   "screen.smartbuilder.ponder.viewport_header": "%s | 差异方块：%d | 切片层：%d/%d",
   "screen.smartbuilder.ponder.compass_legend": "轴向：红+X(东)  黄+Y(上)  蓝+Z(南)",
-  "screen.smartbuilder.ponder.mouse_hint": "左键拖拽旋转 | 右键拖拽平移 | 滚轮缩放",
+  "screen.smartbuilder.ponder.mouse_hint": "左键拖拽旋转 | 右键拖拽平移 | 滚轮向光标缩放",
   "screen.smartbuilder.ponder.ai_panel_title": "AI 建筑师对话",
   "screen.smartbuilder.ponder.welcome": "已加载选区：外圈 %dx%dx%d，内圈 %dx%dx%d。",
   "screen.smartbuilder.ponder.welcome_solo": "单独建筑模式：仅内圈 %dx%dx%d（不参考外部环境，自由构筑）。",
