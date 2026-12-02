@@ -90,17 +90,11 @@ Editable projects are stored in `<gameDir>/smartbuilder/projects/`. Individual r
 
 ## AI Configuration
 
-Configure in-game via **Mods → SmartBuilder → Config** or the **API Config** button inside the 3D Preview screen. Supports any OpenAI-compatible Chat Completions endpoint:
-
-| Provider | API Endpoint | Example Model |
-| :--- | :--- | :--- |
-| **DeepSeek** | `https://api.deepseek.com/v1/chat/completions` | `deepseek-chat` / `deepseek-reasoner` |
-| **OpenAI** | `https://api.openai.com/v1/chat/completions` | `gpt-4o-mini` / `gpt-4o` |
-| **Local Ollama** | `http://localhost:11434/v1/chat/completions` | `qwen2.5-coder:14b` *(API Key optional)* |
-| **Gemini (OpenAI Compat)** | `https://generativelanguage.googleapis.com/v1beta/openai/chat/completions` | `gemini-2.0-flash` |
+Configure in-game via **Mods → SmartBuilder → Config** or the **API Config** button inside the 3D Preview screen. Supports any OpenAI-compatible Chat Completions endpoint.
 
 - Config files: `<gameDir>/config/smartbuilder-client.toml` & `smartbuilder-common.toml`
 - Debug log: `<gameDir>/logs/smartbuilder-debug.log`
+- Agent data lives in `<gameDir>/smartbuilder/projects/` for editable projects and `<gameDir>/smartbuilder/work/<task-id>/` for task files.
 - Exported schematics: `<gameDir>/schematics/*.litematic`
 
 ---

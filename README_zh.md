@@ -90,10 +90,11 @@ Agent 通过 Rhino 运行程序化脚本生成白模，再按部位从自然方�
 
 ## AI 接口配置
 
-可在游戏菜单 **「模组 → SmartBuilder → 配置」** 或 3D 预览窗右上角 **「API 配置」** 中直接填写，支持任意 OpenAI 兼容接口：
+可在游戏菜单 **「模组 → SmartBuilder → 配置」** 或 3D 预览窗右上角 **「API 配置」** 中直接填写，支持任意 OpenAI 兼容接口。
 
 - 配置文件路径：`<游戏运行目录>/config/smartbuilder-client.toml` 与 `smartbuilder-common.toml`
 - 调试日志路径：`<游戏运行目录>/logs/smartbuilder-debug.log`
+- Agent 的可编辑项目保存在 `<游戏运行目录>/smartbuilder/projects/`，每次任务的工作文件保存在 `<游戏运行目录>/smartbuilder/work/<任务 ID>/`。
 - 导出投影路径：`<游戏运行目录>/schematics/*.litematic`
 
 ---
