@@ -477,6 +477,7 @@ public final class ModuleGeometryValidator {
         // Seed BFS from:
         // 1) All upstream input anchors referenced by this module
         // 2) Exterior original-ground columns around the module perimeter
+        // 3) Dry dock landings that can be reached from an adjacent open water column
         Set<BlockPos> visited = new HashSet<>();
         Queue<BlockPos> q = new ArrayDeque<>();
 
@@ -497,11 +498,19 @@ public final class ModuleGeometryValidator {
                 if (g == TerrainSnapshot.NO_KNOWN_SUPPORT || terrain.isWater(x, z)) continue;
                 BlockPos foot = new BlockPos(x, g + 1, z);
                 if (foot.getY() >= 0 && foot.getY() < innerBox.sizeY() - 1
+                        && isStandableAt(x, g, z, composite, terrain)
                         && findHeadroomBlocker(foot, composite) == null) {
                     if (visited.add(foot)) q.add(foot);
                 }
             }
         }
+
+        for (MasterPlan.AnchorSpec anchor : measuredAnchors.values()) {
+            if (!isBoatLandingRole(anchor.role())) continue;
+            BlockPos foot = anchor.toLocalPos();
+            if (canLandFromWater(foot, composite, terrain) && visited.add(foot)) q.add(foot);
+        }
+        boolean hasAccessStart = !q.isEmpty();
 
         int[][] h4 = {{1,0},{-1,0},{0,1},{0,-1}};
         while (!q.isEmpty()) {
@@ -533,12 +542,33 @@ public final class ModuleGeometryValidator {
                 if (!reached) {
                     issues.add(new GeometryIssue("UNREACHABLE_ENTRANCE",
                             "Walkable anchor '" + anchor.name() + "' at " + target.toShortString()
-                                    + " is not reachable by Minecraft walking rules (step up<=1, drop<=3, headroom>=2) from ground/upstream access.",
+                                    + " is not reachable by walking (step up<=1, drop<=3, headroom>=2) from ground, upstream access or a usable boat landing."
+                                    + (hasAccessStart ? " Check the connection from the available access points."
+                                    : " No usable start was found. On an island, provide a dry dock_landing beside open water."),
                             target));
                 }
             }
         }
         return visited.size();
+    }
+
+    private static boolean canLandFromWater(BlockPos foot, Map<BlockPos, TaggedVoxel> composite, TerrainSnapshot terrain) {
+        int x = foot.getX(), y = foot.getY(), z = foot.getZ();
+        if (y <= terrain.waterSurfaceY(x, z)
+                || !isStandableAt(x, y - 1, z, composite, terrain)
+                || findHeadroomBlocker(foot, composite) != null) return false;
+
+        for (Direction direction : Direction.Plane.HORIZONTAL) {
+            BlockPos neighbor = foot.relative(direction);
+            int waterY = terrain.waterSurfaceY(neighbor.getX(), neighbor.getZ());
+            // Require a deck at, or at most one block above, the adjacent water block's top.
+            if (waterY == TerrainSnapshot.NO_KNOWN_SUPPORT || y - waterY < 1 || y - waterY > 2) continue;
+            BlockPos water = new BlockPos(neighbor.getX(), waterY, neighbor.getZ());
+            TaggedVoxel overlay = composite.get(water);
+            if ((overlay == null || overlay.shape() == BlockShape.WATER)
+                    && findHeadroomBlocker(water.above(), composite) == null) return true;
+        }
+        return false;
     }
 
     private static boolean isNearVisited(BlockPos target, Set<BlockPos> visited) {
@@ -594,10 +624,15 @@ public final class ModuleGeometryValidator {
                 || t.contains("platform") || t.contains("terrain") || t.contains("mound");
     }
 
+    private static boolean isBoatLandingRole(String role) {
+        return "dock_landing".equalsIgnoreCase(role) || "boat_landing".equalsIgnoreCase(role)
+                || "harbor_landing".equalsIgnoreCase(role);
+    }
+
     static boolean isWalkableAnchorRole(String role) {
         if (role == null) return false;
         String r = role.toLowerCase(Locale.ROOT);
-        return r.contains("threshold") || r.contains("entrance") || r.contains("gate")
+        return isBoatLandingRole(r) || r.contains("threshold") || r.contains("entrance") || r.contains("gate")
                 || r.contains("road") || r.contains("bridge") || r.contains("terrace")
                 || r.contains("stair") || r.contains("passage") || r.contains("dock") || r.contains("walkway");
     }

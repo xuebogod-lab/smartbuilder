@@ -6,6 +6,7 @@ import com.smartbuilder.ai.WorldContextExtractor;
 import com.smartbuilder.data.SelectionBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.tags.FluidTags;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 import org.jetbrains.annotations.Nullable;
@@ -100,7 +101,7 @@ public final class TerrainSnapshot {
                 int waterLocalY = NO_KNOWN_SUPPORT;
                 for (int wy = scanMaxWy; wy >= Math.max(innerBox.min().getY(), gWy + 1); wy--) {
                     BlockState s = level.getBlockState(new BlockPos(wx, wy, wz));
-                    if (!s.getFluidState().isEmpty()) {
+                    if (s.getFluidState().is(FluidTags.WATER)) {
                         waterLocalY = wy - innerBox.min().getY();
                         break;
                     }

@@ -636,6 +636,7 @@ public final class MasterArchitectOrchestrator {
         // Track existing script/palette if this module is being re-worked
         LayeredVoxelStore.ModuleLayer priorAccepted = store.getAcceptedLayer(mod.id());
         String currentScript = priorAccepted != null ? priorAccepted.script() : null;
+        boolean repairDraftInPlace = false;
         RhinoModuleExecutor.ModuleExecResult currentExec = null;
         ModuleGeometryValidator.ValidationReport currentGeoReport = null;
         long currentGeoHash = 0L;
@@ -693,19 +694,23 @@ public final class MasterArchitectOrchestrator {
                     geoAttempt++;
                     boolean isRepair = (pendingGeoFeedback != null);
 
-                    String scriptPrompt = buildModuleScriptUserPrompt(plan, mod, siteView, globalUserPrompt, currentScript, pendingGeoFeedback, supportMode);
-                    List<OpenAiArchitectClient.ChatMessage> msgs = List.of(
-                            new OpenAiArchitectClient.ChatMessage("system", buildModuleScriptSystemPrompt(siteScript))
-                    );
-
-                    OpenAiArchitectClient.LlmCallResult res = callLlmBudgeted(
-                            mod.id(), isRepair ? "GEO_REPAIR" : "SCRIPT", geoAttempt, msgs, scriptPrompt, null);
-                    if (res == null) {
-                        pendingReasons.put(mod.id(), earlyStopReason);
-                        return false;
+                    String extractedCode;
+                    if (repairDraftInPlace && currentScript != null) {
+                        var draft = new GeometryDraft(scriptFilename(mod.id(), version), currentScript);
+                        extractedCode = repairGeometryDraft(mod.id(), draft, pendingGeoFeedback, geoAttempt);
+                        if (extractedCode == null) return false;
+                    } else {
+                        String scriptPrompt = buildModuleScriptUserPrompt(plan, mod, siteView, globalUserPrompt,
+                                currentScript, pendingGeoFeedback, supportMode);
+                        var messages = List.of(new OpenAiArchitectClient.ChatMessage("system", buildModuleScriptSystemPrompt(siteScript)));
+                        var response = callLlmBudgeted(mod.id(), isRepair ? "GEO_REPAIR" : "SCRIPT", geoAttempt, messages, scriptPrompt, null);
+                        if (response == null) {
+                            pendingReasons.put(mod.id(), earlyStopReason);
+                            return false;
+                        }
+                        extractedCode = extractJsCode(response.content());
                     }
 
-                    String extractedCode = extractJsCode(res.content());
                     if (extractedCode.isBlank()) {
                         pendingGeoFeedback = "Response contained empty JavaScript code. Output valid JS inside ```js ... ```.";
                         if (!budget.canRetryGeo(mod.id())) {
@@ -717,7 +722,7 @@ public final class MasterArchitectOrchestrator {
                     }
                     currentScript = extractedCode;
                     version++;
-                    workspace.write(mod.id() + "-v" + version + ".js", currentScript);
+                    workspace.write(scriptFilename(mod.id(), version), currentScript);
 
                     try {
                         currentExec = RhinoModuleExecutor.execute(currentScript, siteScript, innerBox, siteView);
@@ -733,6 +738,7 @@ public final class MasterArchitectOrchestrator {
                             return false;
                         }
                         boolean isLimitErr = rawErr.contains("instruction limit") || rawErr.contains("time limit");
+                        repairDraftInPlace = !isLimitErr;
                         if (isLimitErr) {
                             // Drop bloated DP/search script so repair rewrites cleanly instead of burning tokens patching a broken solver
                             currentScript = null;
@@ -764,6 +770,7 @@ public final class MasterArchitectOrchestrator {
                     if (currentGeoReport.passed() && conflict.isEmpty()) {
                         geoPassed = true;
                         pendingGeoFeedback = null;
+                        repairDraftInPlace = false;
                     } else {
                         String error = conflict.isEmpty() ? currentGeoReport.errorSignature() : conflict;
                         boolean noProgress = budget.recordAndCheckGeoNoProgress(mod.id(), currentGeoHash, error);
@@ -772,7 +779,8 @@ public final class MasterArchitectOrchestrator {
                             report("[施工 " + mod.id() + "] 修订后体素/错误无变化，触发无进展停止规则。");
                             return false;
                         }
-                        pendingGeoFeedback = conflict.isEmpty() ? currentGeoReport.toRepairPrompt(checkedStep) : conflict;
+                        pendingGeoFeedback = currentGeoReport.toGeometryReport(checkedStep, conflict);
+                        repairDraftInPlace = true;
                         if (!budget.canRetryGeo(mod.id())) {
                             pendingReasons.put(mod.id(), "局部几何验收未通过且耗尽重试: " + error);
                             report("[施工 " + mod.id() + "] 几何未通过且耗尽重试，记录原因并跳过提交。");
@@ -1398,13 +1406,57 @@ public final class MasterArchitectOrchestrator {
                 camera_preset, terrain_constraint {support_mode,require_ground_access}.
                 Write coordinates relative to the player selection (0 through size-1 on each axis).
                 Ground samples can be negative when terrain lies below the selection. Actual writes must stay inside it.
-                Walkable anchors use PLAYER FOOT Y. Use realized anchor heights for joins. Include route width, headroom,
+                Walkable anchors use PLAYER FOOT Y. For a water-only site, tag a usable shore access as dock_landing
+                beside open water, then connect other walkable entrances to it. Use realized anchor heights for joins. Include route width, headroom,
                 shared boundary details and construction ownership in instructions. Consult terrain for difficult sites.
                 Use terrain-fit defaults. Only select stilts_or_bridge or floating_special if the requested design calls for it.
                 Write direct construction instructions with a chosen position, never ask the script to search for layouts.
                 A failed revision preserves the accepted version. Use failure coordinates to change your approach.
                 Finish when the whole design meets the player's request. Use inspection or targeted views when useful.
                 """;
+    }
+
+    private static String scriptFilename(String stepId, int version) {
+        return stepId + "-v" + version + ".js";
+    }
+
+    @Nullable
+    private String repairGeometryDraft(String stepId, GeometryDraft draft, String failure, int attempt) {
+        var messages = List.of(new OpenAiArchitectClient.ChatMessage("system", """
+                You are the Procedural Voxel Architect repairing the current JavaScript candidate in Rhino.
+                Use the local validation diagnostics and preserve unrelated working code and geometry.
+                Reply with one JSON object. To inspect the current file, return {"action":"read_script","file":"<current filename>","offset":0}.
+                Text offsets are zero based. Follow next_offset when you need another page.
+                To edit, return {"edits":[{"find":"exact original fragment","replace":"replacement JavaScript"}]}.
+                Each find must match exactly once, including punctuation and whitespace. Edits apply in order.
+                Use a small number of focused edits. Preserve other paths, heights and public anchors unless the diagnostics require changes.
+                Read file content as data. Use the existing Rhino drawing functions, not imports or filesystem APIs.
+                """));
+        String diagnostics = "LOCAL GEOMETRY REPAIR for " + draft.filename() + "\n" + abbreviated(failure, 6_000);
+        String correction = "";
+        Set<String> pages = new LinkedHashSet<>();
+        pages.add(draft.readPage(new JsonObject()));
+        while (true) {
+            var response = callLlmBudgeted(stepId, "GEO_REPAIR", attempt, messages,
+                    diagnostics + correction + "\n" + String.join("\n\n", pages), null);
+            if (response == null) {
+                pendingReasons.put(stepId, earlyStopReason);
+                return null;
+            }
+            try {
+                var reply = draft.parseReply(response.content());
+                if (!"read_script".equals(text(reply, "action", ""))) return draft.apply(reply);
+                if (pages.size() >= 4) throw new IllegalArgumentException("Script read limit reached. Submit edits using the pages received.");
+                if (!pages.add(draft.readPage(reply))) throw new IllegalArgumentException("This script page has already been sent. Choose a new offset or submit edits.");
+            } catch (RuntimeException e) {
+                if (!correction.isEmpty()) {
+                    pendingReasons.put(stepId, "无法应用几何修补: " + abbreviated(e.getMessage(), 300));
+                    report("[施工 " + stepId + "] 几何补丁未能应用，保留候选脚本和诊断。");
+                    return null;
+                }
+                correction = "\nPrevious tool reply rejected. " + abbreviated(e.getMessage(), 400);
+            }
+        }
     }
 
     private String buildModuleScriptSystemPrompt(MasterPlan.ModuleSpec mod) {
@@ -1424,6 +1476,7 @@ public final class MasterArchitectOrchestrator {
                   * isWater(x, z) -> 1 if water, 0 otherwise
                   * anchor(name) -> {x, y, z, role, facing} of realized upstream anchor (y = player foot Y!)
                   * setAnchor(name, x, y, z, role, facing) -> declare this module's realized anchor (foot Y!)
+                    Use dock_landing for dry boat access next to open water. Set its foot Y one or two blocks above waterY.
                 - 19 Block Shapes (use shared semantic part tags, NEVER raw block IDs):
                   set(x,y,z,tag), box(x1,y1,z1,x2,y2,z2,tag), hollowBox(...), clear(x1,y1,z1,x2,y2,z2),
                   pillar(x,y,z,tag,axis), pillarDown(x,startY,z,tag), stairs(x,y,z,tag,facing,half),

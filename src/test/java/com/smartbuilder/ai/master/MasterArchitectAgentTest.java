@@ -411,9 +411,10 @@ class MasterArchitectAgentTest {
                         """;
                 return CompletableFuture.completedFuture(reply(buildAction(plan, 0)));
             }
-            // Always return the EXACT same floating script
-            return CompletableFuture.completedFuture(new OpenAiArchitectClient.LlmCallResult(
-                    "```js\nbox(8, 10, 8, 14, 12, 14, 'wall_main');\n```", 100, 50, true, 5));
+            String badScript = "box(8, 10, 8, 14, 12, 14, 'wall_main');";
+            // A syntactically valid patch produces the exact same floating voxels.
+            return CompletableFuture.completedFuture(reply(userText.contains("LOCAL GEOMETRY REPAIR")
+                    ? repairEdit(badScript, "/* no geometric change */ " + badScript) : badScript));
         };
 
         PonderCaptureCoordinator.CaptureGateway timeoutCapture = (tId, mId, ver, preset, focus, anc, f, terr, blks) ->
@@ -512,7 +513,7 @@ class MasterArchitectAgentTest {
     }
 
     @Test
-    void localRhinoErrorTriggersGeoRepairAndVisionReviewerCanActivelySteerPonderCamera() {
+    void localRhinoErrorTriggersGeoRepairAndVisionReviewerCanActivelySteerPonderCamera(@TempDir Path workspace) {
         SelectionBox box = new SelectionBox(new BlockPos(0, 64, 0), new BlockPos(31, 95, 31));
         TerrainSnapshot flat = TerrainSnapshot.synthetic(32, 32, 32, (x, z) -> 2);
 
@@ -553,12 +554,22 @@ class MasterArchitectAgentTest {
                 if (c == 1) {
                     // Attempt 1 intentionally throws a Rhino syntax/runtime error -> MUST trigger repair even with maxGeoRetries=1!
                     return CompletableFuture.completedFuture(new OpenAiArchitectClient.LlmCallResult(
-                            "```js\nundefinedHelperCall(1, 2, 3);\n```", 100, 30, true, 5));
+                            "```js\n" + "// Pad the script to exercise paged reads.\n".repeat(175)
+                                    + "undefinedHelperCall(1, 2, 3);\n```", 100, 30, true, 5));
                 }
-                // Attempt 2 fixes the script cleanly
-                return CompletableFuture.completedFuture(new OpenAiArchitectClient.LlmCallResult(
-                        "```js\nbox(9, 2, 9, 17, 3, 17, 'foundation'); setAnchor('deck_front', 13, 4, 17, 'terrace', 'south');\n```",
-                        120, 60, true, 5));
+                assertTrue(userText.contains("LOCAL GEOMETRY REPAIR"), userText);
+                assertTrue(userText.contains("FILE: terrace-v33.js"), userText);
+                if (c == 2) {
+                    try (var savedDraft = Files.walk(workspace)) {
+                        assertTrue(savedDraft.anyMatch(path -> path.getFileName().toString().equals("terrace-v33.js")));
+                    } catch (java.io.IOException e) {
+                        throw new AssertionError(e);
+                    }
+                    return CompletableFuture.completedFuture(reply("{\"action\":\"read_script\",\"file\":\"terrace-v33.js\",\"offset\":6000}"));
+                }
+                assertTrue(userText.contains("offset=6000 | next_offset=-1"), userText);
+                return CompletableFuture.completedFuture(reply(repairEdit("undefinedHelperCall(1, 2, 3);",
+                        "box(9, 2, 9, 17, 3, 17, 'foundation'); setAnchor('deck_front', 13, 4, 17, 'terrace', 'south');")));
             }
             if (sys.contains("Colorist")) {
                 return CompletableFuture.completedFuture(new OpenAiArchitectClient.LlmCallResult(
@@ -606,16 +617,55 @@ class MasterArchitectAgentTest {
                 box, flat, mockLlm, mockCapture,
                 new MasterArchitectOrchestrator.Options(
                         new AgentBudgetTracker.Config(15, 100_000, 60_000L, 1, 1, 1),
-                        ModpackBlockMatcher.Scope.SURVIVAL, true, 2000L, null),
+                        ModpackBlockMatcher.Scope.SURVIVAL, true, 2000L, null, workspace),
                 null
         );
 
         MasterArchitectOrchestrator.MasterRunResult res = orch.run("Build a low stone terrace", null);
-        assertEquals(2, scriptCalls.get(), "Failed Rhino script on attempt 1 MUST trigger 1 repair call when maxGeoRetries=1");
+        assertEquals(3, scriptCalls.get(), "One generation and one bounded repair with a script read");
         assertEquals(List.of("terrace"), res.acceptedModuleIds(), "Repaired module must commit after active camera re-angle PASS");
         assertTrue(capturedAngles.stream().anyMatch(s -> s.equals("terrace:BACK_OVERVIEW:210:34")),
                 "Ponder camera must actively steer to Vision LLM's requested BACK_OVERVIEW yaw=210 pitch=34, got: " + capturedAngles);
     }
+    @Test
+    void islandEntranceNeedsAWalkableRouteFromADryBoatLanding() {
+        int size = 16;
+        SelectionBox box = new SelectionBox(BlockPos.ZERO, new BlockPos(15, 11, 15));
+        int[][] ground = new int[size][size];
+        int[][] water = new int[size][size];
+        var surface = new TerrainSnapshot.SurfaceKind[size][size];
+        for (int x = 0; x < size; x++) {
+            java.util.Arrays.fill(water[x], 1);
+            java.util.Arrays.fill(surface[x], TerrainSnapshot.SurfaceKind.WATER);
+        }
+        var terrain = new TerrainSnapshot(box, false, ground, water, surface, new boolean[size][size]);
+        var store = new LayeredVoxelStore(terrain);
+        var spec = new MasterPlan.ModuleSpec("island", "Island", "Test approach from sea", MasterPlan.siteBounds(box),
+                List.of(), List.of(), List.of(), new MasterPlan.TerrainConstraint("flat_grounded", 2, 2, 4, 6, false, true),
+                List.of(), "ENTRANCE_FRONT");
+        var view = store.createReadOnlyUpstreamView(spec.id());
+        String approach = "box(4,1,7,12,2,9,'rock'); setAnchor('cave_entry',12,3,8,'cave_entrance','west');";
+        String landing = "setAnchor('harbor_shore',4,3,8,'dock_landing','west');";
+        var noLanding = ModuleGeometryValidator.validate(spec, RhinoModuleExecutor.execute(approach, spec, box, view), box, view);
+        assertEquals(0, noLanding.walkableTiles());
+        assertTrue(noLanding.issues().stream().anyMatch(i -> i.message().contains("No usable start")));
+
+        var connected = ModuleGeometryValidator.validate(spec, RhinoModuleExecutor.execute(approach + landing, spec, box, view), box, view);
+        assertTrue(connected.passed(), () -> connected.toRepairPrompt(spec));
+        assertTrue(connected.walkableTiles() > 0);
+
+        String gap = "clear(8,1,7,9,3,9);";
+        var disconnected = ModuleGeometryValidator.validate(spec,
+                RhinoModuleExecutor.execute(approach + landing + gap, spec, box, view), box, view);
+        assertTrue(disconnected.walkableTiles() > 0);
+        assertTrue(disconnected.issues().stream().anyMatch(i -> i.code().equals("UNREACHABLE_ENTRANCE") && i.message().contains("cave_entry")));
+        assertFalse(disconnected.issues().stream().anyMatch(i -> i.code().equals("UNREACHABLE_ENTRANCE") && i.message().contains("harbor_shore")));
+    }
+
+    private static String repairEdit(String find, String replace) {
+        return AgentWorkspace.json(Map.of("edits", List.of(Map.of("find", find, "replace", replace))));
+    }
+
     @Test
     void hollowCircularHallIsNotCountedAsASolidPedestal() {
         SelectionBox box = new SelectionBox(BlockPos.ZERO, new BlockPos(47, 35, 47));
