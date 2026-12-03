@@ -231,13 +231,6 @@ public class OpenAiArchitectClient {
                 """;
     }
 
-    private String buildFollowUpSystemPrompt() {
-        return """
-                You are continuing building session %s (INNER BOX: SX=%d, SY=%d, SZ=%d).
-                Modify the current VoxelScript according to the player's latest instruction (and optional screenshot).
-                Keep using the same VoxelScript API from turn 1 and respond ONLY with a valid JSON object: {"title":"...","summary":"...","script":"..."}.
-                """.formatted(conversationId, innerBox.sizeX(), innerBox.sizeY(), innerBox.sizeZ());
-    }
 
     public CompletableFuture<ShapePlan> requestShapeScript(
             String userPrompt,
@@ -248,16 +241,14 @@ public class OpenAiArchitectClient {
         List<ChatMessage> messagesToSend = new ArrayList<>();
         boolean isFollowUp;
         synchronized (this.history) {
-            isFollowUp = (this.latestShapeJson != null && this.history.size() > 1);
+            isFollowUp = masterMode && this.latestShapeJson != null && this.history.size() > 1;
             if (isFollowUp) {
                 // Subsequent detail edits: do NOT resend the huge initial catalog & terrain dump!
-                messagesToSend.add(new ChatMessage("system", masterMode
-                        ? MasterArchitectAgent.buildMasterFollowUpSystemPrompt(conversationId, innerBox)
-                        : buildFollowUpSystemPrompt()));
+                messagesToSend.add(new ChatMessage("system", MasterArchitectAgent.buildMasterFollowUpSystemPrompt(conversationId, innerBox)));
                 messagesToSend.add(new ChatMessage("assistant", this.latestShapeJson));
             } else {
-                // First turn for this building: send full geometry/decor catalog & terrain context
-                messagesToSend.addAll(this.history);
+                // Send the initial geometry catalog and terrain context.
+                messagesToSend.add(this.history.getFirst());
             }
         }
 
@@ -337,16 +328,68 @@ public class OpenAiArchitectClient {
                             optPalette = BlueprintDslCompiler.parsePaintPalette(root.getAsJsonObject("palette"));
                         }
 
-                        synchronized (this.history) {
-                            this.history.add(new ChatMessage("user", userPrompt));
-                            this.history.add(new ChatMessage("assistant", jsonText));
-                            this.latestShapeJson = jsonText;
-                        }
+
                         return new ShapePlan(title, summary, script, result, optPalette);
                     } catch (Throwable t) {
                         SmartBuilderDebugLog.logError("Stage 1 parse/execute failed", t);
                         throw (t instanceof RuntimeException re) ? re : new RuntimeException(t);
                     }
+                });
+    }
+
+    private static final int MAX_VOXEL_LOOKUPS = 2;
+    private static final String VOXEL_EDIT_PROMPT = """
+            Edit the current Minecraft voxel table to satisfy the player's request while preserving unrelated entries.
+            The table is the current preview plan. Entries are indexed by local [x,y,z] coordinates, starting at 0.
+            Rows are [x,y,z,shape,tag,facing,axis,topHalf,openOrHanging]. A position absent from the table preserves the world.
+            If the part summary isn't enough, request a bounded lookup by tag, range, or both. Queries show up to 160 rows.
+            A lookup response must be JSON: {"revision":1,"inspect":{"tag":"bridge_deck","from":[0,0,0],"to":[8,5,8]}}.
+            After the lookup budget is exhausted, return edits only. Prefer a small number of operations that express the change.
+            Return one JSON object: {"revision":1,"summary":"Describe the change in the player's language","ops":[...]}. Copy the exact input revision.
+            Each operation accepts from [x,y,z] for one cell and optional to [x,y,z] for inclusive opposite corners.
+            - {"op":"remove","tag":"underdeck"} removes matching plan entries so the original world shows through.
+            - {"op":"clear","from":[2,0,3],"to":[7,1,6]} writes explicit AIR and clears blocks at construction time, including positions absent from the plan. A tag filters to matching plan entries if supplied.
+            - {"op":"put","from":[2,2,3],"voxel":{"shape":"STAIRS","tag":"arch_ring","facing":"north","topHalf":true}} writes a cell or fills a range.
+            remove and clear accept a tag, coordinates, or both. put requires coordinates and uses voxel.tag for the new part.
+            Shapes: BLOCK, PILLAR, STAIRS, SLAB, WALL, FENCE, TRAPDOOR, DOOR, GLASS, GLASS_PANE, LANTERN, TORCH,
+            FLOWER_POT, LEAVES, CHAIN, CARPET, DECOR, WATER, GLOW. Use an existing tag to retain its palette.
+            Optional fields: facing (north/south/east/west), axis (x/y/z), topHalf (stairs/slabs/door halves),
+            openOrHanging (trapdoors/lanterns). A DOOR uses two rows with the same facing and tag, with topHalf set for the upper row.
+            For DECOR reuse a supported decor:<kind> tag. Operations run in order. Return an empty ops list when no change can be made.
+            """;
+
+    public CompletableFuture<VoxelTableEditor.EditResult> requestVoxelEdit(
+            String userPrompt, VoxelScriptEngine.ScriptResult shape, long revision,
+            @Nullable String screenshot, @Nullable Consumer<String> progressCallback
+    ) {
+        return CompletableFuture.supplyAsync(() -> VoxelTableEditor.describe(shape, innerBox, revision), IO_EXECUTOR)
+                .thenCompose(table -> requestVoxelEdit(userPrompt, shape, revision, table, new JsonArray(), screenshot, progressCallback));
+    }
+
+    private CompletableFuture<VoxelTableEditor.EditResult> requestVoxelEdit(
+            String userPrompt, VoxelScriptEngine.ScriptResult shape, long revision, JsonObject table,
+            JsonArray lookups, @Nullable String screenshot, @Nullable Consumer<String> progressCallback
+    ) {
+        int remaining = MAX_VOXEL_LOOKUPS - lookups.size();
+        String input = "Player request:\n" + userPrompt + "\nCurrent plan:\n" + table
+                + "\nLookups remaining: " + remaining + "\nLookup results:\n" + lookups;
+        SmartBuilderDebugLog.logSection("VOXEL TABLE EDIT REQUEST " + conversationId, input);
+        return sendChatCompletion(List.of(new ChatMessage("system", VOXEL_EDIT_PROMPT)), input, screenshot, progressCallback)
+                .thenCompose(content -> {
+                    SmartBuilderDebugLog.logSection("VOXEL TABLE EDIT RESPONSE " + conversationId, content);
+                    JsonObject reply = JsonParser.parseString(BlueprintDslCompiler.extractJsonObject(content)).getAsJsonObject();
+                    VoxelTableEditor.requireRevision(reply, revision);
+                    if (reply.has("inspect")) {
+                        if (reply.has("ops")) throw new IllegalArgumentException("方块查询和编辑需要分开提交。");
+                        if (remaining == 0) throw new IllegalArgumentException("已达到方块明细查询上限，请缩小或明确修改范围。");
+                        JsonObject selector = reply.getAsJsonObject("inspect");
+                        var result = VoxelTableEditor.inspect(shape, innerBox, selector);
+                        result.add("selector", selector);
+                        lookups.add(result);
+                        report(progressCallback, "已读取指定部位的方块明细，正在继续修改…");
+                        return requestVoxelEdit(userPrompt, shape, revision, table, lookups, screenshot, progressCallback);
+                    }
+                    return CompletableFuture.completedFuture(VoxelTableEditor.apply(shape, innerBox, revision, reply));
                 });
     }
 

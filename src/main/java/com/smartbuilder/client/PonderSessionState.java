@@ -6,6 +6,7 @@ import com.smartbuilder.ai.ModpackBlockMatcher;
 import com.smartbuilder.ai.OpenAiArchitectClient;
 import com.smartbuilder.ai.SmartBuilderDebugLog;
 import com.smartbuilder.ai.VoxelScriptEngine;
+import com.smartbuilder.ai.VoxelTableEditor;
 import com.smartbuilder.ai.WorldContextExtractor;
 import com.smartbuilder.ai.master.MasterProjectArchive;
 import com.smartbuilder.ai.master.PonderCaptureCoordinator;
@@ -89,6 +90,7 @@ public class PonderSessionState {
     @Nullable
     private String activeMasterTaskId = null;
     private long masterRunGeneration;
+    private long voxelRevision;
     public String activeModuleStatus = "";
 
     public boolean whiteboxMode = true;
@@ -283,7 +285,12 @@ public class PonderSessionState {
     }
 
     private void handleProgressCallback(String msg) {
+        handleProgressCallback(msg, null);
+    }
+
+    private void handleProgressCallback(String msg, @Nullable Long revision) {
         Minecraft.getInstance().execute(() -> {
+            if (revision != null && !isCurrentVoxelRevision(revision)) return;
             if (msg.startsWith("[STREAM]")) {
                 String clean = msg.substring("[STREAM]".length());
                 Component line = Component.literal(clean).withStyle(ChatFormatting.YELLOW);
@@ -461,9 +468,15 @@ public class PonderSessionState {
             return;
         }
 
+        if (currentShape != null) {
+            startVoxelEdit(prompt, screenshotBase64, currentShape, voxelRevision);
+            return;
+        }
+        long revision = voxelRevision;
         notifyGameChat("已开始后台生成造型（可随时关闭界面继续游玩，完成后将通知你）", ChatFormatting.GRAY);
-        aiClient.requestShapeScript(prompt, screenshotBase64, level, this::handleProgressCallback)
+        aiClient.requestShapeScript(prompt, screenshotBase64, level, msg -> handleProgressCallback(msg, revision))
                 .whenComplete((plan, error) -> Minecraft.getInstance().execute(() -> {
+                    if (!isCurrentVoxelRevision(revision)) return;
                     isThinking = false;
                     lastLineWasStream = false;
                     if (error != null) {
@@ -477,6 +490,46 @@ public class PonderSessionState {
                     }
                     notifyUiRefresh();
                 }));
+    }
+
+    private boolean isCurrentVoxelRevision(long revision) {
+        return activeSession == this && Minecraft.getInstance().level == sessionLevel && voxelRevision == revision;
+    }
+
+    private void startVoxelEdit(String prompt, @Nullable String screenshotBase64,
+                                VoxelScriptEngine.ScriptResult base, long revision) {
+        notifyGameChat("正在修改当前预览的方块…", ChatFormatting.GRAY);
+        aiClient.requestVoxelEdit(prompt, base, revision, screenshotBase64, msg -> handleProgressCallback(msg, revision))
+                .whenComplete((edit, error) -> Minecraft.getInstance().execute(() -> {
+                    if (!isCurrentVoxelRevision(revision)) return;
+                    isThinking = false;
+                    lastLineWasStream = false;
+                    if (error != null) {
+                        Throwable cause = error.getCause() != null ? error.getCause() : error;
+                        SmartBuilderDebugLog.logError("Voxel table edit failed", cause);
+                        String message = "方块修改失败，已保留当前预览。" + cause.getMessage();
+                        chatLog.add(Component.literal(message).withStyle(ChatFormatting.RED));
+                        notifyGameChat(message, ChatFormatting.RED);
+                    } else {
+                        applyVoxelEdit(edit);
+                    }
+                    notifyUiRefresh();
+                }));
+    }
+
+    private void applyVoxelEdit(VoxelTableEditor.EditResult edit) {
+        if (edit.changedEntries() == 0) {
+            String detail = edit.summary().isBlank() ? "" : " " + edit.summary();
+            chatLog.add(Component.literal("方块表没有变化。" + detail).withStyle(ChatFormatting.YELLOW));
+            return;
+        }
+        pushUndoSnapshot();
+        currentShape = edit.shape();
+        voxelRevision++;
+        String message = "已修改 " + edit.changedEntries() + " 个方块条目。";
+        chatLog.add(Component.literal(message + " " + edit.summary()).withStyle(ChatFormatting.GREEN));
+        notifyGameChat(message, ChatFormatting.GREEN);
+        playCompletionDing();
     }
 
     private void applyShapePlan(OpenAiArchitectClient.ShapePlan plan) {
@@ -498,6 +551,7 @@ public class PonderSessionState {
         pushUndoSnapshot();
         currentTitle = plan.title();
         currentShape = plan.scriptResult();
+        voxelRevision++;
         compiledMasterBlocks = plan.compiledBlocks() != null ? new HashMap<>(plan.compiledBlocks()) : null;
         if (plan.optionalPalette() != null && !plan.optionalPalette().isEmpty()) {
             currentPalette = new LinkedHashMap<>(plan.optionalPalette());
@@ -535,8 +589,10 @@ public class PonderSessionState {
 
         notifyGameChat("已开始后台 AI 涂装（可关闭界面继续游玩）", ChatFormatting.GRAY);
 
-        aiClient.requestColorPainting(styleHint, currentShape.tagShapes(), screenshotBase64, this::handleProgressCallback)
+        long revision = voxelRevision;
+        aiClient.requestColorPainting(styleHint, currentShape.tagShapes(), screenshotBase64, msg -> handleProgressCallback(msg, revision))
                 .whenComplete((paintPlan, error) -> Minecraft.getInstance().execute(() -> {
+                    if (!isCurrentVoxelRevision(revision)) return;
                     isThinking = false;
                     lastLineWasStream = false;
                     if (error != null) {
@@ -593,6 +649,7 @@ public class PonderSessionState {
         } else {
             currentTitle = snap.title();
             currentShape = snap.shape();
+            voxelRevision++;
             currentPalette = new LinkedHashMap<>(snap.palette());
             compiledMasterBlocks = null;
         }
@@ -625,6 +682,7 @@ public class PonderSessionState {
 
     public void clearAll() {
         if (!canClear()) return;
+        voxelRevision++;
         var running = activeMasterTask;
         cancelMasterRun();
         isThinking = false;
