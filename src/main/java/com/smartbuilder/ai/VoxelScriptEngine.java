@@ -622,6 +622,38 @@ public final class VoxelScriptEngine {
         Object eval(RuntimeEnv env);
     }
 
+    private record ArrayIndex(Expr target, Expr index) implements Expr {
+        @Override
+        public Object eval(RuntimeEnv env) {
+            Object array = target.eval(env);
+            long slot = Math.round(toNum(index.eval(env)));
+            if (array instanceof List<?> list && slot >= 0 && slot < list.size()) {
+                return list.get((int) slot);
+            }
+            return 0.0;
+        }
+
+        @SuppressWarnings("unchecked") // Script arrays are mutable lists of Object.
+        void assign(RuntimeEnv env, Expr value) {
+            Object array = target.eval(env);
+            if (!(array instanceof List<?> list)) {
+                throw new IllegalArgumentException("VoxelScript indexed assignment requires an array");
+            }
+            long slot = Math.round(toNum(index.eval(env)));
+            if (slot < 0 || slot >= MAX_STEPS) {
+                throw new IllegalArgumentException("VoxelScript array index out of range: " + slot);
+            }
+            Object element = value.eval(env);
+            List<Object> elements = (List<Object>) list;
+            env.tick();
+            while (elements.size() <= slot) {
+                env.tick();
+                elements.add(0.0);
+            }
+            elements.set((int) slot, element);
+        }
+    }
+
     private static class Parser {
         private final List<Token> tokens;
         final List<String> warnings = new ArrayList<>();
@@ -847,6 +879,10 @@ public final class VoxelScriptEngine {
                 }
             }
             Expr expr = parseExpr();
+            if (expr instanceof ArrayIndex slot && match(TokenType.ASSIGN)) {
+                Expr value = parseExpr();
+                return env -> slot.assign(env, value);
+            }
             return expr::eval;
         }
 
@@ -969,15 +1005,7 @@ public final class VoxelScriptEngine {
                 if (match(TokenType.LBRACKET)) {
                     Expr indexExpr = parseExpr();
                     expect(TokenType.RBRACKET);
-                    Expr target = expr;
-                    expr = env -> {
-                        Object obj = target.eval(env);
-                        int idx = (int) Math.round(toNum(indexExpr.eval(env)));
-                        if (obj instanceof List<?> list && idx >= 0 && idx < list.size()) {
-                            return list.get(idx);
-                        }
-                        return 0.0;
-                    };
+                    expr = new ArrayIndex(expr, indexExpr);
                 } else if (match(TokenType.DOT)) {
                     String prop = advance().text();
                     Expr target = expr;
