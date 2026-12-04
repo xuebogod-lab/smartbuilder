@@ -9,7 +9,7 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.blaze3d.vertex.VertexSorting;
 import com.mojang.math.Axis;
-import com.smartbuilder.ai.GlassPaneConnections;
+import com.smartbuilder.ai.SceneBlockConnections;
 import com.smartbuilder.ai.master.PonderCaptureCoordinator;
 import com.smartbuilder.data.SelectionBox;
 import net.minecraft.client.Minecraft;
@@ -97,8 +97,8 @@ final class PonderReviewRenderer {
         pose.mulPose(rotation);
         pose.translate(-camera.focusWorldX(), -camera.focusWorldY(), -camera.focusWorldZ());
 
-        var resolved = GlassPaneConnections.resolve(request.previewInnerBlocks(), innerBox, minecraft.level);
-        var scene = new Scene(innerBox.min(), resolved, terrain);
+        var preview = SceneBlockConnections.preview(request.previewInnerBlocks(), innerBox, minecraft.level);
+        var scene = new Scene(innerBox.min(), preview, terrain);
         var dispatcher = minecraft.getBlockRenderer();
         // In Fabulous mode the item-entity render layer can bind a different framebuffer.
         var itemTranslucent = RenderType.itemEntityTranslucentCull(TextureAtlas.LOCATION_BLOCKS);
@@ -173,10 +173,10 @@ final class PonderReviewRenderer {
 
     private record FluidSurface(BlockPos pos, float height, int color) {}
 
-    private record Scene(BlockPos origin, Map<BlockPos, BlockState> edits, Map<BlockPos, BlockState> terrain) {
+    private record Scene(BlockPos origin, SceneBlockConnections.Preview preview, Map<BlockPos, BlockState> terrain) {
         BlockState stateAt(BlockPos pos) {
-            BlockState edited = edits.get(pos.subtract(origin));
-            return edited != null ? edited : terrain.getOrDefault(pos, Blocks.AIR.defaultBlockState());
+            BlockState edited = preview.planned().get(pos.subtract(origin));
+            return edited != null ? edited : preview.contextState(pos, terrain.getOrDefault(pos, Blocks.AIR.defaultBlockState()));
         }
     }
 }

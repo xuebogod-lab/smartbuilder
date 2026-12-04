@@ -7,7 +7,7 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.math.Axis;
 import com.smartbuilder.ai.BlueprintDslCompiler;
-import com.smartbuilder.ai.GlassPaneConnections;
+import com.smartbuilder.ai.SceneBlockConnections;
 import com.smartbuilder.ai.LitematicExporter;
 import com.smartbuilder.ai.ModpackBlockMatcher;
 import com.smartbuilder.ai.OpenAiArchitectClient;
@@ -217,7 +217,8 @@ public class PonderPreviewScreen extends Screen {
         cachedRenderBlocks.clear();
         currentDiffCount = 0;
         Level level = Minecraft.getInstance().level;
-        var previewBlocks = GlassPaneConnections.resolve(plannedInnerBlocks, innerBox, level);
+        var preview = SceneBlockConnections.preview(plannedInnerBlocks, innerBox, level);
+        var previewBlocks = preview.planned();
 
         // Low-load Chat Focus Mode: skip heavy outer-box scan & 3D occlusion mesh entirely!
         if (!session.previewRenderEnabled) {
@@ -275,6 +276,7 @@ public class PonderPreviewScreen extends Screen {
             if (!isDiff && isCompletelyOccluded(pos, combined)) {
                 continue;
             }
+            if (!isDiff) state = preview.contextState(pos, state);
             cachedRenderBlocks.add(new RenderBlock(pos.getX(), pos.getY(), pos.getZ(), state, isInner, isDiff));
         }
 
@@ -977,7 +979,7 @@ public class PonderPreviewScreen extends Screen {
 
     private Map<BlockPos, BlockState> blocksForExport() {
         var source = session.acceptedBlocksForDraftPreview == null ? plannedInnerBlocks : session.acceptedBlocksForDraftPreview;
-        return GlassPaneConnections.resolve(source, innerBox, Minecraft.getInstance().level);
+        return SceneBlockConnections.resolve(source, innerBox, Minecraft.getInstance().level);
     }
 
     private void createBlueprintAndClose() {
