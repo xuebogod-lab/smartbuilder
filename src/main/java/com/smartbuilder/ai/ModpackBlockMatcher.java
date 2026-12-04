@@ -397,6 +397,10 @@ public final class ModpackBlockMatcher {
     }
 
     @Nullable
+    static boolean isGlassPane(Block block, ResourceLocation id) {
+        return block instanceof IronBarsBlock && id.getPath().contains("glass_pane");
+    }
+
     private static BlockShape detectShape(Block block, BlockState state, ResourceLocation id) {
         String p = id.getPath();
         if (block instanceof StairBlock) return BlockShape.STAIRS;
@@ -410,7 +414,7 @@ public final class ModpackBlockMatcher {
         if (block instanceof FlowerPotBlock) return BlockShape.FLOWER_POT;
         if (block instanceof CarpetBlock) return BlockShape.CARPET;
         if (block instanceof LeavesBlock || state.is(BlockTags.LEAVES)) return BlockShape.LEAVES;
-        if (block instanceof IronBarsBlock && p.contains("glass_pane")) return BlockShape.GLASS_PANE;
+        if (isGlassPane(block, id)) return BlockShape.GLASS_PANE;
         if (block instanceof TransparentBlock || (p.contains("glass") && !p.contains("pane"))) return BlockShape.GLASS;
         if (state.is(BlockTags.LOGS) || (block instanceof RotatedPillarBlock && (p.contains("log") || p.contains("pillar") || p.contains("wood") || p.contains("stem")))) {
             return BlockShape.PILLAR;

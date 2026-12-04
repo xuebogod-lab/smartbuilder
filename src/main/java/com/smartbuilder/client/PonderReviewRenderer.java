@@ -9,6 +9,7 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.blaze3d.vertex.VertexSorting;
 import com.mojang.math.Axis;
+import com.smartbuilder.ai.GlassPaneConnections;
 import com.smartbuilder.ai.master.PonderCaptureCoordinator;
 import com.smartbuilder.data.SelectionBox;
 import net.minecraft.client.Minecraft;
@@ -96,7 +97,8 @@ final class PonderReviewRenderer {
         pose.mulPose(rotation);
         pose.translate(-camera.focusWorldX(), -camera.focusWorldY(), -camera.focusWorldZ());
 
-        var scene = new Scene(innerBox.min(), request.previewInnerBlocks(), terrain);
+        var resolved = GlassPaneConnections.resolve(request.previewInnerBlocks(), innerBox, minecraft.level);
+        var scene = new Scene(innerBox.min(), resolved, terrain);
         var dispatcher = minecraft.getBlockRenderer();
         // In Fabulous mode the item-entity render layer can bind a different framebuffer.
         var itemTranslucent = RenderType.itemEntityTranslucentCull(TextureAtlas.LOCATION_BLOCKS);

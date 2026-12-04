@@ -1630,6 +1630,8 @@ public final class MasterArchitectOrchestrator {
                   door(x,y,z,tag,facing), glass(x,y,z,tag), pane(x,y,z,tag), lantern(x,y,z,hanging,tag),
                   torch(x,y,z), pot(x,y,z), leaves(x,y,z,tag), chain(x,y,z), carpet(x,y,z,tag),
                   decor(x,y,z,kind,facing), water(x,y,z), glow(x,y,z,tag)
+                  Frame each pane row with full-block jambs at both ends, on the same plane and at every pane Y level.
+                  Place slabs, shutters and thin trim outside the jamb positions. Use glass(...) if a pane cannot connect on both sides.
                 - Procedural ArchLib Macros:
                   perlin2(x,z), fbm2(x,z,oct,scale), fbm3(x,y,z,oct,scale), hash(x,y,z),
                   cylinder(cx,y1,y2,cz,rx,rz,tag,hollow), cone(cx,yBase,cz,rBase,h,tag,hollow), dome(cx,cy,cz,r,tag,hollow),

@@ -7,6 +7,7 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.math.Axis;
 import com.smartbuilder.ai.BlueprintDslCompiler;
+import com.smartbuilder.ai.GlassPaneConnections;
 import com.smartbuilder.ai.LitematicExporter;
 import com.smartbuilder.ai.ModpackBlockMatcher;
 import com.smartbuilder.ai.OpenAiArchitectClient;
@@ -215,11 +216,12 @@ public class PonderPreviewScreen extends Screen {
     private void rebuildRenderCache() {
         cachedRenderBlocks.clear();
         currentDiffCount = 0;
+        Level level = Minecraft.getInstance().level;
+        var previewBlocks = GlassPaneConnections.resolve(plannedInnerBlocks, innerBox, level);
 
         // Low-load Chat Focus Mode: skip heavy outer-box scan & 3D occlusion mesh entirely!
         if (!session.previewRenderEnabled) {
-            Level level = Minecraft.getInstance().level;
-            for (Map.Entry<BlockPos, BlockState> entry : plannedInnerBlocks.entrySet()) {
+            for (Map.Entry<BlockPos, BlockState> entry : previewBlocks.entrySet()) {
                 BlockPos local = entry.getKey();
                 BlockPos worldPos = innerBox.min().offset(local.getX(), local.getY(), local.getZ());
                 BlockState planned = entry.getValue();
@@ -241,7 +243,7 @@ public class PonderPreviewScreen extends Screen {
         Map<BlockPos, BlockState> combined = new HashMap<>(realWorldSnapshot);
         Map<BlockPos, Boolean> diffFlags = new HashMap<>();
 
-        for (Map.Entry<BlockPos, BlockState> entry : plannedInnerBlocks.entrySet()) {
+        for (Map.Entry<BlockPos, BlockState> entry : previewBlocks.entrySet()) {
             BlockPos local = entry.getKey();
             BlockPos worldPos = innerBox.min().offset(local.getX(), local.getY(), local.getZ());
             BlockState planned = entry.getValue();
@@ -974,7 +976,8 @@ public class PonderPreviewScreen extends Screen {
     }
 
     private Map<BlockPos, BlockState> blocksForExport() {
-        return session.acceptedBlocksForDraftPreview == null ? plannedInnerBlocks : session.acceptedBlocksForDraftPreview;
+        var source = session.acceptedBlocksForDraftPreview == null ? plannedInnerBlocks : session.acceptedBlocksForDraftPreview;
+        return GlassPaneConnections.resolve(source, innerBox, Minecraft.getInstance().level);
     }
 
     private void createBlueprintAndClose() {

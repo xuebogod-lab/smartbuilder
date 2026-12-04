@@ -176,6 +176,8 @@ public class OpenAiArchitectClient {
                   8. door(x, y, z, tag, facing)                      -> 2-block tall door
                   9. glass(x, y, z, tag)                             -> Full glass block
                   10. pane(x, y, z, tag)                             -> Thin recessed glass pane
+                      Place panes in straight rows capped at both ends by full-block jambs on the same plane and at each pane Y.
+                      Put shutters, slabs and other thin details outside that plane. Use glass(...) when the frame cannot connect on both sides.
                   11. lantern(x, y, z, hanging, tag)                 -> Lantern (hanging: true|false)
                   12. torch(x, y, z)                                 -> Standing torch
                   13. pot(x, y, z)                                   -> Decorative flower pot
@@ -355,6 +357,8 @@ public class OpenAiArchitectClient {
             FLOWER_POT, LEAVES, CHAIN, CARPET, DECOR, WATER, GLOW. Use an existing tag to retain its palette.
             Optional fields: facing (north/south/east/west), axis (x/y/z), topHalf (stairs/slabs/door halves),
             openOrHanging (trapdoors/lanterns). A DOOR uses two rows with the same facing and tag, with topHalf set for the upper row.
+            Frame each row of GLASS_PANE with full-block jambs on both ends at the same Y and in the same plane.
+            Keep trapdoors, slabs and other thin trim out of the jamb positions. Use GLASS when the pane cannot connect on both sides.
             For DECOR reuse a supported decor:<kind> tag. Operations run in order. Return an empty ops list when no change can be made.
             """;
 
