@@ -14,6 +14,7 @@ import com.smartbuilder.item.BuilderWandItem;
 import com.smartbuilder.item.MasterBuilderWandItem;
 import com.smartbuilder.network.CannonActionPayload;
 import com.smartbuilder.network.CannonProjectilePayload;
+import com.smartbuilder.network.CannonSupplyPayload;
 import com.smartbuilder.network.CreateBlueprintPayload;
 import com.smartbuilder.network.SaveMasterWandPayload;
 import com.smartbuilder.network.ToggleWandStylePayload;
@@ -171,7 +172,7 @@ public class SmartBuilderMod {
     }
 
     private void registerPayloads(RegisterPayloadHandlersEvent event) {
-        PayloadRegistrar registrar = event.registrar("1");
+        PayloadRegistrar registrar = event.registrar("2");
         registrar.playToServer(
                 CreateBlueprintPayload.TYPE,
                 CreateBlueprintPayload.STREAM_CODEC,
@@ -191,6 +192,11 @@ public class SmartBuilderMod {
                 SaveMasterWandPayload.TYPE,
                 SaveMasterWandPayload.STREAM_CODEC,
                 SaveMasterWandPayload::handleOnServer
+        );
+        registrar.playToClient(
+                CannonSupplyPayload.TYPE,
+                CannonSupplyPayload.STREAM_CODEC,
+                CannonSupplyPayload::handleOnClient
         );
         registrar.playToClient(
                 CannonProjectilePayload.TYPE,

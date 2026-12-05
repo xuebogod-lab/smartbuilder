@@ -6,14 +6,16 @@ import com.smartbuilder.data.BlockStateUtil;
 import com.smartbuilder.data.BlueprintData;
 import com.smartbuilder.item.BlueprintItem;
 import com.smartbuilder.network.CannonProjectilePayload;
+import com.smartbuilder.network.CannonSupplyPayload;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.Direction;
 import net.minecraft.core.HolderLookup;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
@@ -28,13 +30,21 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.FenceBlock;
+import net.minecraft.world.level.block.FenceGateBlock;
+import net.minecraft.world.level.block.IronBarsBlock;
+import net.minecraft.world.level.block.StairBlock;
+import net.minecraft.world.level.block.WallBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
-import net.neoforged.neoforge.capabilities.Capabilities;
 import net.neoforged.neoforge.items.IItemHandler;
 import net.neoforged.neoforge.items.ItemStackHandler;
 import net.neoforged.neoforge.network.PacketDistributor;
 import org.jetbrains.annotations.Nullable;
+
+import java.util.HashMap;
+import java.util.Map;
 
 public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvider {
 
@@ -45,6 +55,15 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
     public static final int STATUS_BUILDING = 1;
     public static final int STATUS_MISSING_MATERIAL = 2;
     public static final int STATUS_DONE = 3;
+    public static final int STATUS_BLOCKED = 4;
+    public static final int STATUS_UNDOING = 5;
+    public static final int STATUS_UNDO_WAIT = 6;
+    public static final int STATUS_UNDONE = 7;
+    public static final int STATUS_UNDO_SKIPPED = 8;
+    public static final int STATUS_PROTECTED = 9;
+    public static final int DATA_COUNT = 9;
+    private static final int SCAN_BATCH = 4096;
+    private static final int UNDO_BATCH = 64;
 
     private final ItemStackHandler inventory = new ItemStackHandler(TOTAL_SLOTS) {
         @Override
@@ -58,14 +77,8 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
         @Override
         protected void onContentsChanged(int slot) {
             setChanged();
-            if (slot == SLOT_BLUEPRINT) {
-                if (getStackInSlot(SLOT_BLUEPRINT).isEmpty()) {
-                    running = false;
-                    currentIndex = 0;
-                    statusCode = STATUS_IDLE;
-                    missingMaterialName = "";
-                }
-                syncToClient();
+            if (slot == SLOT_BLUEPRINT && level != null && !level.isClientSide()) {
+                resetProgress();
             }
         }
     };
@@ -75,35 +88,47 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
     private int currentIndex = 0;
     private int tickCooldown = 0;
     private int statusCode = STATUS_IDLE;
-    private String missingMaterialName = "";
+    private String missingMaterialName = ""; // Also read older saves with a literal name.
+    private Item missingItem = Items.AIR;
+    private final CannonUndoLog undoLog = new CannonUndoLog();
+    private boolean newPrint = true;
+    private boolean undoing;
+    private int undoSkipped;
+    private final Map<String, BlockState> targetStates = new HashMap<>();
+    private final Map<Item, Integer> scannedNeeds = new HashMap<>();
+    private final Map<Item, Integer> remainingNeeds = new HashMap<>();
+    private BlueprintData scannedBlueprint;
+    private boolean scanning;
+    private int scanIndex;
+    private boolean scanUnloaded;
+    private boolean reportUnloaded;
+    private long repeatScanAt;
+    private long reportTick = Long.MIN_VALUE;
+    private CannonSupplyPayload.Report supplyReport = CannonSupplyPayload.EMPTY;
 
     public final ContainerData dataAccess = new ContainerData() {
         @Override
         public int get(int index) {
             return switch (index) {
                 case 0 -> running ? 1 : 0;
-                case 1 -> currentIndex;
-                case 2 -> getTotalChanges();
+                case 1 -> currentIndex & 0xffff;
+                case 2 -> getTotalChanges() & 0xffff;
                 case 3 -> isCreativeCannon() ? 1 : 0;
                 case 4 -> statusCode;
                 case 5 -> highSpeedMode ? 1 : 0;
+                case 6 -> currentIndex >>> 16;
+                case 7 -> getTotalChanges() >>> 16;
+                case 8 -> !undoLog.isEmpty() ? 1 : 0;
                 default -> 0;
             };
         }
 
         @Override
-        public void set(int index, int value) {
-            switch (index) {
-                case 0 -> running = value != 0;
-                case 1 -> currentIndex = value;
-                case 4 -> statusCode = value;
-                case 5 -> highSpeedMode = value != 0;
-            }
-        }
+        public void set(int index, int value) {}
 
         @Override
         public int getCount() {
-            return 6;
+            return DATA_COUNT;
         }
     };
 
@@ -123,8 +148,12 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
         return inventory;
     }
 
-    public String getMissingMaterialName() {
-        return missingMaterialName;
+    public Component getMissingMaterial() {
+        return missingItem == Items.AIR ? Component.literal(missingMaterialName) : missingItem.getDescription();
+    }
+
+    public int getUndoSkipped() {
+        return undoSkipped;
     }
 
     private BlueprintData getActiveBlueprint() {
@@ -140,6 +169,7 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
     }
 
     public void toggleRunning() {
+        if (undoing || statusCode == STATUS_UNDO_WAIT) return;
         BlueprintData bp = getActiveBlueprint();
         if (bp.changes().isEmpty()) {
             running = false;
@@ -147,21 +177,27 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
             syncToClient();
             return;
         }
-        if (currentIndex >= bp.changes().size()) {
-            currentIndex = 0;
-        }
+        if (currentIndex >= bp.changes().size()) resetProgress();
+        tickCooldown = 0;
         running = !running;
         statusCode = running ? STATUS_BUILDING : STATUS_IDLE;
-        missingMaterialName = "";
+        clearMissing();
         setChanged();
         syncToClient();
     }
 
     public void resetProgress() {
+        if (undoing || statusCode == STATUS_UNDO_WAIT) return;
         running = false;
         currentIndex = 0;
         statusCode = STATUS_IDLE;
-        missingMaterialName = "";
+        newPrint = true;
+        tickCooldown = 0;
+        targetStates.clear();
+        scannedBlueprint = null;
+        repeatScanAt = 0;
+        reportTick = Long.MIN_VALUE;
+        clearMissing();
         setChanged();
         syncToClient();
     }
@@ -176,6 +212,10 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
     }
 
     public static void serverTick(Level level, BlockPos pos, BlockState state, BlueprintCannonBlockEntity be) {
+        if (be.undoing) {
+            be.undoTick(level);
+            return;
+        }
         if (!be.running) {
             return;
         }
@@ -183,6 +223,7 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
         if (bp.changes().isEmpty()) {
             be.running = false;
             be.statusCode = STATUS_IDLE;
+            be.setChanged();
             be.syncToClient();
             return;
         }
@@ -237,103 +278,217 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
                 be.tickCooldown--;
                 return;
             }
-            // Standard Blueprint Cannon: strictly survival (consumes required materials)
             be.tickCooldown = be.highSpeedMode ? 0 : Math.max(0, SmartBuilderConfig.COMMON.cannonTicksPerBlock.get() - 1);
-
-            while (be.currentIndex < bp.changes().size()) {
-                BlueprintData.BlockChange change = bp.changes().get(be.currentIndex);
-                BlockPos targetPos = change.worldPos(bp.origin());
-                BlockState targetState = BlockStateUtil.parseOrAir(change.blockState());
-                BlockState existing = level.getBlockState(targetPos);
-
-                if (existing.equals(targetState)) {
-                    be.currentIndex++;
-                    continue;
-                }
-
-                // Require material (air/clear requires no item)
-                if (!targetState.isAir()) {
-                    Item requiredItem = targetState.getBlock().asItem();
-                    if (requiredItem != Items.AIR) {
-                        if (!be.consumeRequiredItem(level, pos, requiredItem)) {
-                            be.statusCode = STATUS_MISSING_MATERIAL;
-                            String itemName = targetState.getBlock().getName().getString();
-                            if (!itemName.equals(be.missingMaterialName)) {
-                                be.missingMaterialName = itemName;
-                                be.syncToClient();
-                            }
-                            return;
-                        }
-                    }
-                }
-
-                // Fire the block!
-                level.setBlock(targetPos, targetState, 3);
-                be.currentIndex++;
-                be.statusCode = STATUS_BUILDING;
-                if (!be.missingMaterialName.isEmpty()) {
-                    be.missingMaterialName = "";
-                    be.syncToClient();
-                }
-
-                if (!be.highSpeedMode || (be.currentIndex % 3 == 0)) {
-                    level.playSound(null, pos, SoundEvents.GENERIC_EXPLODE.value(), SoundSource.BLOCKS,
-                            be.highSpeedMode ? 0.14f : 0.25f, 1.8f);
-                    level.playSound(null, targetPos, targetState.getSoundType(level, targetPos, null).getPlaceSound(),
-                            SoundSource.BLOCKS, 0.6f, 1.0f);
-                }
-
-                if (level instanceof ServerLevel serverLevel) {
-                    PacketDistributor.sendToPlayersTrackingChunk(
-                            serverLevel,
-                            serverLevel.getChunkAt(pos).getPos(),
-                            new CannonProjectilePayload(pos, targetPos)
-                    );
-                }
-
-                be.setChanged();
-                break;
-            }
+            be.printNext(level, bp);
         }
 
         if (be.currentIndex >= bp.changes().size()) {
             be.running = false;
             be.statusCode = STATUS_DONE;
-            be.missingMaterialName = "";
+            be.clearMissing();
             level.playSound(null, pos, SoundEvents.PLAYER_LEVELUP, SoundSource.BLOCKS, 0.6f, 1.2f);
             be.setChanged();
             be.syncToClient();
         }
     }
 
-    private boolean consumeRequiredItem(Level level, BlockPos cannonPos, Item required) {
-        // 1. Check internal supply slots (1..9)
-        for (int slot = 1; slot < TOTAL_SLOTS; slot++) {
-            ItemStack stack = inventory.getStackInSlot(slot);
-            if (!stack.isEmpty() && stack.is(required)) {
-                inventory.extractItem(slot, 1, false);
-                return true;
-            }
-        }
+    private BlockState targetState(BlueprintData.BlockChange change) {
+        return targetStates.computeIfAbsent(change.blockState(), BlockStateUtil::parseOrAir);
+    }
 
-        // 2. Check adjacent chests/barrels/inventories
-        for (Direction dir : Direction.values()) {
-            BlockPos neighborPos = cannonPos.relative(dir);
-            IItemHandler handler = level.getCapability(Capabilities.ItemHandler.BLOCK, neighborPos, dir.getOpposite());
-            if (handler != null) {
-                for (int slot = 0; slot < handler.getSlots(); slot++) {
-                    ItemStack stack = handler.getStackInSlot(slot);
-                    if (!stack.isEmpty() && stack.is(required)) {
-                        ItemStack extracted = handler.extractItem(slot, 1, false);
-                        if (!extracted.isEmpty()) {
-                            return true;
-                        }
-                    }
+    private void printNext(Level level, BlueprintData bp) {
+        // Bound the work when a large stretch of the blueprint already matches the world.
+        for (int skipped = 0; currentIndex < bp.changes().size() && skipped < SCAN_BATCH; skipped++) {
+            var change = bp.changes().get(currentIndex);
+            BlockPos targetPos = change.worldPos(bp.origin());
+            if (!level.isInWorldBounds(targetPos) || !level.getWorldBorder().isWithinBounds(targetPos)
+                    || !level.hasChunkAt(targetPos) || level.isDebug()) {
+                pauseAt(STATUS_BLOCKED, Items.AIR);
+                return;
+            }
+            BlockState before = level.getBlockState(targetPos);
+            BlockState target = targetState(change);
+            if (before == target) {
+                currentIndex++;
+                setChanged();
+                continue;
+            }
+            // Containers can drop their contents from onRemove. Preserve existing block entities in place.
+            if (before.hasBlockEntity()) {
+                pauseAt(STATUS_PROTECTED, Items.AIR);
+                return;
+            }
+            Item needed = target.getBlock().asItem();
+            CannonSupply.Extraction material = null;
+            if (!target.isAir() && needed != Items.AIR) {
+                material = new CannonSupply(level, worldPosition, inventory).takeOne(needed);
+                if (material == null) {
+                    pauseAt(STATUS_MISSING_MATERIAL, needed);
+                    return;
                 }
             }
-        }
 
-        return false;
+            if (!level.setBlock(targetPos, target, Block.UPDATE_ALL)) {
+                if (material != null) material.refund(level, worldPosition);
+                pauseAt(STATUS_BLOCKED, Items.AIR);
+                return;
+            }
+            if (newPrint) {
+                undoLog.clear();
+                newPrint = false;
+                undoSkipped = 0;
+            }
+            undoLog.record(targetPos, before, level.getBlockState(targetPos), blockEntityTag(level, targetPos));
+            if (material != null) {
+                remainingNeeds.computeIfPresent(needed, (item, count) -> count > 1 ? count - 1 : null);
+                if (scanning && currentIndex < scanIndex) {
+                    scannedNeeds.computeIfPresent(needed, (item, count) -> count > 1 ? count - 1 : null);
+                }
+            }
+            currentIndex++;
+            statusCode = STATUS_BUILDING;
+            setChanged();
+            if (!highSpeedMode || currentIndex % 3 == 0) {
+                level.playSound(null, worldPosition, SoundEvents.GENERIC_EXPLODE.value(), SoundSource.BLOCKS,
+                        highSpeedMode ? 0.14f : 0.25f, 1.8f);
+                level.playSound(null, targetPos, target.getSoundType(level, targetPos, null).getPlaceSound(),
+                        SoundSource.BLOCKS, 0.6f, 1.0f);
+            }
+            if (level instanceof ServerLevel serverLevel) {
+                PacketDistributor.sendToPlayersTrackingChunk(serverLevel, serverLevel.getChunkAt(worldPosition).getPos(),
+                        new CannonProjectilePayload(worldPosition, targetPos));
+            }
+            break;
+        }
+    }
+
+    private void clearMissing() {
+        missingItem = Items.AIR;
+        missingMaterialName = "";
+    }
+
+    private void pauseAt(int status, Item item) {
+        running = false;
+        statusCode = status;
+        clearMissing();
+        missingItem = item;
+        repeatScanAt = 0;
+        reportTick = Long.MIN_VALUE;
+        setChanged();
+        syncToClient();
+    }
+
+    public void startUndo() {
+        if (isCreativeCannon() || undoing || undoLog.isEmpty()) return;
+        running = false;
+        undoing = true;
+        statusCode = STATUS_UNDOING;
+        clearMissing();
+        setChanged();
+        syncToClient();
+    }
+
+    private void undoTick(Level level) {
+        for (int count = 0; count < UNDO_BATCH && !undoLog.isEmpty(); count++) {
+            var entry = undoLog.next();
+            BlockPos pos = entry.getKey();
+            if (level.isInWorldBounds(pos) && !level.hasChunkAt(pos)) {
+                undoing = false;
+                statusCode = STATUS_UNDO_WAIT;
+                setChanged();
+                syncToClient();
+                return;
+            }
+            if (!level.isInWorldBounds(pos) || !level.getWorldBorder().isWithinBounds(pos)) {
+                undoSkipped++;
+                undoLog.advance();
+                continue;
+            }
+            var change = entry.getValue();
+            BlockState current = level.getBlockState(pos);
+            CompoundTag data = blockEntityTag(level, pos);
+            BlockState expected = change.after();
+            // Adjacent printed blocks can change connection properties after a block was recorded.
+            Block block = expected.getBlock();
+            boolean connected = block instanceof FenceBlock || block instanceof FenceGateBlock || block instanceof WallBlock
+                    || block instanceof IronBarsBlock || block instanceof StairBlock;
+            boolean matches = change.matches(current, data) || (connected && current.is(expected.getBlock())
+                    && data == null && Block.updateFromNeighbourShapes(expected, level, pos) == current);
+            if (matches) {
+                if (current != change.before() && !level.setBlock(pos, change.before(), Block.UPDATE_ALL | Block.UPDATE_SUPPRESS_DROPS)) {
+                    undoSkipped++;
+                }
+            } else if (current != change.before() || data != null) {
+                undoSkipped++;
+            }
+            undoLog.advance();
+        }
+        setChanged();
+        if (undoLog.isEmpty()) {
+            undoing = false;
+            resetProgress();
+            statusCode = undoSkipped == 0 ? STATUS_UNDONE : STATUS_UNDO_SKIPPED;
+            setChanged();
+            syncToClient();
+        }
+    }
+
+    @Nullable
+    private static CompoundTag blockEntityTag(Level level, BlockPos pos) {
+        BlockEntity existing = level.getBlockEntity(pos);
+        return existing == null ? null : existing.saveWithFullMetadata(level.registryAccess());
+    }
+
+    public CannonSupplyPayload.Report supplyReport(Level level) {
+        long now = level.getGameTime();
+        if (reportTick == now) return supplyReport;
+        reportTick = now;
+        BlueprintData bp = getActiveBlueprint();
+        var source = new CannonSupply(level, worldPosition, inventory);
+        if (bp.changes().isEmpty() || currentIndex >= bp.changes().size()) {
+            supplyReport = source.report(Map.of(), false, false, Items.AIR);
+            return supplyReport;
+        }
+        if (scannedBlueprint != bp) {
+            scannedBlueprint = bp;
+            scanning = false;
+            remainingNeeds.clear();
+            reportUnloaded = false;
+            repeatScanAt = 0;
+        }
+        if (!scanning && now >= repeatScanAt) {
+            scanning = true;
+            scanIndex = Math.max(0, currentIndex);
+            scannedNeeds.clear();
+            scanUnloaded = false;
+        }
+        if (scanning) {
+            int end = Math.min(scanIndex + SCAN_BATCH, bp.changes().size());
+            for (; scanIndex < end; scanIndex++) {
+                if (scanIndex < currentIndex) continue;
+                var change = bp.changes().get(scanIndex);
+                BlockState target = targetState(change);
+                Item item = target.getBlock().asItem();
+                if (target.isAir() || item == Items.AIR) continue;
+                BlockPos pos = change.worldPos(bp.origin());
+                if (!level.isInWorldBounds(pos)) continue;
+                if (level.hasChunkAt(pos)) {
+                    if (level.getBlockState(pos) == target) continue;
+                } else {
+                    scanUnloaded = true;
+                }
+                scannedNeeds.merge(item, 1, Integer::sum);
+            }
+            if (scanIndex >= bp.changes().size()) {
+                remainingNeeds.clear();
+                remainingNeeds.putAll(scannedNeeds);
+                scanning = false;
+                reportUnloaded = scanUnloaded;
+                repeatScanAt = now + 20;
+            }
+        }
+        supplyReport = source.report(remainingNeeds, scanning, reportUnloaded, missingItem);
+        return supplyReport;
     }
 
     public void dropContents(Level level, BlockPos pos) {
@@ -358,7 +513,16 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
         tag.putBoolean("HighSpeedMode", highSpeedMode);
         tag.putInt("CurrentIndex", currentIndex);
         tag.putInt("StatusCode", statusCode);
+        saveStatus(tag);
+        tag.putBoolean("NewPrint", newPrint);
+        tag.putBoolean("Undoing", undoing);
+        if (!undoLog.isEmpty()) tag.put("UndoLog", undoLog.save());
+    }
+
+    private void saveStatus(CompoundTag tag) {
         tag.putString("MissingMaterial", missingMaterialName);
+        tag.putString("MissingItem", BuiltInRegistries.ITEM.getKey(missingItem).toString());
+        tag.putInt("UndoSkipped", undoSkipped);
     }
 
     @Override
@@ -369,9 +533,19 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
         }
         running = tag.getBoolean("Running");
         highSpeedMode = tag.getBoolean("HighSpeedMode");
-        currentIndex = tag.getInt("CurrentIndex");
+        currentIndex = Math.max(0, tag.getInt("CurrentIndex"));
         statusCode = tag.getInt("StatusCode");
         missingMaterialName = tag.getString("MissingMaterial");
+        var itemId = ResourceLocation.tryParse(tag.getString("MissingItem"));
+        missingItem = itemId == null ? Items.AIR : BuiltInRegistries.ITEM.get(itemId);
+        undoSkipped = tag.getInt("UndoSkipped");
+        if (tag.contains("Inventory")) {
+            undoLog.load(tag.getCompound("UndoLog"));
+            newPrint = !tag.contains("NewPrint") || tag.getBoolean("NewPrint");
+            undoing = tag.getBoolean("Undoing") && !undoLog.isEmpty();
+            // Older saves could be marked running while waiting for material.
+            if (statusCode == STATUS_MISSING_MATERIAL) running = false;
+        }
     }
 
     @Override
@@ -384,7 +558,7 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
         tag.putBoolean("HighSpeedMode", highSpeedMode);
         tag.putInt("CurrentIndex", currentIndex);
         tag.putInt("StatusCode", statusCode);
-        tag.putString("MissingMaterial", missingMaterialName);
+        saveStatus(tag);
         return tag;
     }
 
