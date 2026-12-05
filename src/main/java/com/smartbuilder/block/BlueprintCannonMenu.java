@@ -15,7 +15,9 @@ import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.neoforged.neoforge.items.SlotItemHandler;
-import net.neoforged.neoforge.network.PacketDistributor;
+
+import java.util.ArrayList;
+import java.util.List;
 
 public class BlueprintCannonMenu extends AbstractContainerMenu {
 
@@ -24,8 +26,10 @@ public class BlueprintCannonMenu extends AbstractContainerMenu {
     private final ContainerData data;
     private final Player viewer;
     private CannonSupplyPayload.Report supplyReport;
+    private final List<CannonSupplyPayload.Shortage> pendingShortages = new ArrayList<>();
     private long nextReportAt;
     private ItemStack reportedBlueprint;
+    private ItemStack pendingBlueprint;
 
     // Client constructor
     public BlueprintCannonMenu(int containerId, Inventory playerInv, FriendlyByteBuf extraData) {
@@ -53,26 +57,18 @@ public class BlueprintCannonMenu extends AbstractContainerMenu {
             }
         });
 
-        // Only the standard cannon exposes its material supply buffer in the menu.
-        if (!isCreativeCannon()) {
-            int slotIdx = 1;
-            for (int row = 0; row < 3; row++) {
-                for (int col = 0; col < 3; col++) {
-                    this.addSlot(new SlotItemHandler(be.getInventory(), slotIdx++, 116 + col * 18, 18 + row * 18));
-                }
-            }
-        }
-
+        int inventoryX = playerInventoryX();
+        int inventoryY = playerInventoryY();
         // Player Inventory (3 rows x 9)
         for (int row = 0; row < 3; row++) {
             for (int col = 0; col < 9; col++) {
-                this.addSlot(new Slot(playerInv, col + row * 9 + 9, 8 + col * 18, 96 + row * 18));
+                this.addSlot(new Slot(playerInv, col + row * 9 + 9, inventoryX + col * 18, inventoryY + row * 18));
             }
         }
 
         // Player Hotbar
         for (int col = 0; col < 9; col++) {
-            this.addSlot(new Slot(playerInv, col, 8 + col * 18, 154));
+            this.addSlot(new Slot(playerInv, col, inventoryX + col * 18, inventoryY + 58));
         }
 
         this.addDataSlots(data);
@@ -103,6 +99,14 @@ public class BlueprintCannonMenu extends AbstractContainerMenu {
         return blockEntity.isCreativeCannon();
     }
 
+    int playerInventoryX() {
+        return isCreativeCannon() ? 8 : 52;
+    }
+
+    int playerInventoryY() {
+        return isCreativeCannon() ? 96 : 154;
+    }
+
     public int getStatusCode() {
         return data.get(4);
     }
@@ -124,11 +128,23 @@ public class BlueprintCannonMenu extends AbstractContainerMenu {
     }
 
     public CannonSupplyPayload.Report getSupplyReport() {
-        return supplyReport;
+        return reportedBlueprint == getSlot(0).getItem() ? supplyReport : null;
     }
 
-    public void setSupplyReport(CannonSupplyPayload.Report report) {
-        supplyReport = report;
+    public void receiveSupplyReport(int offset, CannonSupplyPayload.Report page) {
+        if (offset == 0) {
+            pendingShortages.clear();
+            pendingBlueprint = getSlot(0).getItem();
+        }
+        if (offset != pendingShortages.size() || pendingBlueprint != getSlot(0).getItem()) return;
+        pendingShortages.addAll(page.shortages());
+        // Keep the previous report on screen until the whole replacement arrives.
+        if (pendingShortages.size() == page.shortageTypes()) {
+            supplyReport = page.withShortages(List.copyOf(pendingShortages));
+            reportedBlueprint = pendingBlueprint;
+            pendingBlueprint = null;
+            pendingShortages.clear();
+        }
     }
 
     @Override
@@ -144,7 +160,7 @@ public class BlueprintCannonMenu extends AbstractContainerMenu {
         nextReportAt = now + (report.scanning() ? 1 : 10);
         if (blueprintChanged || !report.equals(supplyReport)) {
             supplyReport = report;
-            PacketDistributor.sendToPlayer(player, new CannonSupplyPayload(containerId, report));
+            CannonSupplyPayload.send(player, containerId, report);
         }
     }
 
@@ -155,21 +171,12 @@ public class BlueprintCannonMenu extends AbstractContainerMenu {
         if (slot.hasItem() && slot.mayPickup(player)) {
             ItemStack stack = slot.getItem();
             result = stack.copy();
-            int cannonSlots = isCreativeCannon() ? 1 : BlueprintCannonBlockEntity.TOTAL_SLOTS;
-            if (index < cannonSlots) {
-                if (!this.moveItemStackTo(stack, cannonSlots, this.slots.size(), true)) {
+            if (index == 0) {
+                if (!this.moveItemStackTo(stack, 1, this.slots.size(), true)) {
                     return ItemStack.EMPTY;
                 }
-            } else {
-                if (stack.getItem() instanceof BlueprintItem) {
-                    if (!this.moveItemStackTo(stack, 0, 1, false)) {
-                        return ItemStack.EMPTY;
-                    }
-                } else {
-                    if (cannonSlots <= 1 || !this.moveItemStackTo(stack, 1, cannonSlots, false)) {
-                        return ItemStack.EMPTY;
-                    }
-                }
+            } else if (!(stack.getItem() instanceof BlueprintItem) || !this.moveItemStackTo(stack, 0, 1, false)) {
+                return ItemStack.EMPTY;
             }
 
             if (stack.isEmpty()) {

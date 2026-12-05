@@ -11,6 +11,7 @@ import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.util.HashMap;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -33,6 +34,21 @@ class BlueprintCannonTest {
         assertEquals(3, report.shortages().getFirst().needed());
         assertSame(Items.SAND, report.shortages().get(1).item());
         assertSame(Items.STONE, report.shortages().get(2).item());
+    }
+
+    @Test
+    void reportKeepsEveryShortageUntilItsEntireDemandIsCovered() {
+        var needed = Map.of(Items.STONE, 80, Items.GLASS, 3, Items.DIRT, 4, Items.SAND, 20,
+                Items.BRICKS, 7, Items.OAK_PLANKS, 12, Items.COBBLESTONE, 15, Items.SANDSTONE, 5);
+        var stock = new HashMap<>(Map.of(Items.GLASS, 2));
+        var report = CannonSupply.shortages(0, needed, stock, false, false, Items.AIR);
+        assertEquals(8, report.shortages().size());
+        assertTrue(report.shortages().stream().anyMatch(row -> row.item() == Items.GLASS && row.needed() - row.available() == 1));
+
+        stock.put(Items.GLASS, 3);
+        report = CannonSupply.shortages(0, needed, stock, false, false, Items.AIR);
+        assertEquals(7, report.shortages().size());
+        assertFalse(report.shortages().stream().anyMatch(row -> row.item() == Items.GLASS));
     }
 
     @Test

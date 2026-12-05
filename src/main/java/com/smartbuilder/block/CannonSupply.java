@@ -1,6 +1,5 @@
 package com.smartbuilder.block;
 
-import com.smartbuilder.network.CannonSupplyPayload;
 import com.smartbuilder.network.CannonSupplyPayload.Report;
 import com.smartbuilder.network.CannonSupplyPayload.Shortage;
 import net.minecraft.core.BlockPos;
@@ -109,6 +108,6 @@ final class CannonSupply {
                 .thenComparing(Comparator.comparingInt((Shortage shortage) -> shortage.needed() - shortage.available()).reversed())
                 .thenComparing(shortage -> shortage.item().getDescriptionId()));
         return new Report(faces, scanning, unloaded, shortages.size(),
-                List.copyOf(shortages.subList(0, Math.min(shortages.size(), CannonSupplyPayload.MAX_ROWS))));
+                List.copyOf(shortages));
     }
 }

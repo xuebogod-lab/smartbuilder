@@ -8,13 +8,15 @@ import net.minecraft.network.codec.ByteBufCodecs;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.Item;
+import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 
 import java.util.List;
 
-public record CannonSupplyPayload(int containerId, Report report) implements CustomPacketPayload {
-    public static final int MAX_ROWS = 5;
+public record CannonSupplyPayload(int containerId, int offset, Report report) implements CustomPacketPayload {
+    private static final int ROWS_PER_PACKET = 1024;
     public static final Report EMPTY = new Report(0, false, false, 0, List.of());
 
     public record Shortage(Item item, int available, int needed) {
@@ -31,14 +33,19 @@ public record CannonSupplyPayload(int containerId, Report report) implements Cus
                 ByteBufCodecs.BOOL, Report::scanning,
                 ByteBufCodecs.BOOL, Report::unloaded,
                 ByteBufCodecs.VAR_INT, Report::shortageTypes,
-                Shortage.CODEC.apply(ByteBufCodecs.list(MAX_ROWS)), Report::shortages,
+                Shortage.CODEC.apply(ByteBufCodecs.list(ROWS_PER_PACKET)), Report::shortages,
                 Report::new);
+
+        public Report withShortages(List<Shortage> rows) {
+            return new Report(faces, scanning, unloaded, shortageTypes, rows);
+        }
     }
 
     public static final Type<CannonSupplyPayload> TYPE =
             new Type<>(ResourceLocation.fromNamespaceAndPath(SmartBuilderMod.MODID, "cannon_supply"));
     public static final StreamCodec<RegistryFriendlyByteBuf, CannonSupplyPayload> STREAM_CODEC = StreamCodec.composite(
             ByteBufCodecs.VAR_INT, CannonSupplyPayload::containerId,
+            ByteBufCodecs.VAR_INT, CannonSupplyPayload::offset,
             Report.CODEC, CannonSupplyPayload::report,
             CannonSupplyPayload::new);
 
@@ -47,10 +54,22 @@ public record CannonSupplyPayload(int containerId, Report report) implements Cus
         return TYPE;
     }
 
+    public static void send(ServerPlayer player, int containerId, Report report) {
+        var shortages = report.shortages();
+        int offset = 0;
+        // Send an empty report too, so the client can clear a previously populated list.
+        do {
+            int end = Math.min(offset + ROWS_PER_PACKET, shortages.size());
+            var page = report.withShortages(shortages.subList(offset, end));
+            PacketDistributor.sendToPlayer(player, new CannonSupplyPayload(containerId, offset, page));
+            offset = end;
+        } while (offset < shortages.size());
+    }
+
     public static void handleOnClient(CannonSupplyPayload payload, IPayloadContext context) {
         context.enqueueWork(() -> {
             if (context.player().containerMenu instanceof BlueprintCannonMenu menu && menu.containerId == payload.containerId()) {
-                menu.setSupplyReport(payload.report());
+                menu.receiveSupplyReport(payload.offset(), payload.report());
             }
         });
     }
