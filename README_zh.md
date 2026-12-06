@@ -19,13 +19,13 @@
 
 ## 下载与安装
 
-SmartBuilder **v1.2.0** 适用于 **Minecraft 1.21.1** 和 **NeoForge 21.1.268**，无需额外前置模组。
+SmartBuilder **v1.2.1** 适用于 **Minecraft 1.21.1** 和 **NeoForge 21.1.268**，无需额外前置模组。
 
-1. 下载 `smartbuilder-1.2.0.jar`。[下载 JAR](https://github.com/xuebogod-lab/smartbuilder/releases/download/v1.2.0/smartbuilder-1.2.0.jar)
+1. 下载 `smartbuilder-1.2.1.jar`。[下载 JAR](https://github.com/xuebogod-lab/smartbuilder/releases/download/v1.2.1/smartbuilder-1.2.1.jar)
 2. 将 JAR 放入 Minecraft 实例的 `mods` 文件夹。升级时先移除旧版 SmartBuilder JAR。
-3. 启动游戏并[配置 AI 接口](#ai-接口配置)。
+3. 启动游戏并[配置 AI 接口](#ai-接口配置)。多人联机时，客户端和服务端都需要更新到 v1.2.1。
 
-[查看正式版更新说明](https://github.com/xuebogod-lab/smartbuilder/releases/tag/v1.2.0)
+[查看正式版更新说明](https://github.com/xuebogod-lab/smartbuilder/releases/tag/v1.2.1)
 
 ---
 
@@ -58,7 +58,7 @@ SmartBuilder **v1.2.0** 适用于 **Minecraft 1.21.1** 和 **NeoForge 21.1.268**
 - **会话持久化、撤销与轻量续改**：关闭重开不丢失 3D 预览和可滚轮翻看的聊天记录；支持 20 步 **「撤销」**；每栋建筑固定 `conversationId`，后续细节修改不再重复发送庞大分类表与地形数据，省 Token 且更快。
 
 ### 4. 独立蓝图大炮 & `.litematic` 投影导出
-- **差异蓝图与蓝图大炮**：仅记录内圈中与真实世界不同的方块（自下而上排序）生成**智能建筑蓝图**。放入**蓝图大炮**后，支持从内置 3×3 供料槽及**紧贴大炮的箱子/木桶**自动抽取材料（创造模式可开「免费: 开」），附带抛物线粒子轨迹与 **1 tick / 方块（每秒 20 格）高速模式**。
+- **差异蓝图与蓝图大炮**：仅记录内圈中与真实世界不同的方块（自下而上排序）生成**智能建筑蓝图**。放入**普通蓝图大炮**后，即可滚动查看缺料清单。大炮会读取**相邻的箱子或木桶**，库存变化会自动反映到清单上。缺料时会保存进度并暂停，补货后可手动继续。「撤销打印」可以恢复最近一次打印直接改动的方块，跳过后来状态发生变化的位置。创造蓝图大炮仍可免材料打印。
 - **一键导出投影文件**：点击 **「导出投影」**，直接生成标准 `.litematic` 文件并保存至 `<游戏运行目录>/schematics/`，可在 Litematica / Forgematica 投影列表中直接加载使用。
 
 ---
@@ -90,7 +90,7 @@ Agent 通过 Rhino 运行程序化脚本生成白模，再按部位从自然方�
 
 ## AI 接口配置
 
-可在游戏菜单 **「模组 → SmartBuilder → 配置」** 或 3D 预览窗右上角 **「API 配置」** 中直接填写，支持任意 OpenAI 兼容接口。
+可在 **「模组 → SmartBuilder → 配置 → AI 客户端配置 → 模型设置」** 或 3D 预览窗的 **「API 配置」** 中填写 OpenAI 兼容接口。支持获取服务商提供的模型列表，并根据接口返回的选项选择思考强度。
 
 - 配置文件路径：`<游戏运行目录>/config/smartbuilder-client.toml` 与 `smartbuilder-common.toml`
 - 调试日志路径：`<游戏运行目录>/logs/smartbuilder-debug.log`

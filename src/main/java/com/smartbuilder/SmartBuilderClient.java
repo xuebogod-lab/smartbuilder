@@ -2,6 +2,7 @@ package com.smartbuilder;
 
 import com.smartbuilder.ai.BlockSurfaceColorIndex;
 import com.smartbuilder.block.BlueprintCannonScreen;
+import com.smartbuilder.client.AiProviderConfigScreen;
 import com.smartbuilder.client.ClientBlockTextureSampler;
 import com.smartbuilder.client.SelectionRenderer;
 import com.smartbuilder.item.BuilderWandItem;
@@ -29,7 +30,8 @@ public class SmartBuilderClient {
         NeoForge.EVENT_BUS.addListener(this::onLeftClickEmpty);
 
         // Enable the "Config" button in Minecraft's Mods menu
-        modContainer.registerExtensionPoint(IConfigScreenFactory.class, ConfigurationScreen::new);
+        modContainer.registerExtensionPoint(IConfigScreenFactory.class, (container, parent) ->
+                new ConfigurationScreen(container, parent, AiProviderConfigScreen::configSection));
 
         // Wire client-only resource-pack BakedModel texture color sampler
         BlockSurfaceColorIndex.setClientSampler(

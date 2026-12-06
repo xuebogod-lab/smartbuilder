@@ -19,13 +19,13 @@
 
 ## Download and install
 
-SmartBuilder **v1.2.0** requires **Minecraft 1.21.1** and **NeoForge 21.1.268**. It runs without additional mods.
+SmartBuilder **v1.2.1** requires **Minecraft 1.21.1** and **NeoForge 21.1.268**. It runs without additional mods.
 
-1. Download `smartbuilder-1.2.0.jar`. [Download JAR](https://github.com/xuebogod-lab/smartbuilder/releases/download/v1.2.0/smartbuilder-1.2.0.jar)
+1. Download `smartbuilder-1.2.1.jar`. [Download JAR](https://github.com/xuebogod-lab/smartbuilder/releases/download/v1.2.1/smartbuilder-1.2.1.jar)
 2. Put the JAR in your Minecraft instance's `mods` folder. If you are upgrading, remove the previous SmartBuilder JAR first.
-3. Launch the game and [configure your AI endpoint](#ai-configuration).
+3. Launch the game and [configure your AI endpoint](#ai-configuration). For multiplayer, update both the client and the server to v1.2.1.
 
-[Release notes](https://github.com/xuebogod-lab/smartbuilder/releases/tag/v1.2.0)
+[Release notes](https://github.com/xuebogod-lab/smartbuilder/releases/tag/v1.2.1)
 
 ---
 
@@ -58,7 +58,7 @@ SmartBuilder **v1.2.0** requires **Minecraft 1.21.1** and **NeoForge 21.1.268**.
 - **Persistent Session & Undo**: Closing the GUI preserves your 3D preview, scrollable chat history, fixed per-building `conversationId`, lightweight follow-up edits, and a 20-step Undo stack.
 
 ### 4. Standalone Blueprint Cannon & `.litematic` Export
-- **Diff Blueprint & Blueprint Cannon**: Exports only inner-box blocks that differ from the real world, sorted bottom-to-top, into a **Smart Blueprint** item. Insert it into the **Blueprint Cannon**, supply blocks via its 3×3 buffer or any **adjacent chest/barrel** (or toggle **Free Mode** in Creative), and fire — complete with parabolic particle arcs and **1-tick/block Turbo Mode (20 blocks/sec)**.
+- **Diff Blueprint & Blueprint Cannon**: Exports only inner-box blocks that differ from the real world, sorted bottom-to-top, into a **Smart Blueprint** item. Insert it into a **Blueprint Cannon** to see a scrollable shortage list that updates with stock in **adjacent chests and barrels**. If supplies run out, the cannon saves its progress and waits for you to resume printing. **Undo Print** restores blocks directly changed by the most recent print and skips positions whose state has since changed. The separate Creative Blueprint Cannon prints without materials.
 - **Litematica / Forgematica Export**: Click **Export .litematic** to save a standard `.litematic` schematic directly to `<gameDir>/schematics/` with full block states preserved (no external dependencies required).
 
 ---
@@ -90,7 +90,7 @@ Editable projects are stored in `<gameDir>/smartbuilder/projects/`. Individual r
 
 ## AI Configuration
 
-Configure in-game via **Mods → SmartBuilder → Config** or the **API Config** button inside the 3D Preview screen. Supports any OpenAI-compatible Chat Completions endpoint.
+Configure an OpenAI-compatible provider via **Mods → SmartBuilder → Config → AI Client Settings → Model Settings**, or use **API Config** in the 3D preview. Fetch the provider’s model list and select a reasoning effort when the provider reports supported options.
 
 - Config files: `<gameDir>/config/smartbuilder-client.toml` & `smartbuilder-common.toml`
 - Debug log: `<gameDir>/logs/smartbuilder-debug.log`

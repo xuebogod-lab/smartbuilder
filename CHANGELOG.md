@@ -2,6 +2,25 @@
 
 All notable changes to **SmartBuilder** will be documented in this file.
 
+## [1.2.1]
+
+适用于 **Minecraft 1.21.1 / NeoForge 21.1.268**。
+
+- **普通蓝图大炮**新增可滚动的缺料清单，统计相邻箱子和木桶中可取出的材料。补足一项时，该行自动消失。缺料会暂停打印并保存进度，补货后可手动继续。
+- **撤销打印**恢复最近一次打印直接替换或清除的方块，跳过状态已经发生变化的位置。已消耗的材料不会退回。
+- **模组配置**支持获取服务商的模型列表，并选择服务商提供的思考强度。
+- **普通建造模式**支持按行删除、替换和新增现有方块表中的方块。修复 VoxelScript 数组下标赋值，改善依赖此写法的桥拱生成。
+- **Ponder 预览**修复玻璃板、栅栏和石墙的连接显示，并处理无法正常接到边框的玻璃板。
+- **联机升级**需要客户端和服务端一起更新，蓝图大炮使用了新的同步协议。
+
+### English
+
+- The standard Blueprint Cannon shows a scrollable shortage list that updates with adjacent storage. It saves progress when materials run out and resumes when the player presses Resume.
+- Undo Print restores blocks directly changed by the most recent print and skips positions whose state has changed since printing. Spent materials are not refunded.
+- Mod configuration can fetch provider models and select a supported reasoning effort.
+- Standard-mode follow-ups can edit the existing block table. Indexed VoxelScript writes and Ponder connections for panes, fences, and walls have been fixed.
+- Multiplayer clients and servers must update together.
+
 ## [1.1.3] - 2026-12-01
 ### Fixed & Hardened
 - **Robust JSON Extraction**: Replaced naive `lastIndexOf('}')` with a string-aware brace-depth extractor so stray trailing `}` characters or extra text after the JSON object no longer trigger `MalformedJsonException`.

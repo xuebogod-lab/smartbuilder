@@ -30,9 +30,21 @@ jobs:
       - name: Build Mod JAR
         run: ./gradlew build
 
+      - name: Prepare release notes
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          awk -v heading="## [${RELEASE_TAG#v}]" '
+            index($0, heading) == 1 && (length($0) == length(heading) || substr($0, length(heading) + 1, 1) == " ") { found = 1; next }
+            found && /^## / { exit }
+            found { print }
+          ' CHANGELOG.md > "$RUNNER_TEMP/smartbuilder-release-notes.md"
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           name: "SmartBuilder ${{ github.ref_name }} (MC 1.21.1 NeoForge)"
+          body_path: ${{ runner.temp }}/smartbuilder-release-notes.md
           generate_release_notes: true
+          fail_on_unmatched_files: true
           files: build/libs/smartbuilder-*.jar
