@@ -35,6 +35,77 @@ class MasterProjectArchiveTest {
     private static final MasterProjectArchive.Site SITE = new MasterProjectArchive.Site("save:test", "minecraft:overworld", BOX, BOX, true);
 
     @Test
+    void rotateGateWithUntaggedFenceAndScriptAnchorsDespitePartialStepMetadata(@TempDir Path work) throws Exception {
+        var archive = new MasterProjectArchive(work.resolve("projects"), SITE);
+        String id = MasterProjectArchive.newProjectId();
+        var first = run(work, archive, null, id, new MockCamera(), false, "Gate", s -> {}, "", List.of(
+                """
+                {"action":"build","step":{"id":"gate","name":"Gate","output_anchors":[{"name":"south_dais","x":5,"y":3,"z":4}]},"script":"box(3,2,4,7,2,4,'stone');"}
+                """, """
+                {"action":"build","step":{"id":"path","depends_on":["gate"],"input_anchors":["south_dais"]},"script":"set(5,2,5,'path');"}
+                """, "{\"action\":\"finish\"}"));
+        assertEquals(2, first.acceptedModuleIds().size());
+        var result = run(work, archive, archive.load(), id, new MockCamera(), false, "Rotate it", input -> {
+            if (input.contains("Restored the project")) assertTrue(input.contains("1 | box(3,2,4"), input);
+        }, "", List.of("""
+                {"action":"revise","step_id":"gate","step":{"id":"gate","purpose":"Rotate"},"exact":{"stone":"minecraft:obsidian"}}
+                ```
+                box(4,2,2,4,2,12,'stone');
+                setAnchor('south_dais',4,3,12,'walkable','south');
+                setAnchor('west_dais',4,3,6,'walkable','west');
+                ```
+                """, "{\"action\":\"finish\"}"));
+        assertEquals(2, result.callLog().size());
+        assertEquals(12, archive.load().layers().get("gate").measuredAnchors().get("south_dais").z());
+        assertEquals("Gate", archive.load().manifest().specs().get("gate").name());
+        assertEquals(2, archive.load().manifest().specs().get("gate").outputAnchors().size());
+        assertFalse(result.compiledBlocks().containsKey(new BlockPos(7, 2, 4)));
+    }
+
+    @Test
+    void groupedRevisionsStayPrivateUntilBothScriptsSucceed(@TempDir Path work) throws Exception {
+        var archive = new MasterProjectArchive(work.resolve("projects"), SITE);
+        String id = MasterProjectArchive.newProjectId();
+        var result = run(work, archive, null, id, new MockCamera(), false, "Move connected parts", input -> {
+            if (input.contains("Scene unchanged")) assertTrue(input.contains("ACCEPTED SCENE (version 2)"), input);
+        }, "", List.of("""
+                {"action":"build","step":{"id":"gate"},"script":"set(1,2,2,'gate');"}
+                """, """
+                {"action":"build","step":{"id":"path"},"script":"set(2,2,2,'path');"}
+                """, """
+                {"action":"edit_scene","changes":[{"step_id":"gate","script":"set(9,2,9,'gate');setAnchor('entry',9,3,9,'walkable','west');"},{"step_id":"path","script":"broken();"}]}
+                """, """
+                {"action":"edit_scene","changes":[{"step_id":"gate","file":"gate-v97.js"},{"step_id":"path","file":"path-v98.js","edits":[{"start_line":1,"end_line":1,"replace":"var a=anchor('entry');set(a.x-1,2,a.z,'path');"}]}]}
+                """, "{\"action\":\"finish\"}"));
+        assertEquals(3, archive.load().manifest().sceneVersion());
+        assertEquals(2, result.compiledBlocks().size());
+        assertTrue(result.compiledBlocks().containsKey(new BlockPos(8, 2, 9)));
+        assertEquals(4, archive.load().manifest().layerHistory().size());
+    }
+
+    @Test
+    void duplicateReadReusesWorkingSetAndCanRefreshAfterFailure() {
+        var memory = new DirectorMemory();
+        var request = JsonParser.parseString("{\"action\":\"read_script\",\"step_id\":\"gate\"}").getAsJsonObject();
+        var count = new java.util.concurrent.atomic.AtomicInteger();
+        memory.failed("gate", "fix gate-v2.js");
+        for (int i = 0; i < 7; i++) {
+            memory.remember("query", "read");
+            memory.query(request, () -> "FILE: gate-v2.js line " + count.incrementAndGet() + "\nlarge payload");
+            memory.observed("read");
+            request.addProperty("offset", 0);
+        }
+        assertEquals(1, count.get());
+        assertTrue(memory.context("").contains("fix gate-v2.js"));
+        assertTrue(memory.context("").contains("7 consecutive inspection"));
+        assertFalse(memory.context("").contains("large payload"));
+        request.addProperty("refresh", true);
+        assertEquals("updated", memory.query(request, () -> "updated"));
+        memory.changed("gate");
+        assertTrue(memory.context("").isEmpty());
+    }
+
+    @Test
     void pairsCameraViewsInRequestOrder() throws Exception {
         var frames = new java.util.ArrayList<String>();
         for (int color : List.of(0xFF0000, 0x00FF00)) {

@@ -18,9 +18,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -140,7 +138,7 @@ public final class MasterArchitectOrchestrator {
     @Nullable private String nextImage;
     @Nullable private String decisionImage;
     private final ArchitectWorkshop workshop = new ArchitectWorkshop();
-    private final Deque<OpenAiArchitectClient.ChatMessage> history = new ArrayDeque<>();
+    private final DirectorMemory memory = new DirectorMemory();
     private final List<String> acceptedOrder = new ArrayList<>();
     private final Map<String, String> pendingReasons = new LinkedHashMap<>();
     private boolean stoppedEarly = false;
@@ -222,6 +220,15 @@ public final class MasterArchitectOrchestrator {
                 : "Restored the project. Continue any unfinished draft using its existing step ID.";
         nextImage = options.enableVisualReview() ? initialScreenshotBase64 : null;
         String systemPrompt = buildDecisionPrompt();
+        if (!acceptedOrder.isEmpty() && acceptedOrder.size() <= 5 && drafts.isEmpty()
+                && acceptedOrder.stream().mapToInt(id -> store.getAcceptedLayer(id).script().length()).sum() <= 6000) {
+            for (String id : acceptedOrder) {
+                JsonObject read = new JsonObject();
+                read.addProperty("action", "read_script");
+                read.addProperty("step_id", id);
+                query(read);
+            }
+        }
         int panoramaAttemptedVersion = -1;
         boolean panoramaCaptured = false;
         for (int turn = 1; !stoppedEarly; turn++) {
@@ -237,34 +244,36 @@ public final class MasterArchitectOrchestrator {
                     + "\nPENDING FIXES: " + AgentWorkspace.json(pendingReasons)
                     + "\nSHARED JS LIBRARIES: " + workshop.libraries.keySet() + " imports: " + workshop.imports
                     + "\nDEFAULT MATERIAL SCOPE: " + options.paletteScope()
-                    + "\nLAST TOOL RESULT: " + receipt + "\nBUDGET: " + budget.summaryLine()
+                    + memory.context(receipt) + "\nLAST TOOL RESULT: " + receipt + "\nBUDGET: " + budget.summaryLine()
                     + "\nCalls left including this one: " + budget.getRemainingApiCalls()
                     + (budget.getRemainingApiCalls() <= 3 ? " Wrap up now. Prefer finish over optional refinements." : "")
                     + "\nAutomatic Ponder feedback (explicit view still available): " + options.enableVisualReview()
                     + "\nProject file tools available: " + (archive != null);
             var messages = new ArrayList<OpenAiArchitectClient.ChatMessage>();
             messages.add(new OpenAiArchitectClient.ChatMessage("system", systemPrompt));
-            messages.addAll(history);
+            memory.appendHistory(messages);
             decisionImage = nextImage;
             var result = callLlmBudgeted("architect", "DECIDE", turn, messages, context, decisionImage);
             nextImage = null;
             if (result == null) break;
-            history.addLast(new OpenAiArchitectClient.ChatMessage("user", abbreviated(turn == 1 ? userPrompt : receipt, 900)));
-            history.addLast(new OpenAiArchitectClient.ChatMessage("assistant", abbreviated(result.content(), 2400)));
-            while (history.size() > 8) { history.removeFirst(); history.removeFirst(); }
+            memory.remember(turn == 1 ? userPrompt : receipt, result.content());
             String playerStatus;
             try {
                 String header = BlueprintDslCompiler.extractJsonObject(result.content());
                 JsonObject action = JsonParser.parseString(header).getAsJsonObject();
                 String tail = result.content().substring(result.content().indexOf(header) + header.length());
+                // Providers sometimes wrap the JSON itself in a fence, then emit unlabelled JS.
+                if (result.content().substring(0, result.content().indexOf(header)).contains("```")) {
+                    tail = tail.stripLeading().replaceFirst("^```\\s*", "");
+                }
                 var code = SCRIPT_FENCE.matcher(tail);
                 if (!action.has("script") && code.find()) action.addProperty("script", code.group(1).strip());
-                if (!action.has("script") && tail.toLowerCase(Locale.ROOT).matches("(?s).*```(?:javascript|js).*")) {
+                if (!action.has("script") && tail.contains("```")) {
                     throw new IllegalArgumentException("Incomplete JS block. Resubmit complete fenced JS or smaller edits.");
                 }
                 String tool = text(action, "action", "");
                 if (!Set.of("build", "revise", "repaint", "review", "terrain", "inspect", "view", "list_files", "read_file", "finish",
-                        "write_library", "read_script", "find_materials", "survey", "batch").contains(tool)) {
+                        "write_library", "read_script", "find_materials", "survey", "batch", "edit_scene").contains(tool)) {
                     throw new IllegalArgumentException("Unknown tool: " + tool);
                 }
                 if (action.has("plan")) {
@@ -304,6 +313,9 @@ public final class MasterArchitectOrchestrator {
                         workspace.write("turn-%03d-result.txt".formatted(turn), "finish: " + finalSummary);
                         return buildFinalResult(currentPlan.title(), buildSummaryText(finalSummary));
                     }
+                } else if ("edit_scene".equals(tool)) {
+                    receipt = editScene(action, turn);
+                    playerStatus = "已合并关联建筑修改，正在更新预览。";
                 } else if ("build".equals(tool) || "revise".equals(tool) || "repaint".equals(tool) || "review".equals(tool)) {
                     int priorScene = sceneVersion;
                     receipt = runConstructionTool(currentPlan, action, tool, turn,
@@ -315,6 +327,7 @@ public final class MasterArchitectOrchestrator {
                     receipt = switch (tool) {
                         case "write_library" -> {
                             String note = workshop.writeLibrary(action);
+                            memory.changed("lib/" + text(action, "name", ""));
                             if (!acceptedOrder.isEmpty()) saveProject(null, note, false);
                             yield note;
                         }
@@ -325,14 +338,18 @@ public final class MasterArchitectOrchestrator {
                     playerStatus = switch (tool) {
                         case "terrain" -> describeTerrainSurvey(action, receipt);
                         case "inspect" -> "已查看施工步骤「" + actionStepId(action) + "」。";
-                        case "list_files", "read_file" -> "已读取建筑项目资料。";
                         case "view" -> nextImage != null ? "已拍摄场景，正在检查。" : "当前视角无法截图。";
-                        default -> "已更新项目资料，正在继续设计。";
+                        case "write_library" -> "已保存共享函数库「" + text(action, "name", "") + "」。";
+                        default -> queryLabel(action);
                     };
+                    if (!tool.equals("write_library")) {
+                        memory.observed(playerStatus.replaceFirst("。$", ""));
+                        playerStatus = memory.status();
+                    }
                 }
             } catch (RuntimeException ex) {
                 receipt = "Tool rejected: " + abbreviated(ex.getMessage(), 1800);
-                playerStatus = "这一步的指令需要调整，正在重新规划。";
+                playerStatus = "指令未执行，已保留原场景：" + abbreviated(ex.getMessage(), 110);
             }
             workspace.write("turn-%03d-result.txt".formatted(turn), receipt);
             if (!stoppedEarly) report("[大师Agent] " + playerStatus);
@@ -341,14 +358,57 @@ public final class MasterArchitectOrchestrator {
     }
 
     private String runConstructionTool(MasterPlan plan, JsonObject action, String tool, int turn, String playerRequest) {
+        String id = targetId(action);
+        int version = startingLayerVersion + turn * 32 + 1;
+        try {
+            if (tool.equals("build") || tool.equals("revise")) stageSource(action, id, version);
+            return construct(plan, action, tool, turn, playerRequest);
+        } catch (RuntimeException error) {
+            throw editError(id, error);
+        }
+    }
+
+    private String targetId(JsonObject action) {
+        var step = action.has("step") ? action.getAsJsonObject("step") : action.getAsJsonObject("module");
+        String id = step == null ? actionStepId(action) : text(step, "id", actionStepId(action));
+        if (!id.matches("[a-z][a-z0-9_]{0,39}")) throw new IllegalArgumentException("Invalid step id");
+        return id;
+    }
+
+    private void stageSource(JsonObject action, String id, int version) {
+        if (action.has("edits")) {
+            action.addProperty("script", source(id, action).replaceLines(action));
+            action.remove("edits");
+        } else if (!action.has("script") && action.has("file")) {
+            var draft = source(id, action);
+            if (!draft.filename().equals(text(action, "file", ""))) throw new IllegalArgumentException("Stale file; current: " + draft.filename());
+            action.addProperty("script", draft.source());
+        }
+        if (!action.has("script")) return;
+        String script = text(action, "script", "");
+        if (script.isBlank() || script.length() > 100000) throw new IllegalArgumentException("Supply 1..100000 characters of JS");
+        String name = scriptFilename(id, version);
+        workspace.write(name, script);
+        workshop.failed.put(id, new GeometryDraft(name, script));
+    }
+
+    private IllegalArgumentException editError(String id, RuntimeException cause) {
+        var draft = workshop.failed.get(id);
+        String note = id + ": " + (draft == null ? "" : "Saved " + draft.filename() + "; reuse file or patch edits. ")
+                + abbreviated(cause.getMessage(), 550);
+        memory.failed(id, note);
+        return new IllegalArgumentException(note, cause);
+    }
+
+    private String construct(MasterPlan plan, JsonObject action, String tool, int turn, String playerRequest) {
         candidateViews.clear();
         boolean building = "build".equals(tool);
         boolean repaint = "repaint".equals(tool);
         boolean reviewOnly = "review".equals(tool);
         JsonObject specification = action.has("step") ? action.getAsJsonObject("step")
                 : action.has("module") ? action.getAsJsonObject("module") : null;
-        String id = specification != null ? text(specification, "id", "") : actionStepId(action);
-        if (!id.matches("[a-z][a-z0-9_]{0,39}")) throw new IllegalArgumentException("Use a snake_case module id (max 40 chars).");
+        String id = targetId(action);
+        if (specification != null) specification.addProperty("id", id);
         var draft = drafts.get(id);
         MasterPlan.ModuleSpec prior = draft == null ? acceptedSpecs.get(id) : draft.spec();
         if (building != (prior == null)) throw new IllegalArgumentException(building
@@ -366,18 +426,6 @@ public final class MasterArchitectOrchestrator {
         String instruction = text(action, "instructions", "");
         boolean direct = !reviewOnly && (action.has("script") || action.has("edits") || action.has("palette") || action.has("exact"));
         if (!direct && !building && !reviewOnly && instruction.isBlank()) throw new IllegalArgumentException("Describe the targeted fix in instructions.");
-        Map<String, MasterPlan.ModuleSpec> proposed = new LinkedHashMap<>(acceptedSpecs);
-        proposed.put(id, module);
-        var dag = MasterPlan.validateAndToposort(new MasterPlan(turn, plan.title(), plan.summary(), plan.globalStyle(),
-                plan.sharedPartTags(), List.copyOf(proposed.values())), innerBox);
-        if (!dag.valid()) throw new IllegalArgumentException(String.join("; ", dag.errors()));
-        var otherAnchors = store.createReadOnlyUpstreamView(id).upstreamAnchors();
-        for (String input : module.inputAnchors()) {
-            if (!otherAnchors.containsKey(input)) throw new IllegalArgumentException("Input anchor is not realized: " + input);
-        }
-        for (var anchor : module.outputAnchors()) {
-            if (otherAnchors.containsKey(anchor.name())) throw new IllegalArgumentException("Anchor is already owned: " + anchor.name());
-        }
         List<String> paintTags = new ArrayList<>();
         if (repaint && action.has("part_tags")) {
             var placedTags = (draft == null ? store.getAcceptedLayer(id) : draft.layer()).voxels().values().stream()
@@ -395,7 +443,8 @@ public final class MasterArchitectOrchestrator {
             String feedback = "";
             if (direct) {
                 var base = draft == null ? store.getAcceptedLayer(id) : draft.layer();
-                feedback = draw(action, module, base, supportMode, startVersion + 1, repaint);
+                var edit = prepareEdit(store, action, module, base, supportMode, startVersion + 1, repaint);
+                feedback = commitEdit(edit) + connectionNotes();
                 accepted = true;
             } else accepted = processSingleModule(plan, module, startVersion,
                     playerRequest + "\nLAYOUT: " + layoutNotes + "\nARCHITECT INSTRUCTIONS: " + instruction
@@ -432,6 +481,7 @@ public final class MasterArchitectOrchestrator {
             drafts.remove(id);
             draftFiles.remove(id);
             pendingReasons.remove(id);
+            memory.changed(id);
             sceneVersion++;
             observations.clear();
             workspace.write("layout-modules.json", AgentWorkspace.json(acceptedSpecs));
@@ -470,7 +520,10 @@ public final class MasterArchitectOrchestrator {
         }
     }
 
-    private String draw(JsonObject action, MasterPlan.ModuleSpec spec, @Nullable LayeredVoxelStore.ModuleLayer base,
+    private record PreparedEdit(LayeredVoxelStore.ModuleLayer layer, MasterPlan.ModuleSpec spec, List<String> uses,
+                                ArchitectWorkshop.Paint paint, int clipped) {}
+
+    private PreparedEdit prepareEdit(LayeredVoxelStore scene, JsonObject action, MasterPlan.ModuleSpec spec, @Nullable LayeredVoxelStore.ModuleLayer base,
                         String support, int version, boolean repaint) {
         String id = spec.id();
         String name = scriptFilename(id, version);
@@ -485,11 +538,10 @@ public final class MasterArchitectOrchestrator {
             voxels = base.voxels();
             anchors = base.measuredAnchors();
         } else {
-            script = action.has("edits") ? source(id, action).replaceLines(action) : text(action, "script", "");
+            script = text(action, "script", "");
             if (script.isBlank() || script.length() > 100000) throw new IllegalArgumentException("Supply script or edits. Max 100000 characters.");
-            workspace.write(name, script);
             report("[施工 " + id + "] 正在执行设计脚本并匹配方块…");
-            var upstream = store.createReadOnlyUpstreamView(id);
+            var upstream = scene.createReadOnlyUpstreamView(id);
             String executable = workshop.executable(script, uses);
             try {
                 var exec = RhinoModuleExecutor.execute(executable, spec.withGeometry(MasterPlan.siteBounds(innerBox), spec.terrainConstraint()), innerBox, upstream);
@@ -498,13 +550,12 @@ public final class MasterArchitectOrchestrator {
                 anchors = collectAnchors(spec, exec, upstream);
                 clipped = exec.outOfInnerBoxCount();
             } catch (RuntimeException failure) {
-                workshop.failed.put(id, new GeometryDraft(name, script));
                 long extra = executable.substring(0, executable.length() - script.length()).lines().count();
                 throw new IllegalArgumentException("Previous scene preserved. Failed file " + name + " (library prefix " + extra
                         + " lines). Retry " + (base == null ? "build with same step" : "revise") + " using file and edits or script. " + failure.getMessage());
             }
         }
-        var palette = new LinkedHashMap<>(store.getSharedPaletteSnapshot());
+        var palette = new LinkedHashMap<>(scene.getSharedPaletteSnapshot());
         if (base != null) palette.putAll(base.palette());
         var paint = workshop.paint(id, action, voxels, repaint ? base.compiledBlocks() : Map.of(), palette,
                 options.paletteScope(), options.acquiredBlocks().get());
@@ -512,16 +563,99 @@ public final class MasterArchitectOrchestrator {
                 LayeredVoxelStore.computeGeometryFingerprint(voxels), LayeredVoxelStore.computeMaterialFingerprint(paint.blocks()));
         var measured = realizedStep(spec, voxels, support);
         if (budget.isCancelled() || budget.remainingTimeMs() <= 0) throw new IllegalStateException("Task cancelled or expired");
+        measured = new MasterPlan.ModuleSpec(id, measured.name(), measured.purpose(), measured.bounds(), measured.dependsOn(),
+                measured.inputAnchors(), List.copyOf(anchors.values()), measured.terrainConstraint(), measured.acceptanceCriteria(), measured.defaultCameraPreset());
+        return new PreparedEdit(layer, measured, uses, paint, clipped);
+    }
+
+    private String commitEdit(PreparedEdit edit) {
+        var layer = edit.layer();
+        var id = layer.moduleId();
+        var base = store.getAcceptedLayer(id);
         var drift = store.commitCandidate(layer);
-        acceptedSpecs.put(id, measured);
+        acceptedSpecs.put(id, edit.spec());
         workshop.failed.remove(id);
-        workshop.imports.put(id, uses);
-        workshop.bindings.put(id, paint.pins());
+        workshop.imports.put(id, edit.uses());
+        workshop.bindings.put(id, edit.paint().pins());
         moduleReviews.put(id, "Director edit; optional visual feedback");
-        workspace.write(name, script);
-        workspace.write(id + "-v" + version + "-palette.json", AgentWorkspace.json(palette));
-        report("[施工 " + id + "] 已提交 " + voxels.size() + " 格，正在更新预览。");
-        return name + " " + workshop.changes(base, layer) + " clipped=" + clipped + " anchor drift=" + drift + "\n" + abbreviated(paint.report(), 2600);
+        var name = scriptFilename(id, layer.version());
+        workspace.write(name, layer.script());
+        workspace.write(id + "-v" + layer.version() + "-palette.json", AgentWorkspace.json(layer.palette()));
+        report("[施工 " + id + "] 已提交 " + layer.voxels().size() + " 格，正在更新预览。");
+        return name + " " + workshop.changes(base, layer) + " clipped=" + edit.clipped() + " anchor drift=" + drift + "\n" + abbreviated(edit.paint().report(), 2600);
+    }
+
+    private String connectionNotes() {
+        var anchors = store.getAcceptedAnchorsSnapshot();
+        var missing = new ArrayList<String>();
+        for (var step : acceptedSpecs.values()) {
+            for (String name : step.inputAnchors()) if (!anchors.containsKey(name)) missing.add(step.id() + ":" + name);
+            for (String dep : step.dependsOn()) if (!acceptedSpecs.containsKey(dep)) missing.add(step.id() + ":" + dep);
+        }
+        return missing.isEmpty() ? "" : "\nAdvisory only: unresolved connections " + missing;
+    }
+
+    /** Run related revisions on a private overlay. A failed script never publishes a partial scene. */
+    private String editScene(JsonObject action, int turn) {
+        var changes = action.getAsJsonArray("changes");
+        if (changes.size() < 1 || changes.size() > 5) throw new IllegalArgumentException("Supply 1..5 revisions");
+        var preview = new LayeredVoxelStore(terrain);
+        store.getAcceptedLayersSnapshot().values().forEach(preview::commitCandidate);
+        preview.mergeSharedPalette(store.getSharedPaletteSnapshot());
+        var edits = new LinkedHashMap<String, PreparedEdit>();
+        int version = startingLayerVersion + turn * 32 + 1;
+        try {
+            for (var item : changes) {
+                var change = item.getAsJsonObject();
+                String id = targetId(change);
+                if (edits.containsKey(id) || !acceptedSpecs.containsKey(id) || drafts.containsKey(id)) {
+                    throw new IllegalArgumentException("Use distinct accepted layers: " + id);
+                }
+                var spec = acceptedSpecs.get(id);
+                stageSource(change, id, version);
+                var support = declaredSupportModes.getOrDefault(id, "");
+                if (change.has("step")) {
+                    var fields = change.getAsJsonObject("step");
+                    fields.addProperty("id", id);
+                    spec = parseStep(fields, new JsonObject(), support, spec);
+                }
+                var edit = prepareEdit(preview, change, spec, preview.getAcceptedLayer(id), support, version++, false);
+                edits.put(id, edit);
+                preview.commitCandidate(edit.layer());
+            }
+        } catch (RuntimeException ex) {
+            String saved = workshop.failed.values().stream().map(GeometryDraft::filename).toList().toString();
+            String message = "Scene unchanged; staged files " + saved + ". Retry changes with file or edits. " + ex.getMessage();
+            memory.failed("edit_scene", message);
+            throw new IllegalArgumentException(message, ex);
+        }
+        var refs = new ArrayList<MasterProjectArchive.LayerRef>();
+        if (archive != null) {
+            try {
+                for (var edit : edits.values()) refs.add(archive.writeLayer(projectId, edit.layer()));
+            } catch (IOException e) { throw new IllegalStateException("Cannot save revisions", e); }
+        }
+        if (budget.isCancelled() || budget.remainingTimeMs() <= 0) throw new IllegalStateException("Task cancelled or expired");
+        var feedback = new StringBuilder("Accepted revisions: ");
+        for (var edit : edits.values()) {
+            String id = edit.layer().moduleId();
+            feedback.append(abbreviated(commitEdit(edit), 950)).append('\n');
+            pendingReasons.remove(id);
+            memory.changed(id);
+        }
+        memory.changed("edit_scene");
+        layerFiles.addAll(refs);
+        refs.forEach(ref -> activeLayerFiles.put(ref.stepId(), ref));
+        sceneVersion++;
+        observations.clear();
+        workspace.write("layout-modules.json", AgentWorkspace.json(acceptedSpecs));
+        if (!saveProject(null, "Revised " + edits.keySet(), false)) return "Previous checkpoint retained";
+        publishCurrentPreview();
+        if (options.enableVisualReview() && !Boolean.FALSE.equals(booleanValue(action, "capture")) && budget.getRemainingApiCalls() > 0) {
+            try { feedback.append(views(action)); }
+            catch (RuntimeException e) { feedback.append("Optional view unavailable"); }
+        }
+        return feedback + connectionNotes();
     }
 
     private GeometryDraft source(String id, JsonObject request) {
@@ -533,7 +667,29 @@ public final class MasterArchitectOrchestrator {
         return new GeometryDraft(scriptFilename(id, layer.version()), layer.script());
     }
 
+    private String queryLabel(JsonObject request) {
+        return switch (text(request, "action", "")) {
+            case "read_script" -> "读取脚本「" + text(request, "name", actionStepId(request)) + "」";
+            case "list_files" -> "列出项目文件";
+            case "read_file" -> "读取文件 " + abbreviated(text(request, "path", ""), 48);
+            case "terrain" -> "踏勘地形";
+            case "survey" -> "检查建筑高度与净空";
+            case "inspect" -> "检查「" + actionStepId(request) + "」";
+            case "find_materials" -> "查询材料 " + text(request, "query", "");
+            case "batch" -> request.getAsJsonArray("queries").asList().stream()
+                    .map(q -> q.isJsonObject() && !"batch".equals(text(q.getAsJsonObject(), "action", ""))
+                            ? queryLabel(q.getAsJsonObject()) : "无效查询").distinct().collect(java.util.stream.Collectors.joining("、"));
+            default -> "项目查询";
+        };
+    }
+
     private String query(JsonObject action) {
+        String tool = text(action, "action", "");
+        if (tool.equals("read_file") && text(action, "path", "").endsWith(".png")) return projectFileTool(tool, action);
+        return memory.query(action, () -> executeQuery(action));
+    }
+
+    private String executeQuery(JsonObject action) {
         String tool = text(action, "action", "");
         return switch (tool) {
             case "terrain" -> inspectTerrain(action);
@@ -597,6 +753,14 @@ public final class MasterArchitectOrchestrator {
         var terrainPolicy = new MasterPlan.TerrainConstraint(mode, 0, 0, 0, 0,
                 "floating_special".equals(mode), requireAccess);
         var step = MasterPlan.parseAdaptiveStep(spec, innerBox, terrainPolicy);
+        if (prior != null) {
+            step = new MasterPlan.ModuleSpec(step.id(), text(spec, "name", prior.name()), text(spec, "purpose", prior.purpose()),
+                    step.bounds(), spec.has("depends_on") ? step.dependsOn() : prior.dependsOn(),
+                    spec.has("input_anchors") ? step.inputAnchors() : prior.inputAnchors(),
+                    spec.has("output_anchors") ? step.outputAnchors() : prior.outputAnchors(), terrainPolicy,
+                    spec.has("acceptance_criteria") ? step.acceptanceCriteria() : prior.acceptanceCriteria(),
+                    text(spec, "camera_preset", prior.defaultCameraPreset()));
+        }
         Set<String> names = new LinkedHashSet<>();
         for (var anchor : step.outputAnchors()) {
             if (!step.bounds().contains(anchor.x(), anchor.y(), anchor.z())) {
@@ -640,8 +804,6 @@ public final class MasterArchitectOrchestrator {
         if (wantPlacement && (width < 1 || depth < 1 || width > x2 - x1 + 1 || depth > z2 - z1 + 1)) {
             throw new IllegalArgumentException("Footprint must fit inside the queried rectangle.");
         }
-        String key = "terrain/" + x1 + "/" + z1 + "/" + x2 + "/" + z2 + "/" + width + "/" + depth;
-        if (!observations.add(key)) throw new IllegalArgumentException("This terrain rectangle was already queried. Act on the results or request a different area.");
         String summary = terrain.summarizeRegionJson(x1, z1, x2, z2, 10);
         if (!wantPlacement) return summary;
         return summary + "\nPLACEMENT CANDIDATES (original terrain; check accepted construction before choosing): "
@@ -672,7 +834,7 @@ public final class MasterArchitectOrchestrator {
         }
         var layer = store.getAcceptedLayer(id);
         if (layer == null) throw new IllegalArgumentException("Unknown step: " + id);
-        if (!observations.add("inspect/" + id)) throw new IllegalArgumentException("This module version was already inspected.");
+        if (store.getAcceptedLayer(id) == null) throw new IllegalArgumentException("Unknown step: " + id);
         return AgentWorkspace.json(acceptedSpecs.get(id)) + "\n" + sceneReceipt(id)
                 + "\nSCRIPT EXCERPT (full script available to the revise tool):\n" + abbreviated(layer.script(), 4500);
     }
@@ -1696,6 +1858,7 @@ public final class MasterArchitectOrchestrator {
                 Treat a step ID as a revision handle. Every step uses the same coordinates and may span the player selection.
                 Do not pre-allocate construction zones, step counts or bounding boxes.
                 In the overall plan, describe the intended scale and what would make the scene feel complete for the player.
+                Distinguish facing from width: east/west-facing gates span Z. For monumental structures favor the long axis for width unless the player or site suggests otherwise.
                 Use the selection size and terrain as design context. Preserve useful open space and take advantage of
                 suitable land. For a settlement-scale request, consider distinct places, a public focus, useful buildings
                 and connected exterior spaces. Choose features that fit the request, including any explicitly small scale.
@@ -1795,7 +1958,7 @@ public final class MasterArchitectOrchestrator {
                 + "\nOutput ONLY executable JavaScript wrapped in ```js ... ```.";
     }
 
-    private static final Pattern SCRIPT_FENCE = Pattern.compile("```(?:javascript|js)\\s*([\\s\\S]*?)```", Pattern.CASE_INSENSITIVE);
+    private static final Pattern SCRIPT_FENCE = Pattern.compile("```(?:javascript|js|(?=\\s))\\s*([\\s\\S]*?)```", Pattern.CASE_INSENSITIVE);
     private static final String RHINO_API = """
                 Constants: SX, SY, SZ, MIN_X, MAX_X, MIN_Y, MAX_Y, MIN_Z, MAX_Z, PI.
                 

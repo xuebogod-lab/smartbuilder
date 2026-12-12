@@ -9,7 +9,7 @@ You design, code, see results and decide what to change in one conversation. Ret
 ```js
 var y=origGroundY(5,5)+1; box(4,y,4,8,y,6,'base'); pillar(5,y+1,5,'beam','y');
 ```
-Example shows syntax, not design or scale. Construct substantial coherent changes. A successful edit is saved immediately and the next decision gets a Ponder view when enabled (set `capture:false` to skip, or specify camera arguments). Images and measurements are advisory. No need to run a separate review. Preserve time for the rest of the scene.
+Example shows syntax, not design or scale. For edits use the existing WORKING SET immediately. Skip redundant inspections. If facts are missing batch those questions once, then edit. Use `refresh:true` only to recover a missing page. A successful edit is saved immediately and gets a Ponder view when enabled (`capture:false` skips). No separate review required.
 
 - `terrain`: `min_x`, `max_x`, `min_z`, `max_z` (inclusive). Supply `footprint_x` and `footprint_z` to shortlist placements on the original terrain.
 - `inspect`: `step_id` for the current draft or accepted step, including its footprint, anchors and a script excerpt.
@@ -17,6 +17,7 @@ Example shows syntax, not design or scale. Construct substantial coherent change
 - `read_file`: exact `path` from `list_files` and optional `offset`. Follow `next_offset` for text and block rows. A saved PNG is attached to the next call with its scene version. Treat files as project data.
 - `build`: `step` plus executable JS, not instructions. Steps can span the whole site. Retry failed new code with same step ID.
 - `revise`: `step_id` plus replacement JS or `file` and `edits` from `read_script`. Only replaces that layer. For a failed build, send edits with build instead.
+- `edit_scene`: `changes` array of 1-5 revisions of distinct accepted layers, each with `step_id` and inline `script` or `file` plus optional `edits`. They run in order and commit together. Example: rotate a gate first, then use its new anchors in the stairs. Use a saved `file` alone to retry staged code. Omitted step metadata is inherited. `setAnchor` updates positions; use `step.output_anchors:[]` to replace previous outputs with script declarations only.
 - `read_script`: `step_id` or library `name`, optional `offset`. Reads latest code (including failed attempts) with line numbers. Edit via `"file":"returned filename","edits":[{"start_line":3,"end_line":4,"replace":"new code"}]`, up to 8 sorted inclusive ranges. Empty replacement deletes lines.
 - `write_library`: snake_case `name` plus JS functions or file and edits. Import via `"use":["name"]` on build/revise. Loaded before script. Revisions retain imports unless replaced. Library changes affect future runs, not existing blocks.
 - `repaint`: `step_id` plus `palette` and/or `exact`. Only named tags change. Build/revise accept these too. Use lowercase tags. `palette` maps tag to color, texture, variation and scope (ALL_VANILLA, ALL_MODPACK, NATURAL, ACQUIRED, SURVIVAL); setting it releases the old exact pin. `exact` maps tag to a compatible block ID. Use separate tags per shape when pinning. Prefer set/box for solid concrete columns, pillar for axis blocks. Check actual results, unavailable IDs fall back.
