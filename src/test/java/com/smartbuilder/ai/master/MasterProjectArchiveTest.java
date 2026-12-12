@@ -35,6 +35,108 @@ class MasterProjectArchiveTest {
     private static final MasterProjectArchive.Site SITE = new MasterProjectArchive.Site("save:test", "minecraft:overworld", BOX, BOX, true);
 
     @Test
+    void pairsCameraViewsInRequestOrder() throws Exception {
+        var frames = new java.util.ArrayList<String>();
+        for (int color : List.of(0xFF0000, 0x00FF00)) {
+            var frame = new java.awt.image.BufferedImage(1, 1, java.awt.image.BufferedImage.TYPE_INT_RGB);
+            frame.setRGB(0, 0, color);
+            var bytes = new java.io.ByteArrayOutputStream();
+            javax.imageio.ImageIO.write(frame, "png", bytes);
+            frames.add(java.util.Base64.getEncoder().encodeToString(bytes.toByteArray()));
+        }
+        var joined = java.util.Base64.getDecoder().decode(MasterArchitectOrchestrator.joinViews(frames));
+        var sheet = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(joined));
+        assertEquals(0xFF0000, sheet.getRGB(512, 384) & 0xffffff);
+        assertEquals(0x00FF00, sheet.getRGB(1536, 384) & 0xffffff);
+    }
+
+    @Test
+    void directorReceivesImageAndActualBlocksWithoutNestedModelCalls(@TempDir Path work) throws Exception {
+        var archive = new MasterProjectArchive(work.resolve("projects"), SITE);
+        String id = MasterProjectArchive.newProjectId();
+        var step = new java.util.concurrent.atomic.AtomicInteger();
+        var result = new MasterArchitectOrchestrator(BOX, terrain(), (messages, input, image, progress) -> {
+            assertTrue(messages.getFirst().content().contains("find_materials"));
+            assertTrue(messages.getFirst().content().contains("RHINO VOXEL"));
+            return switch (step.incrementAndGet()) {
+                case 1 -> reply("""
+                        {"action":"write_library","name":"columns","script":"function post(x){box(x,2,4,x,5,4,'shaft');}"}
+                        """);
+                case 2 -> reply("""
+                        {"action":"build","step":{"id":"gate"},"use":["columns"],"exact":{"shaft":"minecraft:gray_concrete"}}
+                        ```js
+                        post(4); post(9);
+                        ```
+                        """);
+                case 3 -> {
+                    assertNotNull(image, input);
+                    assertEquals("assistant", messages.getLast().role());
+                    assertTrue(messages.getLast().content().contains("post(9)"));
+                    assertTrue(input.contains("shaft/BLOCK=[minecraft:gray_concrete]"), input);
+                    yield reply("""
+                            {"action":"batch","queries":[{"action":"survey","min_x":4,"max_x":4,"min_z":4,"max_z":4,"foot_y":3},
+                            {"action":"find_materials","shape":"BLOCK","query":"gray_concrete"},{"action":"read_script","step_id":"gate"}]}
+                            """);
+                }
+                case 4 -> {
+                    assertTrue(input.contains("2:minecraft:gray_concrete"), input);
+                    assertTrue(input.contains("BLOCK matches:"), input);
+                    assertTrue(input.contains("1 | post(4)"), input);
+                    yield reply("{\"action\":\"finish\",\"panorama\":false}");
+                }
+                default -> throw new AssertionError(input);
+            };
+        }, new MockCamera(), options(work, true), null, archive, null, id).run("Build a gate", null);
+        assertEquals(4, result.callLog().size());
+        assertTrue(result.callLog().stream().allMatch(call -> call.stage().equals("DECIDE")));
+        var saved = archive.load();
+        assertEquals(List.of("columns"), saved.manifest().imports().get("gate"));
+        var resumed = run(work, archive, saved, id, new MockCamera(), false, "Add a post", input -> {}, "", List.of(
+                """
+                {"action":"revise","step_id":"gate","script":"post(4); post(9); post(12);"}
+                """, "{\"action\":\"finish\"}"));
+        assertEquals(12, resumed.compiledBlocks().size(), resumed.summary());
+        assertTrue(resumed.compiledBlocks().get(new BlockPos(12, 5, 4)).is(Blocks.GRAY_CONCRETE));
+    }
+
+    @Test
+    void directorCanPatchFailedSourceWithoutLosingPreviousScene(@TempDir Path work) throws Exception {
+        var archive = new MasterProjectArchive(work.resolve("projects"), SITE);
+        var result = run(work, archive, null, MasterProjectArchive.newProjectId(), new MockCamera(), false,
+                "Extend bridge", input -> {
+                    if (input.contains("Failed file")) {
+                        assertTrue(input.contains("bridge-v65.js"), input);
+                        assertTrue(input.contains("ACCEPTED SCENE (version 1)"));
+                    }
+                }, "", List.of(
+                """
+                {"action":"build","step":{"id":"bridge"},"script":"set(3,2,2,'deck');"}
+                """, """
+                {"action":"revise","step_id":"bridge","script":"set(3,2,2,'deck');\\nbroken();"}
+                """, """
+                {"action":"revise","step_id":"bridge","file":"bridge-v65.js","edits":[{"start_line":2,"end_line":2,"replace":"set(4,2,2,'deck');"}]}
+                """, "{\"action\":\"finish\"}"));
+        assertEquals(2, result.compiledBlocks().size(), result.summary());
+        assertEquals(2, archive.load().manifest().sceneVersion());
+    }
+
+    @Test
+    void unavailableMaterialsAreReportedAndExactRepaintIsLocal(@TempDir Path work) {
+        var archive = new MasterProjectArchive(work.resolve("projects"), SITE);
+        var result = run(work, archive, null, MasterProjectArchive.newProjectId(), new MockCamera(), false,
+                "Build garden", input -> {
+                    if (input.contains("Accepted beds v33")) assertTrue(input.contains("till manually"), input);
+                }, "", List.of("""
+                {"action":"build","step":{"id":"beds"},"script":"set(1,2,2,'minecraft:farmland');set(2,2,2,'edge');set(3,2,2,'path');",
+                 "exact":{"edge":"minecraft:gray_concrete","path":"minecraft:stone_bricks"}}
+                """, """
+                {"action":"repaint","step_id":"beds","exact":{"edge":"minecraft:white_concrete"}}
+                """, "{\"action\":\"finish\"}"));
+        assertTrue(result.compiledBlocks().get(new BlockPos(2, 2, 2)).is(Blocks.WHITE_CONCRETE));
+        assertTrue(result.compiledBlocks().get(new BlockPos(3, 2, 2)).is(Blocks.STONE_BRICKS));
+    }
+
+    @Test
     void restoresProjectAndUsesFilesAndCameraToExtendAndReviseAcrossRuns(@TempDir Path work) throws Exception {
         MasterProjectArchive archive = new MasterProjectArchive(work.resolve("projects"), SITE);
         String projectId = MasterProjectArchive.newProjectId();

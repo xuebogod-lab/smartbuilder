@@ -642,6 +642,16 @@ public final class ModpackBlockMatcher {
         };
     }
 
+    /** Exact choices use the same shape and palette filters as automatic matching. */
+    public static synchronized List<Block> buildingMaterials(BlockShape shape, Scope scope, Set<Block> acquiredBlocks) {
+        ensureInitialized();
+        return materialPool(shape, scope, acquiredBlocks).stream().map(BlockEntry::block)
+                .filter(b -> b.asItem() instanceof net.minecraft.world.item.BlockItem item && item.getBlock() == b)
+                .filter(b -> !b.defaultBlockState().hasBlockEntity() && b.defaultDestroyTime() >= 0)
+                .filter(b -> !b.defaultBlockState().isAir() && !(b instanceof net.minecraft.world.level.block.TntBlock))
+                .toList();
+    }
+
     private static List<BlockEntry> materialPool(BlockShape shape, Scope scope, Set<Block> acquiredBlocks) {
         var entries = new ArrayList<BlockEntry>();
         if (scope == Scope.NATURAL || scope == Scope.ACQUIRED) {

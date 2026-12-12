@@ -67,20 +67,29 @@ public final class MasterProjectArchive {
                     MasterPlan plan, String layout, Map<String, MasterPlan.ModuleSpec> specs,
                     Map<String, String> supportModes, Map<String, String> reviews, Map<String, String> pending,
                     Map<String, PaletteEntry> sharedPalette, List<LayerRef> activeLayers, List<LayerRef> layerHistory,
-                    List<Shot> shots, List<Turn> turns, String summary, List<DraftRef> drafts) {
+                    List<Shot> shots, List<Turn> turns, String summary, List<DraftRef> drafts,
+                    Map<String, String> libraries, Map<String, List<String>> imports, Map<String, Map<String, String>> bindings) {
         Manifest {
             // Older checkpoints have no draft index.
             drafts = drafts == null ? List.of() : List.copyOf(drafts);
+            libraries = libraries == null ? Map.of() : Map.copyOf(libraries);
+            imports = imports == null ? Map.of() : Map.copyOf(imports);
+            bindings = bindings == null ? Map.of() : Map.copyOf(bindings);
+        }
+
+        Manifest withSources(Map<String, String> sources, Map<String, List<String>> uses, Map<String, Map<String, String>> pins) {
+            return new Manifest(schema, projectId, sceneVersion, site, originalBrief, plan, layout, specs, supportModes, reviews,
+                    pending, sharedPalette, activeLayers, layerHistory, shots, turns, summary, drafts, sources, uses, pins);
         }
 
         Manifest withDrafts(List<DraftRef> updated) {
             return new Manifest(schema, projectId, sceneVersion, site, originalBrief, plan, layout, specs, supportModes, reviews,
-                    pending, sharedPalette, activeLayers, layerHistory, shots, turns, summary, updated);
+                    pending, sharedPalette, activeLayers, layerHistory, shots, turns, summary, updated, libraries, imports, bindings);
         }
 
         Manifest withShots(List<Shot> updated) {
             return new Manifest(schema, projectId, sceneVersion, site, originalBrief, plan, layout, specs, supportModes, reviews,
-                    pending, sharedPalette, activeLayers, layerHistory, updated, turns, summary, drafts);
+                    pending, sharedPalette, activeLayers, layerHistory, updated, turns, summary, drafts, libraries, imports, bindings);
         }
     }
     public record Checkpoint(String projectId, String id, int sceneVersion) {}
@@ -148,7 +157,7 @@ public final class MasterProjectArchive {
                              Map<String, PaletteEntry> palette, List<LayerRef> active, List<LayerRef> history,
                              List<Shot> shots, List<Turn> turns, String summary) {
         return new Manifest(SCHEMA, projectId, sceneVersion, site, originalBrief, plan, layout, specs, supportModes,
-                reviews, pending, palette, active, history, shots, turns, summary, List.of());
+                reviews, pending, palette, active, history, shots, turns, summary, List.of(), Map.of(), Map.of(), Map.of());
     }
 
     Site site() { return site; }

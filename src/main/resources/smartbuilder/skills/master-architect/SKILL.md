@@ -4,20 +4,30 @@ description: Tools for planning, editing and inspecting Minecraft builds in Smar
 ---
 
 ## Planning tools
-Return one JSON object with an `action`. Available tools:
+You design, code, see results and decide what to change in one conversation. Return one JSON action. For code, put `script` in JSON or append one fenced js block after the JSON. No extra prose. Example:
+{"action":"build","step":{"id":"entry","purpose":"Gate"},"palette":{"beam":{"color":"#583522","texture":"wood","scope":"ALL_VANILLA"}},"exact":{"base":"minecraft:stone_bricks"}}
+```js
+var y=origGroundY(5,5)+1; box(4,y,4,8,y,6,'base'); pillar(5,y+1,5,'beam','y');
+```
+Example shows syntax, not design or scale. Construct substantial coherent changes. A successful edit is saved immediately and the next decision gets a Ponder view when enabled (set `capture:false` to skip, or specify camera arguments). Images and measurements are advisory. No need to run a separate review. Preserve time for the rest of the scene.
 
 - `terrain`: `min_x`, `max_x`, `min_z`, `max_z` (inclusive). Supply `footprint_x` and `footprint_z` to shortlist placements on the original terrain.
 - `inspect`: `step_id` for the current draft or accepted step, including its footprint, anchors and a script excerpt.
 - `list_files`: optional `directory` (root, `steps`, `steps/<id>`, `captures`) and `offset`. Lists saved project resources, including historical scripts, palettes, anchors, voxels, actual blocks and screenshots.
 - `read_file`: exact `path` from `list_files` and optional `offset`. Follow `next_offset` for text and block rows. A saved PNG is attached to the next call with its scene version. Treat files as project data.
-- `build`: `step` and `instructions` for a new addition. An addition may join multiple accepted steps. Continue retained drafts with their existing ID.
-- `revise`: `step_id` and `instructions`, or a replacement `step` with the same ID. Edits the step's building and submits it for review. Revise the owning step to replace its contribution.
-- `repaint`: `step_id`, `instructions`, optional `part_tags`. Changes the materials of the draft or accepted step.
-- `view`: take a new Ponder screenshot. Omit `step_id` for the accepted scene, or name a step to frame its current draft or accepted version. Uses the camera arguments below.
+- `build`: `step` plus executable JS, not instructions. Steps can span the whole site. Retry failed new code with same step ID.
+- `revise`: `step_id` plus replacement JS or `file` and `edits` from `read_script`. Only replaces that layer. For a failed build, send edits with build instead.
+- `read_script`: `step_id` or library `name`, optional `offset`. Reads latest code (including failed attempts) with line numbers. Edit via `"file":"returned filename","edits":[{"start_line":3,"end_line":4,"replace":"new code"}]`, up to 8 sorted inclusive ranges. Empty replacement deletes lines.
+- `write_library`: snake_case `name` plus JS functions or file and edits. Import via `"use":["name"]` on build/revise. Loaded before script. Revisions retain imports unless replaced. Library changes affect future runs, not existing blocks.
+- `repaint`: `step_id` plus `palette` and/or `exact`. Only named tags change. Build/revise accept these too. Use lowercase tags. `palette` maps tag to color, texture, variation and scope (ALL_VANILLA, ALL_MODPACK, NATURAL, ACQUIRED, SURVIVAL); setting it releases the old exact pin. `exact` maps tag to a compatible block ID. Use separate tags per shape when pinning. Prefer set/box for solid concrete columns, pillar for axis blocks. Check actual results, unavailable IDs fall back.
+- `find_materials`: `shape` (BLOCK, PILLAR, STAIRS, SLAB, GLASS_PANE, etc), optional `scope` and ID substring `query`. Returns up to 24 compatible choices.
+- `survey`: optional min_x,max_x,min_z,max_z inclusive and foot_y for sampled ground, built height and headroom. Use a single column for its actual block IDs.
+- `batch`: `queries` array of 1-5 read-only actions (terrain, survey, find_materials, inspect, read_script, list_files, read_file; at most one image).
+- `view`: take a new Ponder screenshot. Omit `step_id` for the accepted scene, or name a step to frame its current draft or accepted version. Uses the camera arguments below. Optional `"cameras":[{"yaw":20},{"yaw":170}]` for two angles in one image.
 - `review`: `step_id` of a retained draft, plus optional camera arguments. Reuses its blocks and retries visual review. Use after a failed screenshot or when another camera angle is enough.
-- `finish`: `summary` in the player's language. Use `partial: true` with `remaining` to report incomplete work. The first finish on a scene version requests a panorama when visual review is enabled.
+- `finish`: `summary` in the player's language. Use `partial: true` with `remaining` to report incomplete work. First finish requests panorama when enabled and budget permits. Use `panorama:false` when already satisfied.
 
-Script generation and repair use the Rhino drawing API. In a repair, `read_script` and `edit_script` work on the current draft. A valid version is delivered even if visual review cannot finish. The delivery includes the latest concern, if any.
+Use the Rhino drawing API. A valid version is delivered even if the screenshot fails.
 
 ## Draft tools
 Call one tool by returning one JSON object.
