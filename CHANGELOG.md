@@ -2,6 +2,32 @@
 
 All notable changes to **SmartBuilder** will be documented in this file.
 
+## [1.3.0] - 2026-12-12
+
+适用于 **Minecraft 1.21.1 / NeoForge 21.1.268**。升级时请先移除旧版或测试版 JAR，再安装 `smartbuilder-1.3.0.jar`。
+
+### 大师模式：让建筑 Agent 持续设计和修改同一个场景
+
+- **直接施工**：Agent 可在一次回复中提交建模脚本和材质，看到实际方块、改动数量和 Ponder 截图后，自主决定继续施工、局部修改还是完工。
+- **关联修改**：一次可联动修改最多 5 个已有图层。例如先旋转巨门，再按新的连接点重建祭道和石桥。脚本全部执行成功后统一提交，中途出错保留原场景。
+- **续建与修稿**：共享 JS 函数库和指定材质随项目保存。小型项目续建时自动载入脚本，失败改稿可按行修复，无需从头生成。
+- **空间与材料查询**：可查询地形、建筑高度、近似净空和指定位置的方块，按形状和色卡查找并指定实际方块。局部改色保留其他部位的方块状态。
+- **视觉反馈**：支持自主选择 Ponder 镜头，两个角度可合并为一张对照图。图片反馈需要支持视觉输入的模型，截图失败不影响已提交的建筑。
+- **减少重复查询**：支持批量查询、复用未变化的结果和保留未解决的错误。界面显示具体工具操作，连续查询时提醒 Agent 推进施工，不因此强制终止任务。
+- **修复**：调整连接点检查时机，避免旧连接引用在脚本运行前拦截修改；兼容未标注语言的 JS 代码块。
+
+### English
+
+For **Minecraft 1.21.1 / NeoForge 21.1.268**. Replace the previous or development JAR with `smartbuilder-1.3.0.jar`.
+
+- The Master Architect agent can submit scripts and materials together, then use block changes and Ponder views to decide what to do next.
+- Revise up to five connected layers together. Later scripts see updated anchors, and a script failure leaves the previous scene intact.
+- Shared JS libraries and exact block choices persist across sessions. Small projects preload scripts, and failed drafts can be patched by line.
+- Inspect terrain, height, approximate clearance and block columns. Search compatible materials and repaint selected parts without changing other block states.
+- Compare two camera angles in one image with a vision-capable model. A failed capture does not discard committed work.
+- Batch inspections, reuse unchanged results, retain unresolved errors and show tool-specific progress. Repeated inspections prompt the agent to move forward without forcing a stop.
+- Fixed premature rejections caused by old anchor references and added support for JS code fences without a language label.
+
 ## [1.2.1]
 
 适用于 **Minecraft 1.21.1 / NeoForge 21.1.268**。
