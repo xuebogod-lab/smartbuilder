@@ -118,6 +118,8 @@ public final class MasterArchitectOrchestrator {
     private final Map<String, String> moduleReviews = new LinkedHashMap<>();
     private final Set<String> observations = new LinkedHashSet<>();
     @Nullable private final MasterProjectArchive archive;
+    private final String turnId = UUID.randomUUID().toString();
+    @Nullable private final MasterProjectArchive.Checkpoint turnStart;
     @Nullable private volatile MasterProjectArchive.Snapshot checkpoint;
     private final String projectId;
     private String originalBrief;
@@ -169,6 +171,7 @@ public final class MasterArchitectOrchestrator {
         this.budget = new AgentBudgetTracker(this.taskId, options.budgetConfig());
         this.archive = archive;
         this.checkpoint = prior;
+        this.turnStart = prior == null ? null : prior.checkpoint();
         this.projectId = prior == null ? projectId : prior.projectId();
         this.store = prior == null ? new LayeredVoxelStore(terrain) : prior.restoreStore();
         this.currentPlan = new MasterPlan(0, "大师建筑", "", "", Map.of(), List.of());
@@ -205,6 +208,11 @@ public final class MasterArchitectOrchestrator {
     public AgentBudgetTracker budget() { return budget; }
     public LayeredVoxelStore store() { return store; }
 
+    public void cancelAndRollback() throws IOException {
+        cancel();
+        if (archive != null) archive.rollbackTurn(turnId, turnStart);
+    }
+
     public void cancel() {
         budget.cancel();
     }
@@ -218,7 +226,7 @@ public final class MasterArchitectOrchestrator {
         String siteSummary = terrain.summarizeRegionJson(0, 0, innerBox.sizeX() - 1, innerBox.sizeZ() - 1, 10);
         String receipt = acceptedOrder.isEmpty() && drafts.isEmpty() ? "No construction yet. Set the layout and choose a first action."
                 : "Restored the project. Continue any unfinished draft using its existing step ID.";
-        nextImage = options.enableVisualReview() ? initialScreenshotBase64 : null;
+        nextImage = initialScreenshotBase64;
         String systemPrompt = buildDecisionPrompt();
         if (!acceptedOrder.isEmpty() && acceptedOrder.size() <= 5 && drafts.isEmpty()
                 && acceptedOrder.stream().mapToInt(id -> store.getAcceptedLayer(id).script().length()).sum() <= 6000) {
@@ -235,6 +243,7 @@ public final class MasterArchitectOrchestrator {
             String context = "TASK ID: " + taskId + "\nPROJECT CONVERSATION: " + projectId
                     + "\nORIGINAL BRIEF:\n" + abbreviated(originalBrief, 3500)
                     + "\nACCEPTED PREVIOUS TURNS:\n" + AgentWorkspace.json(recentTurnExcerpts())
+                    + (turn == 1 && nextImage != null ? "\nAttached image: player reference, not an automatic site capture." : "")
                     + "\nPLAYER REQUEST (current turn):\n" + userPrompt + "\nSITE (ground Y, not foot Y):\n" + siteSummary
                     + "\nCURRENT PLAN:\n" + AgentWorkspace.json(currentPlan) + "\nLAYOUT NOTES: " + layoutNotes
                     + "\nACCEPTED SCENE (version " + sceneVersion + "):\n" + sceneReceipt()
@@ -910,7 +919,7 @@ public final class MasterArchitectOrchestrator {
             var manifest = projectManifest(List.copyOf(turns), summary);
             var previous = checkpoint;
             if (budget.isCancelled()) return false;
-            var saved = archive.save(previous == null ? null : previous.checkpoint(), manifest, terrain, () -> !budget.isCancelled());
+            var saved = archive.save(previous == null ? null : previous.checkpoint(), manifest, terrain, () -> !budget.isCancelled(), turnId);
             checkpoint = new MasterProjectArchive.Snapshot(saved, manifest, terrain, store.getAcceptedLayersSnapshot(),
                     List.copyOf(drafts.values()));
             return true;
@@ -926,7 +935,7 @@ public final class MasterArchitectOrchestrator {
         if (archive == null || previous == null || budget.isCancelled()) return false;
         var manifest = previous.manifest().withShots(List.copyOf(shots));
         try {
-            var saved = archive.save(previous.checkpoint(), manifest, terrain, () -> !budget.isCancelled());
+            var saved = archive.save(previous.checkpoint(), manifest, terrain, () -> !budget.isCancelled(), turnId);
             checkpoint = new MasterProjectArchive.Snapshot(saved, manifest, terrain, previous.layers(), previous.drafts());
             return true;
         } catch (IOException e) {

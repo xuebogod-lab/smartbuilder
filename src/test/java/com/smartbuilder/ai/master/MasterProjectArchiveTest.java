@@ -28,6 +28,61 @@ import java.util.function.BiFunction;
 import static org.junit.jupiter.api.Assertions.*;
 
 class MasterProjectArchiveTest {
+    @Test void legacyUndoFindsPreviousTranscriptWithoutUsingTimestamps(@TempDir Path work) throws Exception {
+        var archive = new MasterProjectArchive(work, SITE);
+        var id = MasterProjectArchive.newProjectId();
+        run(work, archive, null, id, new MockCamera(), false, "tower", s -> {}, "", List.of(
+                """
+                {"action":"build","step":{"id":"tower"},"script":"set(4,2,4,'stone');"}
+                """, "{\"action\":\"finish\",\"summary\":\"Built tower\"}"));
+        var prior = archive.load();
+        run(work, archive, prior, id, new MockCamera(), false, "gate", s -> {}, "", List.of(
+                """
+                {"action":"build","step":{"id":"gate"},"script":"set(7,2,7,'stone');"}
+                """, "{\"action\":\"finish\",\"summary\":\"Built gate\"}"));
+        var head = archive.readHead();
+        var legacy = new MasterProjectArchive.Checkpoint(id, head.id(), head.sceneVersion());
+        var restored = archive.loadPrevious(legacy);
+        assertEquals(prior.layers().keySet(), restored.layers().keySet());
+        assertEquals(prior.latestTurns(2), restored.latestTurns(2));
+        assertEquals(head, archive.readHead());
+    }
+
+    @Test void rollbackRewindsEverySaveInOneTurnAndProtectsNewerWork(@TempDir Path work) throws Exception {
+        var archive = new MasterProjectArchive(work, SITE);
+        var id = MasterProjectArchive.newProjectId();
+        var manifest = MasterProjectArchive.manifest(id, 1, SITE, "A", new MasterPlan(1, "A", "", "", Map.of(), List.of()),
+                "Layout", Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), List.of(), List.of(), List.of(), List.of(), "A");
+        var first = archive.save(null, manifest, terrain(), () -> true);
+        String turn = java.util.UUID.randomUUID().toString();
+        var draft = archive.save(first, manifest, terrain(), () -> true, turn);
+        var result = archive.save(draft, manifest, terrain(), () -> true, turn);
+        var reopened = new MasterProjectArchive(work, SITE);
+        assertEquals(first, reopened.loadPrevious(reopened.readHead()).checkpoint());
+        assertNull(reopened.loadPrevious(first));
+        archive.rollbackTurn(turn, first);
+        assertEquals(first, archive.readHead());
+        assertThrows(IOException.class, () -> archive.save(result, manifest, terrain(), () -> false, turn));
+        var newer = archive.save(first, manifest, terrain(), () -> true);
+        assertThrows(IOException.class, () -> archive.rollbackTurn(turn, first));
+        assertEquals(newer, reopened.readHead());
+    }
+
+    @Test void longRequestAndManualImageReachAgentWithoutAutomaticReview(@TempDir Path work) throws Exception {
+        String request = "仙山".repeat(3200) + "最后一座仙岛";
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var agent = new MasterArchitectOrchestrator(BOX, terrain(), (messages, input, image, progress) -> {
+            if (calls.getAndIncrement() == 0) {
+                assertTrue(input.contains(request));
+                assertEquals(PNG, image);
+            } else assertNull(image);
+            return reply("{\"action\":\"finish\"}");
+        }, new MockCamera(), options(work, false), null, null, null, MasterProjectArchive.newProjectId());
+        agent.run(request, PNG);
+        assertTrue(calls.get() > 0);
+        assertEquals(request, Files.readString(work.resolve(agent.taskId()).resolve("request.txt")));
+    }
+
     private static final String PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jX1sAAAAASUVORK5CYII=";
     private static final String PALETTE = "{\"palette\":{\"foundation\":{\"color\":\"#707478\",\"texture\":\"stone\"}}}";
     private static final BlockPos ORIGIN = new BlockPos(226, 64, -479);

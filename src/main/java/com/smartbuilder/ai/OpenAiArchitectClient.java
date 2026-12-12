@@ -110,6 +110,15 @@ public class OpenAiArchitectClient {
     ) {}
 
     private final List<ChatMessage> history = new ArrayList<>();
+    private final AtomicReference<CompletableFuture<LlmCallResult>> activeRequest = new AtomicReference<>();
+    private volatile boolean cancelled;
+
+    /** Retire this ordinary-mode client, including pending voxel lookup continuations. */
+    public void cancelRequests() {
+        cancelled = true;
+        var request = activeRequest.getAndSet(null);
+        if (request != null) request.cancel(true);
+    }
     private final SelectionBox innerBox;
     private final boolean soloMode;
     private final boolean masterMode;
@@ -255,7 +264,7 @@ public class OpenAiArchitectClient {
         }
 
         String textContent = screenshotBase64 != null && !screenshotBase64.isEmpty()
-                ? userPrompt + "\n[Attached is a 3D Ponder viewport screenshot showing the cyan outer terrain box, green inner build box, and RGB compass axes. Match the slope, water, and surroundings!]"
+                ? userPrompt + "\n[Attached is a player-provided reference image, not necessarily the current site.]"
                 : userPrompt;
 
         if (masterMode) {
@@ -375,7 +384,8 @@ public class OpenAiArchitectClient {
             JsonArray lookups, @Nullable String screenshot, @Nullable Consumer<String> progressCallback
     ) {
         int remaining = MAX_VOXEL_LOOKUPS - lookups.size();
-        String input = "Player request:\n" + userPrompt + "\nCurrent plan:\n" + table
+        String input = (screenshot == null ? "" : "Attached: player reference image.\n")
+                + "Player request:\n" + userPrompt + "\nCurrent plan:\n" + table
                 + "\nLookups remaining: " + remaining + "\nLookup results:\n" + lookups;
         SmartBuilderDebugLog.logSection("VOXEL TABLE EDIT REQUEST " + conversationId, input);
         return sendChatCompletion(List.of(new ChatMessage("system", VOXEL_EDIT_PROMPT)), input, screenshot, progressCallback)
@@ -418,7 +428,7 @@ public class OpenAiArchitectClient {
             userText.append("Choose a natural, cohesive, scenic color & texture theme fitting the surrounding biome and terrain.\n");
         }
         if (screenshotBase64 != null && !screenshotBase64.isEmpty()) {
-            userText.append("[Attached is a screenshot of the current 3D whitebox in its real terrain context.]");
+            userText.append("[Attached is a player-provided visual reference for the requested palette.]");
         }
 
         SmartBuilderDebugLog.logSection("STAGE 2 PAINT REQUEST",
@@ -821,6 +831,14 @@ public class OpenAiArchitectClient {
         long startMs = System.currentTimeMillis();
 
         CompletableFuture<LlmCallResult> request = new CompletableFuture<>();
+        if (!masterMode) {
+            activeRequest.set(request);
+            request.whenComplete((result, error) -> activeRequest.compareAndSet(request, null));
+            if (cancelled) {
+                request.cancel(true);
+                return request;
+            }
+        }
         AtomicReference<HttpURLConnection> connection = new AtomicReference<>();
         request.whenCompleteAsync((result, failure) -> {
             if (request.isCancelled()) {

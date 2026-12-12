@@ -92,7 +92,70 @@ public final class MasterProjectArchive {
                     pending, sharedPalette, activeLayers, layerHistory, updated, turns, summary, drafts, libraries, imports, bindings);
         }
     }
-    public record Checkpoint(String projectId, String id, int sceneVersion) {}
+    public record Checkpoint(String projectId, String id, int sceneVersion, @Nullable String turnId) {
+        public Checkpoint(String projectId, String id, int sceneVersion) { this(projectId, id, sceneVersion, null); }
+    }
+    // Legacy manifests have no parent ID. Accept only a unique build with the exact prior transcript.
+    private Snapshot loadLegacyPrevious(Checkpoint head) throws IOException {
+        Path dir = projectPath(head.projectId()).resolve("checkpoints");
+        Manifest now = readJson(dir.resolve(uuid(head.id()) + ".json"), Manifest.class);
+        if (now.turns().size() < 2 || !now.drafts().isEmpty()) throw new IOException("无法确认旧存档的上轮边界");
+        var turns = now.turns().subList(0, now.turns().size() - 1);
+        Checkpoint match = null;
+        JsonElement geometry = null;
+        int shotCount = -1;
+        try (var files = Files.newDirectoryStream(dir, "*.json")) {
+            for (var file : files) {
+                Manifest old = readJson(file, Manifest.class);
+                if (!site.equals(old.site()) || !head.projectId().equals(old.projectId()) || !turns.equals(old.turns())
+                        || !old.drafts().isEmpty() || !old.summary().equals(turns.getLast().acceptedSummary())
+                        || !prefixOf(old.layerHistory(), now.layerHistory()) || !prefixOf(old.shots(), now.shots())) continue;
+                var candidate = GSON.toJsonTree(old.withShots(List.of()));
+                if (geometry != null && !geometry.equals(candidate)) throw new IOException("旧项目存在多个不同的候选版本，未执行撤销");
+                geometry = candidate;
+                if (shotCount < 0 || old.shots().size() < shotCount) {
+                    // Later shot-only saves may belong to the next request.
+                    shotCount = old.shots().size();
+                    String name = file.getFileName().toString();
+                    match = new Checkpoint(head.projectId(), name.substring(0, name.length() - 5), old.sceneVersion());
+                }
+            }
+        }
+        if (match == null) throw new IOException("未找到与历史吻合的上一轮版本");
+        return load(match);
+    }
+
+    private static <T> boolean prefixOf(List<T> prior, List<T> current) {
+        return prior.size() <= current.size() && prior.equals(current.subList(0, prior.size()));
+    }
+
+    private record UndoTarget(@Nullable Checkpoint previous) {}
+
+    private Path undoFile(String projectId, String turnId) {
+        return projectPath(projectId).resolve("undo").resolve(uuid(turnId) + ".json");
+    }
+
+    @Nullable public Snapshot loadPrevious(Checkpoint current) throws IOException {
+        if (current.turnId() == null) return loadLegacyPrevious(current);
+        var target = readJson(undoFile(current.projectId(), current.turnId()), UndoTarget.class);
+        if (target == null) throw new IOException("Missing undo target");
+        var previous = target.previous();
+        if (previous == null) return null;
+        if (!current.projectId().equals(previous.projectId()) || current.turnId().equals(previous.turnId())) {
+            throw new IOException("Invalid previous project revision");
+        }
+        return load(previous);
+    }
+
+    // A different request may already own the project when the cancel callback runs.
+    void rollbackTurn(String turnId, @Nullable Checkpoint before) throws IOException {
+        synchronized (HEAD_LOCK) {
+            var current = readHead();
+            if (Objects.equals(current, before)) return;
+            if (current == null || !turnId.equals(current.turnId())) throw new IOException("The project's current revision changed");
+            moveHead(current, before);
+        }
+    }
     public record Snapshot(Checkpoint checkpoint, Manifest manifest, TerrainSnapshot terrain,
                            Map<String, LayeredVoxelStore.ModuleLayer> layers, List<Draft> drafts) {
         public String projectId() { return checkpoint.projectId(); }
@@ -163,7 +226,15 @@ public final class MasterProjectArchive {
     Site site() { return site; }
 
     Checkpoint save(@Nullable Checkpoint expected, Manifest manifest, TerrainSnapshot terrain, BooleanSupplier canPublish) throws IOException {
-        var head = new Checkpoint(manifest.projectId(), UUID.randomUUID().toString(), manifest.sceneVersion());
+        return save(expected, manifest, terrain, canPublish, UUID.randomUUID().toString());
+    }
+
+    Checkpoint save(@Nullable Checkpoint expected, Manifest manifest, TerrainSnapshot terrain,
+                    BooleanSupplier canPublish, String turnId) throws IOException {
+        var head = new Checkpoint(manifest.projectId(), UUID.randomUUID().toString(), manifest.sceneVersion(), turnId);
+        if (expected == null || !turnId.equals(expected.turnId())) {
+            writeJson(undoFile(head.projectId(), turnId), new UndoTarget(expected));
+        }
         Path project = projectPath(head.projectId());
         Path terrainFile = project.resolve("terrain.json");
         if (!Files.exists(terrainFile)) writeJson(terrainFile, terrainData(terrain));

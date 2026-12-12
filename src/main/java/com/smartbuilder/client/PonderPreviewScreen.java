@@ -1,7 +1,6 @@
 package com.smartbuilder.client;
 
 import com.mojang.blaze3d.platform.Lighting;
-import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
@@ -21,7 +20,6 @@ import com.smartbuilder.item.MasterBuilderWandItem;
 import com.smartbuilder.network.CreateBlueprintPayload;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
@@ -47,7 +45,10 @@ import org.joml.Vector3f;
 import org.lwjgl.glfw.GLFW;
 
 import java.util.ArrayList;
-import java.util.Base64;
+import java.nio.file.Path;
+import java.util.concurrent.CompletableFuture;
+import org.lwjgl.system.MemoryStack;
+import org.lwjgl.util.tinyfd.TinyFileDialogs;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -83,7 +84,7 @@ public class PonderPreviewScreen extends Screen {
 
     // Transient UI state
     private boolean showingSettings = false;
-    private boolean pendingCaptureScreenshot = false;
+    private boolean choosingImage;
     private String attachedScreenshotBase64 = null;
     private int chatScrollLines = 0;
     private int maxChatScroll = 0;
@@ -284,11 +285,15 @@ public class PonderPreviewScreen extends Screen {
     }
 
     private void updateActionButtonsActive() {
-        boolean busy = session.isThinking;
+        boolean busy = session.isThinking || choosingImage;
         if (sendShapeButton != null) sendShapeButton.active = !busy;
         if (paintButton != null) paintButton.active = !busy && session.currentShape != null;
-        if (undoButton != null) undoButton.active = !busy && session.canUndo();
-        if (clearSessionButton != null) clearSessionButton.active = session.canClear();
+        if (undoButton != null) {
+            undoButton.active = session.canUndo() && !choosingImage;
+            undoButton.setMessage(Component.translatable(busy && session.canUndo()
+                    ? "screen.smartbuilder.ponder.cancel_undo" : "screen.smartbuilder.ponder.undo"));
+        }
+        if (clearSessionButton != null) clearSessionButton.active = session.canClear() && !choosingImage;
         boolean canExport = !busy && (session.acceptedBlocksForDraftPreview == null
                 ? currentDiffCount > 0 : !session.acceptedBlocksForDraftPreview.isEmpty());
         if (createBlueprintButton != null) createBlueprintButton.active = canExport;
@@ -304,7 +309,7 @@ public class PonderPreviewScreen extends Screen {
             renderToggleButton.setMessage(renderToggleBtnLabel());
         }
         if (captureButton != null) {
-            captureButton.active = session.previewRenderEnabled || attachedScreenshotBase64 != null;
+            captureButton.active = !busy;
         }
     }
 
@@ -539,7 +544,7 @@ public class PonderPreviewScreen extends Screen {
         int row2Y = bottomY - 21;
         captureButton = addRenderableWidget(Button.builder(
                 captureBtnLabel(),
-                b -> toggleOrCaptureScreenshot()
+                b -> toggleReferenceImage()
         ).bounds(panelX + 6, row2Y, panelW - 12, 18).build());
 
         // Action row 1: Master Mode uses a single unified "Send" button (painting is automated);
@@ -575,8 +580,8 @@ public class PonderPreviewScreen extends Screen {
                 19,
                 promptHint
         ));
-        promptInput.setMaxLength(512);
-        promptInput.setHint(promptHint);
+        promptInput.setMaxLength(Integer.MAX_VALUE);
+        promptInput.setHint(Component.literal(font.plainSubstrByWidth(promptHint.getString(), Math.max(0, promptInput.getWidth() - 10))));
         if (!savedPromptDraft.isEmpty()) {
             promptInput.setValue(savedPromptDraft);
             savedPromptDraft = "";
@@ -893,65 +898,46 @@ public class PonderPreviewScreen extends Screen {
                 : "screen.smartbuilder.ponder.screenshot_capture");
     }
 
-    private void toggleOrCaptureScreenshot() {
+    private void toggleReferenceImage() {
+        if (choosingImage || session.isThinking) return;
         if (attachedScreenshotBase64 != null) {
-            attachedScreenshotBase64 = null;
-            if (captureButton != null) captureButton.setMessage(captureBtnLabel());
-            session.chatLog.add(Component.translatable("screen.smartbuilder.ponder.screenshot_cleared")
-                    .withStyle(ChatFormatting.GRAY));
-        } else {
-            pendingCaptureScreenshot = true;
+            consumeScreenshot();
+            session.chatLog.add(Component.translatable("screen.smartbuilder.ponder.screenshot_cleared").withStyle(ChatFormatting.GRAY));
+            return;
         }
-    }
-
-    private void performViewportScreenshotCapture() {
-        String encoded = captureViewportPngBase64(640);
-        if (encoded != null) {
-            attachedScreenshotBase64 = encoded;
-            if (captureButton != null) captureButton.setMessage(captureBtnLabel());
-            session.chatLog.add(Component.translatable("screen.smartbuilder.ponder.screenshot_captured", 640, 480)
-                    .withStyle(ChatFormatting.AQUA));
-        }
-    }
-
-    @Nullable
-    private String captureViewportPngBase64(int maxDim) {
-        Minecraft mc = Minecraft.getInstance();
-        try (NativeImage full = Screenshot.takeScreenshot(mc.getMainRenderTarget())) {
-            double guiScale = mc.getWindow().getGuiScale();
-            int srcX = Math.max(0, (int) Math.round((vpX + 1) * guiScale));
-            int srcY = Math.max(0, (int) Math.round((vpY + 22) * guiScale));
-            int srcW = Math.min(full.getWidth() - srcX, (int) Math.round((vpW - 2) * guiScale));
-            int srcH = Math.min(full.getHeight() - srcY, (int) Math.round((vpH - 68) * guiScale));
-
-            if (srcW <= 4 || srcH <= 4) return null;
-
-            int dstW = srcW, dstH = srcH;
-            if (dstW > maxDim || dstH > maxDim) {
-                double ratio = Math.min((double) maxDim / dstW, (double) maxDim / dstH);
-                dstW = Math.max(1, (int) Math.round(dstW * ratio));
-                dstH = Math.max(1, (int) Math.round(dstH * ratio));
+        String title = Component.translatable("screen.smartbuilder.ponder.screenshot_capture").getString();
+        choosingImage = true;
+        updateActionButtonsActive();
+        CompletableFuture.supplyAsync(() -> {
+            try (var stack = MemoryStack.stackPush()) {
+                var filters = stack.pointers(stack.UTF8("*.png"), stack.UTF8("*.jpg"), stack.UTF8("*.jpeg"));
+                String selected = TinyFileDialogs.tinyfd_openFileDialog(title, "", filters, "PNG, JPEG", false);
+                if (selected == null || selected.isBlank()) return null;
+                Path path = Path.of(selected);
+                return new Attachment(path.getFileName().toString(), ReferenceImage.encode(path));
+            } catch (java.io.IOException error) {
+                throw new java.util.concurrent.CompletionException(error);
             }
-
-            try (NativeImage cropped = new NativeImage(dstW, dstH, false)) {
-                for (int y = 0; y < dstH; y++) {
-                    int sy = srcY + (int) ((long) y * srcH / dstH);
-                    for (int x = 0; x < dstW; x++) {
-                        int sx = srcX + (int) ((long) x * srcW / dstW);
-                        cropped.setPixelRGBA(x, y, full.getPixelRGBA(sx, sy));
-                    }
-                }
-                byte[] pngBytes = cropped.asByteArray();
-                return Base64.getEncoder().encodeToString(pngBytes);
+        }).whenComplete((image, error) -> Minecraft.getInstance().execute(() -> {
+            choosingImage = false;
+            if (Minecraft.getInstance().screen != this) return;
+            if (error != null) {
+                session.chatLog.add(Component.translatable("screen.smartbuilder.ponder.attachment_error").withStyle(ChatFormatting.RED));
+            } else if (image != null) {
+                attachedScreenshotBase64 = image.data();
+                session.chatLog.add(Component.translatable("screen.smartbuilder.ponder.screenshot_captured", image.name())
+                        .withStyle(ChatFormatting.GREEN));
             }
-        } catch (Exception e) {
-            SmartBuilderDebugLog.logError("Ponder screenshot capture failed", e);
-            return null;
-        }
+            chatScrollLines = 0;
+            captureButton.setMessage(captureBtnLabel());
+            updateActionButtonsActive();
+        }));
     }
+
+    private record Attachment(String name, String data) {}
 
     private void sendShapePromptToAi() {
-        if (session.isThinking) return;
+        if (session.isThinking || choosingImage) return;
         String prompt = promptInput.getValue().trim();
         if (prompt.isEmpty()) return;
 
@@ -962,7 +948,7 @@ public class PonderPreviewScreen extends Screen {
     }
 
     private void sendPaintPromptToAi() {
-        if (session.isThinking || session.currentShape == null) return;
+        if (session.isThinking || choosingImage || session.currentShape == null) return;
         String styleHint = promptInput.getValue().trim();
         promptInput.setValue("");
         chatScrollLines = 0;
@@ -1190,6 +1176,14 @@ public class PonderPreviewScreen extends Screen {
                     ? session.activeModuleStatus : "SmartBuilder";
             Component vpHeader = Component.translatable("screen.smartbuilder.ponder.viewport_header",
                     headerLabel, currentDiffCount, session.layerSliceMaxY - outerBox.min().getY() + 1, outerBox.sizeY());
+            int headerWidth = Math.max(0, vpW - 16);
+            if (font.width(vpHeader) > headerWidth) {
+                String stats = Component.translatable("screen.smartbuilder.ponder.compact_stats", currentDiffCount,
+                        session.layerSliceMaxY - outerBox.min().getY() + 1, outerBox.sizeY()).getString();
+                int room = headerWidth - font.width(stats + " | ");
+                String label = room >= 24 ? font.plainSubstrByWidth(headerLabel, room) + " | " : "";
+                vpHeader = Component.literal(font.plainSubstrByWidth(label + stats, headerWidth));
+            }
             graphics.drawString(this.font, vpHeader, vpX + 8, vpY + 7, 0xFFE6F1FF, false);
 
             graphics.drawString(this.font,
@@ -1226,11 +1220,6 @@ public class PonderPreviewScreen extends Screen {
 
         if (showingSettings && activeDropdown != SettingsDropdown.NONE) {
             renderSettingsDropdownOverlay(graphics, mouseX, mouseY);
-        }
-
-        if (pendingCaptureScreenshot) {
-            pendingCaptureScreenshot = false;
-            performViewportScreenshotCapture();
         }
 
         var request = session.pendingAgentCapture;

@@ -55,6 +55,7 @@ public class PonderSessionState {
             Map<String, BlueprintDslCompiler.PaletteEntry> palette,
             boolean whiteboxMode,
             int aiHistorySize,
+            @Nullable Map<BlockPos, BlockState> compiled,
             @Nullable MasterProjectArchive.Snapshot project
     ) {}
 
@@ -65,7 +66,8 @@ public class PonderSessionState {
     public final boolean soloMode;
     public final boolean masterMode;
     public final WorldContextExtractor.ExtractedContext extractedContext;
-    public final OpenAiArchitectClient aiClient;
+    public OpenAiArchitectClient aiClient;
+    @Nullable private UndoSnapshot pendingTurn;
     @Nullable private final Level sessionLevel;
     @Nullable private final MasterProjectArchive projectArchive;
     @Nullable private MasterProjectArchive.Snapshot acceptedProject;
@@ -242,7 +244,10 @@ public class PonderSessionState {
                 && !activeSession.projectLoadFailed) {
             return activeSession;
         }
-        if (activeSession != null) activeSession.cancelMasterRun();
+        if (activeSession != null) {
+            activeSession.retireOrdinaryClient();
+            activeSession.cancelMasterRun();
+        }
         activeSession = new PonderSessionState(outerBox, innerBox, soloMode, masterMode, level);
         if (activeSession.projectArchive != null) activeSession.restoreProject();
         return activeSession;
@@ -320,6 +325,7 @@ public class PonderSessionState {
         String prefix = masterMode
                 ? (screenshotBase64 != null ? "[大师+图] > " : "[大师] > ")
                 : (screenshotBase64 != null ? "[造型+图] > " : "[造型] > ");
+        pendingTurn = takeUndoSnapshot();
         lastLineWasStream = false;
         chatLog.add(Component.literal(prefix + prompt).withStyle(ChatFormatting.WHITE));
         isThinking = true;
@@ -329,7 +335,7 @@ public class PonderSessionState {
         Level level = Minecraft.getInstance().level;
         if (masterMode) {
             var before = acceptedProject;
-            var undoBefore = takeUndoSnapshot();
+            var undoBefore = pendingTurn;
             final long generation = ++masterRunGeneration;
             notifyGameChat(before == null ? "已启动大师建筑 Agent，正在踏勘选区。"
                     : "正在继续「" + before.title() + "」的修改。", ChatFormatting.LIGHT_PURPLE);
@@ -417,7 +423,7 @@ public class PonderSessionState {
                     palettePlayer,
                     gateway,
                     message -> Minecraft.getInstance().execute(() -> {
-                        if (generation == masterRunGeneration && isThinking) handleProgressCallback(message);
+                        if (generation == masterRunGeneration && isThinking) handleProgressCallback(message, voxelRevision);
                     }),
                     projectArchive,
                     before,
@@ -440,9 +446,10 @@ public class PonderSessionState {
                 activeMasterTask = null;
                 activeMasterTaskId = null;
                 var saved = task.orchestrator().checkpoint();
+                pendingTurn = null;
                 if (projectArchive != null) {
-                    if (saved != null && (before == null || saved.checkpoint().sceneVersion() != before.checkpoint().sceneVersion()
-                            || !saved.drafts().equals(before.drafts()))) {
+                    // All intermediate saves and camera updates share this request's undo target.
+                    if (saved != null && (before == null || !saved.checkpoint().equals(before.checkpoint()))) {
                         pushUndoSnapshot(undoBefore);
                     }
                     showProject(saved);
@@ -454,6 +461,7 @@ public class PonderSessionState {
                     chatLog.add(Component.literal(errText).withStyle(ChatFormatting.RED));
                     notifyGameChat(errText, ChatFormatting.RED);
                 } else if (projectArchive == null) {
+                    restoreLocal(undoBefore);
                     applyShapePlan(plan);
                 } else if (saved != null && !saved.drafts().isEmpty()) {
                     chatLog.add(Component.literal(plan.summary()).withStyle(ChatFormatting.YELLOW));
@@ -477,6 +485,7 @@ public class PonderSessionState {
         aiClient.requestShapeScript(prompt, screenshotBase64, level, msg -> handleProgressCallback(msg, revision))
                 .whenComplete((plan, error) -> Minecraft.getInstance().execute(() -> {
                     if (!isCurrentVoxelRevision(revision)) return;
+                    pendingTurn = null;
                     isThinking = false;
                     lastLineWasStream = false;
                     if (error != null) {
@@ -502,6 +511,7 @@ public class PonderSessionState {
         aiClient.requestVoxelEdit(prompt, base, revision, screenshotBase64, msg -> handleProgressCallback(msg, revision))
                 .whenComplete((edit, error) -> Minecraft.getInstance().execute(() -> {
                     if (!isCurrentVoxelRevision(revision)) return;
+                    pendingTurn = null;
                     isThinking = false;
                     lastLineWasStream = false;
                     if (error != null) {
@@ -580,6 +590,7 @@ public class PonderSessionState {
     public void startPaintRequest(String styleHint, @Nullable String screenshotBase64) {
         if (masterMode || isThinking || currentShape == null) return;
 
+        pendingTurn = takeUndoSnapshot();
         String label = styleHint.isEmpty() ? "自动配色涂装" : styleHint;
         String prefix = screenshotBase64 != null ? "[涂装+图] > " : "[涂装] > ";
         lastLineWasStream = false;
@@ -593,6 +604,7 @@ public class PonderSessionState {
         aiClient.requestColorPainting(styleHint, currentShape.tagShapes(), screenshotBase64, msg -> handleProgressCallback(msg, revision))
                 .whenComplete((paintPlan, error) -> Minecraft.getInstance().execute(() -> {
                     if (!isCurrentVoxelRevision(revision)) return;
+                    pendingTurn = null;
                     isThinking = false;
                     lastLineWasStream = false;
                     if (error != null) {
@@ -617,7 +629,7 @@ public class PonderSessionState {
 
     private UndoSnapshot takeUndoSnapshot() {
         return new UndoSnapshot(currentTitle, currentShape, new LinkedHashMap<>(currentPalette),
-                whiteboxMode, aiClient.getHistorySize(), acceptedProject);
+                whiteboxMode, aiClient.getHistorySize(), projectArchive == null ? compiledMasterBlocks : null, acceptedProject);
     }
 
     public void pushUndoSnapshot() {
@@ -625,16 +637,28 @@ public class PonderSessionState {
     }
 
     private void pushUndoSnapshot(UndoSnapshot snapshot) {
+        // Keep large projects on disk beyond the most recent change.
+        if (projectArchive != null && snapshot.project() != null && snapshot.project().checkpoint().turnId() != null) {
+            undoStack.clear();
+        }
         if (undoStack.size() >= 20) undoStack.removeLast();
         undoStack.push(snapshot);
     }
 
     public boolean canUndo() {
-        return !undoStack.isEmpty();
+        if (loadingProject || projectLoadFailed) return false;
+        if (isThinking) return pendingTurn != null;
+        return !undoStack.isEmpty() || (acceptedProject != null && (acceptedProject.checkpoint().turnId() != null
+                || (acceptedProject.drafts().isEmpty() && acceptedProject.latestTurns(2).size() == 2)));
     }
 
     public boolean undo() {
-        if (isThinking || undoStack.isEmpty()) return false;
+        if (!canUndo()) return false;
+        if (isThinking) return stopAndUndo();
+        if (undoStack.isEmpty()) {
+            undoArchivedTurn();
+            return true;
+        }
         UndoSnapshot snap = undoStack.peek();
         if (projectArchive != null) {
             try {
@@ -647,18 +671,82 @@ public class PonderSessionState {
             }
             showProject(snap.project());
         } else {
-            currentTitle = snap.title();
-            currentShape = snap.shape();
-            voxelRevision++;
-            currentPalette = new LinkedHashMap<>(snap.palette());
-            compiledMasterBlocks = null;
+            restoreLocal(snap);
         }
         undoStack.pop();
         whiteboxMode = snap.whiteboxMode();
         aiClient.rollbackHistoryTo(snap.aiHistorySize());
         chatLog.add(Component.translatable("screen.smartbuilder.ponder.undone").withStyle(ChatFormatting.YELLOW));
-        SmartBuilderDebugLog.logInfo("Undo performed. Remaining undo steps: " + undoStack.size());
         return true;
+    }
+
+    private void restoreLocal(UndoSnapshot snap) {
+        currentTitle = snap.title();
+        currentShape = snap.shape();
+        voxelRevision++;
+        currentPalette = new LinkedHashMap<>(snap.palette());
+        compiledMasterBlocks = snap.compiled();
+        whiteboxMode = snap.whiteboxMode();
+    }
+
+    private void retireOrdinaryClient() {
+        if (!masterMode && isThinking) {
+            aiClient.cancelRequests();
+            aiClient = new OpenAiArchitectClient(innerBox, soloMode, false, extractedContext.jsonSummary());
+        }
+    }
+
+    private boolean stopAndUndo() {
+        var snap = pendingTurn;
+        var task = activeMasterTask;
+        pendingTurn = null;
+        voxelRevision++;
+        retireOrdinaryClient();
+        cancelMasterRun();
+        isThinking = false;
+        lastLineWasStream = false;
+        activeModuleStatus = "";
+        try {
+            if (task != null) task.orchestrator().cancelAndRollback();
+            if (projectArchive != null) showProject(snap.project());
+            else restoreLocal(snap);
+            whiteboxMode = snap.whiteboxMode();
+            aiClient.rollbackHistoryTo(snap.aiHistorySize());
+            chatLog.add(Component.translatable("screen.smartbuilder.ponder.cancelled_undo").withStyle(ChatFormatting.YELLOW));
+            return true;
+        } catch (IOException ex) {
+            reportProjectError("已停止生成，但版本回退失败，重新读取当前项目", ex);
+            undoStack.clear();
+            restoreProject();
+            notifyUiRefresh();
+            return false;
+        }
+    }
+
+    private void undoArchivedTurn() {
+        var head = acceptedProject.checkpoint();
+        loadingProject = isThinking = true;
+        activeModuleStatus = "正在读取上一轮…";
+        CompletableFuture.supplyAsync(() -> {
+            try {
+                return projectArchive.loadPrevious(head);
+            } catch (IOException e) {
+                throw new java.util.concurrent.CompletionException(e);
+            }
+        }).whenComplete((previous, error) -> Minecraft.getInstance().execute(() -> {
+            if (activeSession != this || Minecraft.getInstance().level != sessionLevel) return;
+            loadingProject = isThinking = false;
+            activeModuleStatus = "";
+            try {
+                if (error != null) throw new IOException("无法读取上一轮", error);
+                projectArchive.moveHead(head, previous == null ? null : previous.checkpoint());
+                showProject(previous);
+                chatLog.add(Component.translatable("screen.smartbuilder.ponder.undone").withStyle(ChatFormatting.YELLOW));
+            } catch (IOException e) {
+                reportProjectError("项目撤销失败", e.getCause() == null ? e : e.getCause());
+            }
+            notifyUiRefresh();
+        }));
     }
 
     private void cancelMasterRun() {
@@ -682,6 +770,8 @@ public class PonderSessionState {
 
     public void clearAll() {
         if (!canClear()) return;
+        pendingTurn = null;
+        retireOrdinaryClient();
         voxelRevision++;
         var running = activeMasterTask;
         cancelMasterRun();
