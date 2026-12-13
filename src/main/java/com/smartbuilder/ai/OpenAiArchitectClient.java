@@ -48,6 +48,20 @@ public class OpenAiArchitectClient {
 
     public record ChatMessage(String role, String content) {}
 
+    public static final class HttpFailure extends RuntimeException {
+        private final int status;
+        private final String retryAfter;
+
+        public HttpFailure(int status, @Nullable String retryAfter, String detail) {
+            super("HTTP " + status + ": " + truncate(detail, 240));
+            this.status = status;
+            this.retryAfter = retryAfter;
+        }
+
+        public int status() { return status; }
+        @Nullable public String retryAfter() { return retryAfter; }
+    }
+
     public static final class ConnectionFailure extends RuntimeException {
         private final boolean requestStarted;
 
@@ -815,7 +829,8 @@ public class OpenAiArchitectClient {
             JsonObject imagePart = new JsonObject();
             imagePart.addProperty("type", "image_url");
             JsonObject imageUrl = new JsonObject();
-            imageUrl.addProperty("url", "data:image/png;base64," + screenshotBase64);
+            String mediaType = screenshotBase64.startsWith("/9j/") ? "image/jpeg" : "image/png";
+            imageUrl.addProperty("url", "data:" + mediaType + ";base64," + screenshotBase64);
             imagePart.add("image_url", imageUrl);
             contentParts.add(imagePart);
 
@@ -883,7 +898,7 @@ public class OpenAiArchitectClient {
                         errBody = error.getMessage() == null ? "Unable to read error response" : error.getMessage();
                     }
                     SmartBuilderDebugLog.logSection("HTTP ERROR " + status, errBody);
-                    throw new RuntimeException("HTTP " + status + ": " + truncate(errBody, 240));
+                    throw new HttpFailure(status, conn.getHeaderField("Retry-After"), errBody);
                 }
 
                 report(progressCallback, "[STREAM]已连接服务器 (HTTP 200)，等待模型输出...");
@@ -977,6 +992,10 @@ public class OpenAiArchitectClient {
 
                 // Non-streaming JSON fallback
                 String respBody = rawFallback.toString().trim();
+                if (respBody.isEmpty()) {
+                    throw new EmptyModelResponseException("", 0,
+                            new LlmCallResult("", promptTokens, 0, false, elapsedMs));
+                }
                 JsonObject body;
                 try {
                     body = JsonParser.parseString(respBody).getAsJsonObject();
@@ -997,13 +1016,19 @@ public class OpenAiArchitectClient {
                     }
                 }
                 JsonArray choices = body.getAsJsonArray("choices");
-                if (choices == null || choices.isEmpty()) {
-                    SmartBuilderDebugLog.logSection("EMPTY AI CHOICES", respBody);
-                    throw new RuntimeException("AI returned empty choices");
+                if (choices == null && body.has("error")) {
+                    throw new RuntimeException("API error: " + truncate(body.get("error").toString(), 240));
                 }
-                String msgContent = choices.get(0).getAsJsonObject()
-                        .getAsJsonObject("message")
-                        .get("content").getAsString();
+                JsonObject choice = choices == null || choices.isEmpty() ? new JsonObject() : choices.get(0).getAsJsonObject();
+                JsonObject message = choice.getAsJsonObject("message");
+                String msgContent = message != null && message.has("content") && !message.get("content").isJsonNull()
+                        ? message.get("content").getAsString() : "";
+                if (msgContent.isBlank()) {
+                    String reason = choice.has("finish_reason") && !choice.get("finish_reason").isJsonNull()
+                            ? choice.get("finish_reason").getAsString() : "";
+                    throw new EmptyModelResponseException(reason, 0,
+                            new LlmCallResult("", promptTokens, completionTokens, usageReported, elapsedMs));
+                }
                 if (!usageReported) {
                     completionTokens = Math.max(1, msgContent.length() / 3);
                 }

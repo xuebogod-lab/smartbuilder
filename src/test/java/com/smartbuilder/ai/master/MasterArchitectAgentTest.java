@@ -358,6 +358,68 @@ class MasterArchitectAgentTest {
         assertTrue(result.summary().contains("已尝试重连 10 次"), result.summary());
     }
 
+    @Test
+    void rateLimitResumesSameDecisionWithoutRebuilding(@TempDir Path workspace) {
+        var terrain = TerrainSnapshot.synthetic(32, 16, 32, (x, z) -> 1);
+        var attempts = new AtomicInteger();
+        var updates = new ArrayList<String>();
+        var prompts = new ArrayList<String>();
+        var captures = new AtomicInteger();
+        MasterArchitectOrchestrator.LlmGateway model = (messages, input, image, callback) -> {
+            int call = attempts.incrementAndGet();
+            if (call == 1) {
+                assertEquals("player-image", image);
+                return CompletableFuture.completedFuture(reply(AgentWorkspace.json(Map.of("action", "build",
+                        "step", Map.of("id", "windmill"), "script", "box(8,2,8,12,2,12,'foundation');",
+                        "palette", Map.of("foundation", Map.of("color", "#707478", "texture", "stone"))))));
+            }
+            if (call <= 4) {
+                prompts.add(input);
+                assertEquals("cached-shot", image);
+            }
+            if (call == 2 || call == 3) return CompletableFuture.failedFuture(
+                    new OpenAiArchitectClient.HttpFailure(call == 2 ? 429 : 502, "1", "temporary"));
+            if (call > 5) throw new AssertionError(input);
+            return CompletableFuture.completedFuture(reply("{\"action\":\"finish\"}"));
+        };
+        var orch = new MasterArchitectOrchestrator(terrain.innerBox(), terrain, model,
+                (task, id, ver, preset, focus, anchor, facing, surroundings, blocks) -> {
+                    captures.incrementAndGet();
+                    return CompletableFuture.completedFuture(new PonderCaptureCoordinator.CaptureResult(
+                            id, ver, preset, 45, 28, 1, "cached-shot", null));
+                }, new MasterArchitectOrchestrator.Options(new AgentBudgetTracker.Config(10, 150_000, 30_000L, 0, 0, 1),
+                ModpackBlockMatcher.Scope.ALL_VANILLA, true, 1000, null, workspace), updates::add);
+        var result = orch.run("Build a windmill", "player-image");
+        assertEquals(List.of("windmill"), result.acceptedModuleIds(), result.summary());
+        assertEquals(3, prompts.size());
+        assertEquals(1, new HashSet<>(prompts).size());
+        assertEquals(attempts.get() - 3, captures.get());
+        assertTrue(updates.stream().anyMatch(s -> s.contains("429") && s.contains("1/10")));
+        assertTrue(updates.stream().anyMatch(s -> s.contains("502") && s.contains("2/10")));
+        assertEquals(0, result.callLog().get(1).promptTokens());
+    }
+
+    @Test
+    void cancellingDuringRateLimitOrRunningOutOfTimeDoesNotResend() {
+        var terrain = TerrainSnapshot.synthetic(16, 16, 16, (x, z) -> 1);
+        for (String retryAfter : List.of("15", "300")) {
+            var calls = new AtomicInteger();
+            var holder = new java.util.concurrent.atomic.AtomicReference<MasterArchitectOrchestrator>();
+            var orch = new MasterArchitectOrchestrator(terrain.innerBox(), terrain, (messages, input, image, callback) -> {
+                calls.incrementAndGet();
+                return CompletableFuture.failedFuture(new OpenAiArchitectClient.HttpFailure(429, retryAfter, "busy"));
+            }, null, new MasterArchitectOrchestrator.Options(new AgentBudgetTracker.Config(12, 100_000, 40_000L, 1, 1, 1),
+                    ModpackBlockMatcher.Scope.ALL_VANILLA, false, 500L, null), update -> {
+                if (update.contains("429") && update.contains("1/10")) holder.get().budget().cancel();
+            });
+            holder.set(orch);
+            var result = orch.run("Build a terrace", null);
+            assertEquals(1, calls.get());
+            assertEquals(retryAfter.equals("15"), orch.budget().isCancelled());
+            if (retryAfter.equals("300")) assertTrue(result.summary().contains("剩余时间"), result.summary());
+        }
+    }
+
     private static OpenAiArchitectClient.ConnectionFailure handshakeFailure() {
         return new OpenAiArchitectClient.ConnectionFailure(
                 new javax.net.ssl.SSLHandshakeException("Remote host terminated the handshake"), false);

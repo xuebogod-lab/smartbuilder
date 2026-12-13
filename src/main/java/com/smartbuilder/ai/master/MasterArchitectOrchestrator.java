@@ -138,6 +138,7 @@ public final class MasterArchitectOrchestrator {
     private String layoutNotes = "";
     private boolean unresolvedFinish;
     @Nullable private String nextImage;
+    private boolean nextOverview;
     @Nullable private String decisionImage;
     private final ArchitectWorkshop workshop = new ArchitectWorkshop();
     private final DirectorMemory memory = new DirectorMemory();
@@ -261,7 +262,8 @@ public final class MasterArchitectOrchestrator {
             var messages = new ArrayList<OpenAiArchitectClient.ChatMessage>();
             messages.add(new OpenAiArchitectClient.ChatMessage("system", systemPrompt));
             memory.appendHistory(messages);
-            decisionImage = nextImage;
+            decisionImage = turn == 1 ? nextImage : PonderUpload.encode(nextImage, !nextOverview);
+            nextOverview = false;
             var result = callLlmBudgeted("architect", "DECIDE", turn, messages, context, decisionImage);
             nextImage = null;
             if (result == null) break;
@@ -963,6 +965,7 @@ public final class MasterArchitectOrchestrator {
         if (frames.size() == 2) {
             try {
                 nextImage = joinViews(frames);
+                nextOverview = false;
                 captions.add("Views shown left to right.");
             } catch (IOException | IllegalArgumentException ex) {
                 captions.add("Could not combine screenshots. Only the first view is attached.");
@@ -1013,6 +1016,10 @@ public final class MasterArchitectOrchestrator {
         if (!drafts.isEmpty()) publishCurrentPreview();
         if (!cap.isSuccess()) return "Ponder capture unavailable: " + cap.failureReason();
         nextImage = cap.pngBase64();
+        nextOverview = !finalReview && focus == null && zoom == null && switch (preset) {
+            case OBLIQUE_OVERVIEW, BACK_OVERVIEW, TOP_DOWN -> true;
+            default -> false;
+        };
         var archived = archiveView(cap);
         if (archived != null && !saveShotIndex()) {
             return "Attached the new Ponder view. It could not be archived.";
@@ -1363,7 +1370,7 @@ public final class MasterArchitectOrchestrator {
                     + "\nAvailable additional views for this draft: " + (2 - viewAdjustments)
                     + (lastIssue.isBlank() ? "" : "\nPrevious review: " + lastIssue);
             var reviewMsgs = List.of(new OpenAiArchitectClient.ChatMessage("system", MasterArchitectSkill.reviewResponse()));
-            var reviewRes = callLlmBudgeted(mod.id(), "VISUAL_REVIEW", version, reviewMsgs, reviewPrompt, cap.pngBase64());
+            var reviewRes = callLlmBudgeted(mod.id(), "VISUAL_REVIEW", version, reviewMsgs, reviewPrompt, PonderUpload.encode(cap.pngBase64(), true));
             if (reviewRes == null) {
                 pendingReasons.put(mod.id(), stoppedEarly ? earlyStopReason : "视觉模型未能完成本次评审");
                 return false;
@@ -1478,8 +1485,6 @@ public final class MasterArchitectOrchestrator {
     }
 
     @Nullable
-    private static final int MAX_CONNECTION_RETRIES = 10;
-
     private OpenAiArchitectClient.LlmCallResult callLlmBudgeted(
             String moduleId,
             String stage,
@@ -1496,7 +1501,8 @@ public final class MasterArchitectOrchestrator {
 
         String requestText = userText;
         int connectionRetries = 0;
-        boolean retriedEmptyResponse = false;
+        int httpRetries = 0;
+        int emptyRetries = 0;
         while (true) {
             int inputTokens = estInputTokens + (requestText.length() - userText.length()) / 3;
             var decision = budget.checkCanCall(inputTokens, moduleId + "/" + stage);
@@ -1505,6 +1511,7 @@ public final class MasterArchitectOrchestrator {
                 return null;
             }
 
+            long started = System.nanoTime();
             try {
                 var future = llm.complete(messages, requestText, imageBase64, progress);
                 var result = await(future, budget.remainingTimeMs());
@@ -1527,10 +1534,10 @@ public final class MasterArchitectOrchestrator {
                         workspace.recordResponse(budget.getApiCallsUsed(), moduleId, failedStage, attempt, messages, requestText,
                                 imageBase64 != null, cause.toString());
                     }
-                    if (connectionRetries < MAX_CONNECTION_RETRIES && !budget.isCancelled() && budget.remainingTimeMs() > 0) {
+                    if (connectionRetries < ModelRetryPolicy.MAX_RETRIES && !budget.isCancelled() && budget.remainingTimeMs() > 0) {
                         int retry = ++connectionRetries;
-                        report("[大师Agent] 模型连接中断，正在重连 " + retry + "/" + MAX_CONNECTION_RETRIES + "（" + stage + "）。");
-                        if (!waitForReconnect(retry)) {
+                        report("[大师Agent] 模型连接中断，正在重连 " + retry + "/" + ModelRetryPolicy.MAX_RETRIES + "（" + stage + "）。");
+                        if (!waitForRetry(Math.min(2_000L, 250L * retry), null)) {
                             stop(budget.isCancelled() ? "任务已被用户取消" : "达到整项任务截止时间");
                             return null;
                         }
@@ -1543,17 +1550,43 @@ public final class MasterArchitectOrchestrator {
                     budget.recordCall(moduleId, failedStage, attempt, usage.promptTokens(), usage.completionTokens(),
                             usage.usageReported(), usage.elapsedMs());
                 } else {
-                    budget.recordCall(moduleId, failedStage, attempt, inputTokens, 0, false, 0);
+                    // A rejected HTTP request consumes an attempt, not a successful model generation.
+                    budget.recordCall(moduleId, failedStage, attempt,
+                            cause instanceof OpenAiArchitectClient.HttpFailure ? 0 : inputTokens, 0, false,
+                            TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
                 }
                 if (!(cause instanceof OpenAiArchitectClient.ConnectionFailure failure && failure.requestStarted())) {
                     workspace.recordResponse(budget.getApiCallsUsed(), moduleId, failedStage, attempt, messages, requestText,
                             imageBase64 != null, cause.toString());
                 }
-                if (!retriedEmptyResponse && cause instanceof OpenAiArchitectClient.EmptyModelResponseException empty
+                if (cause instanceof OpenAiArchitectClient.HttpFailure http && !budget.isCancelled()) {
+                    int retry = httpRetries + 1;
+                    long delay = ModelRetryPolicy.httpDelayMs(http, retry, System.currentTimeMillis());
+                    if (delay >= 0) {
+                        var remaining = budget.checkCanCall(inputTokens, moduleId + "/" + stage);
+                        if (!remaining.allowed()) {
+                            stop("HTTP " + http.status() + "：" + remaining.stopReason());
+                            return null;
+                        }
+                        if (delay >= budget.remainingTimeMs()) {
+                            stop("HTTP " + http.status() + "：重试等待时间超过任务剩余时间，已保留施工进度。");
+                            return null;
+                        }
+                        httpRetries = retry;
+                        String label = "HTTP " + http.status() + (http.status() == 429 ? " 上游限流" : " 服务暂不可用")
+                                + "，重试 " + retry + "/" + ModelRetryPolicy.MAX_RETRIES;
+                        SmartBuilderDebugLog.logInfo("[MasterAgent " + budget.taskId() + "] " + label + " delayMs=" + delay);
+                        if (!waitForRetry(delay, label)) {
+                            stop(budget.isCancelled() ? "任务已被用户取消" : "达到整项任务截止时间");
+                            return null;
+                        }
+                        continue;
+                    }
+                }
+                if (emptyRetries < ModelRetryPolicy.MAX_EMPTY_RETRIES && cause instanceof OpenAiArchitectClient.EmptyModelResponseException empty
                         && empty.canRetry() && !budget.isCancelled()) {
-                    retriedEmptyResponse = true;
-                    report("[大师Agent] 模型没有返回可用结果，正在重试当前步骤一次。");
-                    requestText += "\nThe previous response had no final output. Return the required answer directly and concisely.";
+                    report("[大师Agent] 模型没有返回可用结果，正在重试当前步骤 " + (++emptyRetries) + "/" + ModelRetryPolicy.MAX_EMPTY_RETRIES + "。");
+                    requestText = userText + "\nThe previous response had no final output. Return the required answer directly and concisely.";
                     continue;
                 }
                 if (stage.equals("VISUAL_REVIEW") && !budget.isCancelled() && budget.remainingTimeMs() > 0
@@ -1563,16 +1596,24 @@ public final class MasterArchitectOrchestrator {
                 stop(budget.isCancelled() ? "任务已被用户取消" : budget.remainingTimeMs() <= 0
                         ? "达到整项任务截止时间" : cause instanceof OpenAiArchitectClient.ConnectionFailure
                         ? "模型连接失败，已尝试重连 " + connectionRetries + " 次（" + stage + "）：" + cause.getMessage()
-                        : "模型请求失败: " + cause.getMessage());
+                        : "模型请求失败" + (httpRetries == 0 ? "" : "（已重试 " + httpRetries + " 次）") + ": " + cause.getMessage());
                 return null;
             }
         }
     }
 
-    private boolean waitForReconnect(int retry) {
-        long waitMs = Math.min(2_000L, 250L * retry);
-        while (waitMs > 0 && !budget.isCancelled() && budget.remainingTimeMs() > 0) {
-            long slice = Math.min(Math.min(waitMs, budget.remainingTimeMs()), 100L);
+    private boolean waitForRetry(long waitMs, @Nullable String label) {
+        long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(waitMs);
+        long shown = -1;
+        while (!budget.isCancelled() && budget.remainingTimeMs() > 0) {
+            long left = end - System.nanoTime();
+            if (left <= 0) return true;
+            long seconds = TimeUnit.NANOSECONDS.toSeconds(left - 1) + 1;
+            if (label != null && seconds != shown) {
+                shown = seconds;
+                report("[STREAM]" + label + "，" + seconds + " 秒后继续当前步骤（已完成 " + acceptedOrder.size() + " 项）。");
+            }
+            long slice = Math.min(100L, Math.min(budget.remainingTimeMs(), TimeUnit.NANOSECONDS.toMillis(left) + 1));
             try {
                 Thread.sleep(slice);
             } catch (InterruptedException interrupted) {
@@ -1580,9 +1621,8 @@ public final class MasterArchitectOrchestrator {
                 budget.cancel();
                 return false;
             }
-            waitMs -= slice;
         }
-        return !budget.isCancelled() && budget.remainingTimeMs() > 0;
+        return false;
     }
 
     private PonderCaptureCoordinator.CaptureResult requestCaptureWithTimeout(
