@@ -182,7 +182,7 @@ public final class PonderCaptureCoordinator {
         };
 
         float finalYaw = customYaw != null ? customYaw : base.yaw();
-        float finalPitch = customPitch != null ? Math.max(-80.0f, Math.min(85.0f, customPitch)) : base.pitch();
+        float finalPitch = customPitch != null ? Math.max(-90.0f, Math.min(90.0f, customPitch)) : base.pitch();
         float finalZoom = customZoom != null ? Math.max(0.45f, Math.min(2.2f, customZoom)) : base.zoom();
         return new CameraPose(base.focusWorldX(), base.focusWorldY(), base.focusWorldZ(),
                 finalYaw, finalPitch, finalZoom, base.focusMaxDim());

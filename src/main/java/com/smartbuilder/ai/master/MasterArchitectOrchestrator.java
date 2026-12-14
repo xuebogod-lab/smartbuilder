@@ -138,6 +138,7 @@ public final class MasterArchitectOrchestrator {
     private String layoutNotes = "";
     private boolean unresolvedFinish;
     @Nullable private String nextImage;
+    @Nullable private String referenceImage;
     private boolean nextOverview;
     @Nullable private String decisionImage;
     private final ArchitectWorkshop workshop = new ArchitectWorkshop();
@@ -227,7 +228,8 @@ public final class MasterArchitectOrchestrator {
         String siteSummary = terrain.summarizeRegionJson(0, 0, innerBox.sizeX() - 1, innerBox.sizeZ() - 1, 10);
         String receipt = acceptedOrder.isEmpty() && drafts.isEmpty() ? "No construction yet. Set the layout and choose a first action."
                 : "Restored the project. Continue any unfinished draft using its existing step ID.";
-        nextImage = initialScreenshotBase64;
+        referenceImage = initialScreenshotBase64 == null || initialScreenshotBase64.isBlank() ? null : initialScreenshotBase64;
+        nextImage = referenceImage;
         String systemPrompt = buildDecisionPrompt();
         if (!acceptedOrder.isEmpty() && acceptedOrder.size() <= 5 && drafts.isEmpty()
                 && acceptedOrder.stream().mapToInt(id -> store.getAcceptedLayer(id).script().length()).sum() <= 6000) {
@@ -258,6 +260,7 @@ public final class MasterArchitectOrchestrator {
                     + "\nCalls left including this one: " + budget.getRemainingApiCalls()
                     + (budget.getRemainingApiCalls() <= 3 ? " Wrap up now. Prefer finish over optional refinements." : "")
                     + "\nAutomatic Ponder feedback (explicit view still available): " + options.enableVisualReview()
+                    + "\nCurrent player reference available: " + (referenceImage != null)
                     + "\nProject file tools available: " + (archive != null);
             var messages = new ArrayList<OpenAiArchitectClient.ChatMessage>();
             messages.add(new OpenAiArchitectClient.ChatMessage("system", systemPrompt));
@@ -284,7 +287,7 @@ public final class MasterArchitectOrchestrator {
                 }
                 String tool = text(action, "action", "");
                 if (!Set.of("build", "revise", "repaint", "review", "terrain", "inspect", "view", "list_files", "read_file", "finish",
-                        "write_library", "read_script", "find_materials", "survey", "batch", "edit_scene").contains(tool)) {
+                        "write_library", "read_script", "find_materials", "survey", "batch", "edit_scene", "projection", "reference").contains(tool)) {
                     throw new IllegalArgumentException("Unknown tool: " + tool);
                 }
                 if (action.has("plan")) {
@@ -344,11 +347,19 @@ public final class MasterArchitectOrchestrator {
                         }
                         case "batch" -> batch(action);
                         case "view" -> views(action);
+                        case "projection" -> projection(action);
+                        case "reference" -> {
+                            if (referenceImage == null) throw new IllegalArgumentException("No reference attached to this request.");
+                            nextImage = referenceImage;
+                            yield "Attached the original player reference for this request.";
+                        }
                         default -> query(action);
                     };
                     playerStatus = switch (tool) {
                         case "terrain" -> describeTerrainSurvey(action, receipt);
                         case "inspect" -> "已查看施工步骤「" + actionStepId(action) + "」。";
+                        case "projection" -> "已生成方块正投影视图。";
+                        case "reference" -> "已重新调取本轮参考图。";
                         case "view" -> nextImage != null ? "已拍摄场景，正在检查。" : "当前视角无法截图。";
                         case "write_library" -> "已保存共享函数库「" + text(action, "name", "") + "」。";
                         default -> queryLabel(action);
@@ -406,7 +417,7 @@ public final class MasterArchitectOrchestrator {
     private IllegalArgumentException editError(String id, RuntimeException cause) {
         var draft = workshop.failed.get(id);
         String note = id + ": " + (draft == null ? "" : "Saved " + draft.filename() + "; reuse file or patch edits. ")
-                + abbreviated(cause.getMessage(), 550);
+                + abbreviated(cause.getMessage(), 1400);
         memory.failed(id, note);
         return new IllegalArgumentException(note, cause);
     }
@@ -505,8 +516,10 @@ public final class MasterArchitectOrchestrator {
             if (direct && options.enableVisualReview() && budget.getRemainingApiCalls() > 0
                     && !Boolean.FALSE.equals(booleanValue(action, "capture"))) {
                 try {
-                    feedback += "\n" + captureScene(id, PonderCaptureCoordinator.CameraPreset.parse(text(action, "camera_preset", module.defaultCameraPreset())),
-                            parseOptionalFloat(action, "yaw"), parseOptionalFloat(action, "pitch"), parseOptionalFloat(action, "zoom"), parseCameraFocus(action), false);
+                    var shot = action.deepCopy();
+                    shot.addProperty("step_id", id);
+                    if (!shot.has("camera_preset")) shot.addProperty("camera_preset", module.defaultCameraPreset());
+                    feedback += "\n" + editPreview(shot);
                 } catch (RuntimeException e) {
                     feedback += "\nSaved; optional capture unavailable: " + e.getMessage();
                 }
@@ -556,7 +569,7 @@ public final class MasterArchitectOrchestrator {
             String executable = workshop.executable(script, uses);
             try {
                 var exec = RhinoModuleExecutor.execute(executable, spec.withGeometry(MasterPlan.siteBounds(innerBox), spec.terrainConstraint()), innerBox, upstream);
-                if (exec.voxels().isEmpty()) throw new IllegalArgumentException("No blocks inside selection");
+                if (exec.voxels().isEmpty()) throw new IllegalArgumentException(exec.emptyReason());
                 voxels = exec.voxels();
                 anchors = collectAnchors(spec, exec, upstream);
                 clipped = exec.outOfInnerBoxCount();
@@ -663,7 +676,7 @@ public final class MasterArchitectOrchestrator {
         if (!saveProject(null, "Revised " + edits.keySet(), false)) return "Previous checkpoint retained";
         publishCurrentPreview();
         if (options.enableVisualReview() && !Boolean.FALSE.equals(booleanValue(action, "capture")) && budget.getRemainingApiCalls() > 0) {
-            try { feedback.append(views(action)); }
+            try { feedback.append(editPreview(action)); }
             catch (RuntimeException e) { feedback.append("Optional view unavailable"); }
         }
         return feedback + connectionNotes();
@@ -947,26 +960,72 @@ public final class MasterArchitectOrchestrator {
         }
     }
 
+    private String editPreview(JsonObject action) {
+        return Boolean.TRUE.equals(booleanValue(action, "projection")) ? projection(action) : views(action);
+    }
+
+    private String projection(JsonObject action) {
+        List<VoxelProjection.Face> faces;
+        try {
+            faces = action.has("faces") ? action.getAsJsonArray("faces").asList().stream()
+                    .map(f -> VoxelProjection.Face.valueOf(f.getAsString().toUpperCase(Locale.ROOT))).toList()
+                    : List.of(VoxelProjection.Face.SOUTH, VoxelProjection.Face.EAST, VoxelProjection.Face.NORTH, VoxelProjection.Face.TOP);
+        } catch (RuntimeException badFace) {
+            throw new IllegalArgumentException("Use faces from south, east, north, west, top");
+        }
+        boolean compare = Boolean.TRUE.equals(booleanValue(action, "compare_reference"));
+        String note = "Accepted scene v" + sceneVersion + " orthographic views in row order: " + faces
+                + ". Approximate full cubes, nearest non-air color, no terrain or lighting.";
+        if (faces.isEmpty() || faces.size() > 4) throw new IllegalArgumentException("Choose 1..4 faces");
+        try {
+            nextImage = VoxelProjection.encode(store.compositeCompiledBlocks(false), faces);
+        } catch (IOException e) {
+            throw new IllegalArgumentException("Projection unavailable: " + e.getMessage(), e);
+        }
+        nextOverview = false;
+        if (compare && referenceImage != null) {
+            try {
+                nextImage = joinViews(List.of(referenceImage, nextImage));
+                note = "Left: player reference. Right: " + note;
+            } catch (IOException | IllegalArgumentException e) {
+                note += " Reference comparison unavailable.";
+            }
+        } else if (compare) note += " No reference attached to this request.";
+        return note;
+    }
+
     private String views(JsonObject action) {
         var cameras = action.has("cameras") ? action.getAsJsonArray("cameras").asList() : List.<JsonElement>of(action);
-        if (cameras.isEmpty() || cameras.size() > 2) throw new IllegalArgumentException("Use one or two cameras");
+        if (cameras.isEmpty() || cameras.size() > 4) throw new IllegalArgumentException("Use 1..4 cameras");
         var captions = new ArrayList<String>();
         var frames = new ArrayList<String>();
+        boolean firstOverview = false;
         for (var element : cameras) {
             if (budget.isCancelled() || budget.remainingTimeMs() <= 0) break;
-            var camera = element.getAsJsonObject();
             nextImage = null;
-            captions.add(captureScene(text(camera, "step_id", actionStepId(action)),
-                    PonderCaptureCoordinator.CameraPreset.parse(text(camera, "camera_preset", "")),
-                    parseOptionalFloat(camera, "yaw"), parseOptionalFloat(camera, "pitch"), parseOptionalFloat(camera, "zoom"), parseCameraFocus(camera), false));
-            if (nextImage != null) frames.add(nextImage);
+            try {
+                var camera = element.getAsJsonObject();
+                String caption = captureScene(text(camera, "step_id", actionStepId(action)),
+                        PonderCaptureCoordinator.CameraPreset.parse(text(camera, "camera_preset", "")),
+                        parseOptionalFloat(camera, "yaw"), parseOptionalFloat(camera, "pitch"), parseOptionalFloat(camera, "zoom"), parseCameraFocus(camera), false);
+                if (nextImage != null) {
+                    if (frames.isEmpty()) firstOverview = nextOverview;
+                    frames.add(nextImage);
+                    caption = "Panel " + frames.size() + ": " + caption;
+                }
+                captions.add(caption);
+            } catch (RuntimeException error) {
+                if (cameras.size() == 1) throw error;
+                captions.add("Skipped camera: " + error.getMessage());
+            }
         }
-        if (!frames.isEmpty()) nextImage = frames.getFirst();
-        if (frames.size() == 2) {
+        nextImage = frames.isEmpty() ? null : frames.getFirst();
+        nextOverview = firstOverview;
+        if (frames.size() > 1) {
             try {
                 nextImage = joinViews(frames);
                 nextOverview = false;
-                captions.add("Views shown left to right.");
+                captions.add("Panels shown left to right, then top to bottom.");
             } catch (IOException | IllegalArgumentException ex) {
                 captions.add("Could not combine screenshots. Only the first view is attached.");
             }
@@ -975,17 +1034,18 @@ public final class MasterArchitectOrchestrator {
     }
 
     static String joinViews(List<String> images) throws IOException {
-        var sheet = new java.awt.image.BufferedImage(2048, 768, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        if (images.size() < 2 || images.size() > 4) throw new IllegalArgumentException("Use 2..4 panels");
+        var sheet = new java.awt.image.BufferedImage(2048, images.size() <= 2 ? 768 : 1536, java.awt.image.BufferedImage.TYPE_INT_RGB);
         var g = sheet.createGraphics();
         try {
             g.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION, java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-            for (int i = 0; i < 2; i++) {
+            for (int i = 0; i < images.size(); i++) {
                 var bytes = java.util.Base64.getDecoder().decode(images.get(i));
                 var frame = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(bytes));
                 if (frame == null) throw new IOException("Invalid Ponder image");
                 double scale = Math.min(1024.0 / frame.getWidth(), 768.0 / frame.getHeight());
                 int width = (int) (scale * frame.getWidth()), height = (int) (scale * frame.getHeight());
-                g.drawImage(frame, i * 1024 + (1024 - width) / 2, (768 - height) / 2, width, height, null);
+                g.drawImage(frame, i % 2 * 1024 + (1024 - width) / 2, i / 2 * 768 + (768 - height) / 2, width, height, null);
             }
         } finally {
             g.dispose();
@@ -1003,7 +1063,7 @@ public final class MasterArchitectOrchestrator {
         if (!id.isBlank() && layer == null) throw new IllegalArgumentException("Unknown step: " + id);
         if (layer == null && acceptedOrder.isEmpty()) throw new IllegalArgumentException("Name a draft to photograph before any construction is accepted.");
         String key = (finalReview ? "finish-view/" : "view/") + id + "/" + preset + "/" + yaw + "/" + pitch + "/" + zoom + "/" + focus;
-        if (!observations.add(key)) return "This view was already requested for the current scene. Change the angle or decide the next action.";
+        if (observations.contains(key)) return "This view was already requested for the current scene. Change the angle or decide the next action.";
         store.setActiveCandidate(draft == null ? null : draft.layer());
         var blocks = store.compositeCompiledBlocks(draft != null);
         store.setActiveCandidate(null);
@@ -1015,6 +1075,7 @@ public final class MasterArchitectOrchestrator {
                 true, blocks, yaw, pitch, zoom);
         if (!drafts.isEmpty()) publishCurrentPreview();
         if (!cap.isSuccess()) return "Ponder capture unavailable: " + cap.failureReason();
+        observations.add(key);
         nextImage = cap.pngBase64();
         nextOverview = !finalReview && focus == null && zoom == null && switch (preset) {
             case OBLIQUE_OVERVIEW, BACK_OVERVIEW, TOP_DOWN -> true;
@@ -1119,7 +1180,7 @@ public final class MasterArchitectOrchestrator {
                 }
             }
             currentExec = new RhinoModuleExecutor.ModuleExecResult(baseLayer.voxels(), shapes.keySet(), shapes,
-                    baseLayer.measuredAnchors(), 0, 0, List.of());
+                    baseLayer.measuredAnchors(), 0, 0, List.of(), "");
             anchors = baseLayer.measuredAnchors();
             currentGeoHash = baseLayer.geometryFingerprint();
             currentMatHash = baseLayer.materialFingerprint();
@@ -1181,7 +1242,7 @@ public final class MasterArchitectOrchestrator {
 
                     try {
                         currentExec = RhinoModuleExecutor.execute(currentScript, siteScript, innerBox, siteView);
-                        if (currentExec.voxels().isEmpty()) throw new IllegalArgumentException("脚本没有在选区内写入任何方块");
+                        if (currentExec.voxels().isEmpty()) throw new IllegalArgumentException(currentExec.emptyReason());
                         anchors = collectAnchors(mod, currentExec, siteView);
                     } catch (RuntimeException jsErr) {
                         SmartBuilderDebugLog.logError("Module " + mod.id() + " Rhino error", jsErr);
@@ -2036,6 +2097,8 @@ public final class MasterArchitectOrchestrator {
                   Place slabs, shutters and thin trim outside the jamb positions. Use glass(...) if a pane cannot connect on both sides.
                 - Procedural ArchLib Macros:
                   perlin2(x,z), fbm2(x,z,oct,scale), fbm3(x,y,z,oct,scale), hash(x,y,z),
+                  ellipsoid(cx,cy,cz,rx,ry,rz,tag,hollow) draws a solid or one-block shell in native code.
+                  Use for organic volumes instead of JS triple loops. It overwrites like box; hollow leaves the interior untouched.
                   cylinder(cx,y1,y2,cz,rx,rz,tag,hollow), cone(cx,yBase,cz,rBase,h,tag,hollow), dome(cx,cy,cz,r,tag,hollow),
                   line3d(...), arch(x1,y,z1,x2,z2,h,tag), catenary(x1,y1,z1,x2,y2,z2,sag,tag),
                   stairsLine(x1,y1,z1,x2,y2,z2,width,tag), gableRoof(x1,yBase,z1,x2,z2,overhang,ridgeAxis,roofTag,trimTag),

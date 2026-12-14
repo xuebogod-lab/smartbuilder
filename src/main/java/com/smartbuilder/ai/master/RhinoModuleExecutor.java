@@ -52,7 +52,8 @@ public final class RhinoModuleExecutor {
             Map<String, MasterPlan.AnchorSpec> declaredAnchors,
             int outOfInnerBoxCount,
             int outOfModuleBoundsCount,
-            List<BlockPos> sampleOutOfBoundsCoords
+            List<BlockPos> sampleOutOfBoundsCoords,
+            String emptyReason
     ) {}
 
     private RhinoModuleExecutor() {}
@@ -95,6 +96,11 @@ public final class RhinoModuleExecutor {
             String prepared = preprocessJsForRhino(jsCode);
             cx.evaluateString(scope, prepared, "module_" + module.id() + ".js", 1, null);
             cx.checkDeadline();
+        } catch (ScriptLimitException error) {
+            throw new ScriptLimitException(error.getMessage() + " Unique positions staged: " + canvas.voxels.size()
+                    + "; acceptedAt queries: " + canvas.acceptedQueries + ". No partial writes applied."
+                    + " Check loop bounds. Restrict scans to local extents, cache XZ math, use fillColumn for protected terrain,"
+                    + " box for spans or ellipsoid for rounded solids/shells. Patch the expensive loop in the saved file.");
         } finally {
             Context.exit();
         }
@@ -106,7 +112,8 @@ public final class RhinoModuleExecutor {
                 canvas.declaredAnchors,
                 canvas.outOfInnerBoxCount,
                 canvas.outOfModuleBoundsCount,
-                canvas.sampleOutOfBounds
+                canvas.sampleOutOfBounds,
+                canvas.voxels.isEmpty() ? canvas.emptyReason() : ""
         );
     }
 
@@ -129,9 +136,15 @@ public final class RhinoModuleExecutor {
             this.deadlineNanos = System.nanoTime() + MAX_EXEC_MS * 1_000_000L;
         }
 
+        private ScriptLimitException limit(String message) {
+            var stack = new org.mozilla.javascript.EvaluatorException(message).getScriptStack();
+            if (stack.length > 0 && stack[0].lineNumber > 0) message += " at executable line " + stack[0].lineNumber;
+            return new ScriptLimitException(message);
+        }
+
         void checkDeadline() {
             if (System.nanoTime() - deadlineNanos >= 0) {
-                throw new ScriptLimitException("Module script exceeded execution time limit (" + MAX_EXEC_MS + "ms)");
+                throw limit("Module script exceeded execution time limit (" + MAX_EXEC_MS + "ms)");
             }
         }
     }
@@ -143,7 +156,7 @@ public final class RhinoModuleExecutor {
             SandboxContext scx = (SandboxContext) cx;
             scx.remaining -= count;
             if (scx.remaining <= 0) {
-                throw new ScriptLimitException("Module script exceeded safety instruction limit (" + scx.instructionLimit + ")");
+                throw scx.limit("Module script exceeded safety instruction limit (" + scx.instructionLimit + ")");
             }
             scx.checkDeadline();
         }
@@ -257,6 +270,24 @@ public final class RhinoModuleExecutor {
         final List<BlockPos> sampleOutOfBounds = new ArrayList<>();
         int outOfInnerBoxCount = 0;
         int outOfModuleBoundsCount = 0;
+        int reversedColumns, outsideColumns, protectedPositions, acceptedQueries, acceptedHits, missedEllipsoids;
+
+        String emptyReason() {
+            String reason = "No blocks inside selection. Local X=0.." + (innerBox.sizeX() - 1)
+                    + ", Y=0.." + (innerBox.sizeY() - 1) + ", Z=0.." + (innerBox.sizeZ() - 1) + ".";
+            if (!sampleOutOfBounds.isEmpty()) reason += " Outside writes=" + outOfInnerBoxCount
+                    + ", outside step=" + outOfModuleBoundsCount + ", outside columns=" + outsideColumns
+                    + ". Examples: " + sampleOutOfBounds + ". Check local coordinates and heights.";
+            if (missedEllipsoids > 0) reason += " Ellipsoids outside selection or between voxel centers: " + missedEllipsoids + ". Check centers and radii.";
+            if (reversedColumns > 0) reason += " fillColumn bottom > top: " + reversedColumns + ". Check height order.";
+            if (protectedPositions > 0) reason += " fillColumn skipped " + protectedPositions
+                    + " protected edits including AIR. Inspect or revise the owning step.";
+            if (sampleOutOfBounds.isEmpty() && missedEllipsoids == 0 && reversedColumns == 0 && protectedPositions == 0)
+                reason += " No voxel writes reached. Check loop ranges, filters and function calls. Use survey to verify the site.";
+            if (acceptedQueries > 0) reason += " acceptedAt hits=" + acceptedHits + "/" + acceptedQueries
+                    + " (other steps only, including AIR, not original terrain or the step being replaced).";
+            return reason;
+        }
 
         ModuleCanvas(MasterPlan.ModuleBounds moduleBounds, SelectionBox innerBox, LayeredVoxelStore.LayeredSiteView siteView) {
             this.moduleBounds = moduleBounds;
@@ -268,7 +299,7 @@ public final class RhinoModuleExecutor {
                  @Nullable Direction facing, @Nullable Direction.Axis axis,
                  boolean topHalf, boolean openOrHanging) {
             if (x < 0 || x >= innerBox.sizeX() || y < 0 || y >= innerBox.sizeY() || z < 0 || z >= innerBox.sizeZ()) {
-                outOfInnerBoxCount++;
+                if (outOfInnerBoxCount < Integer.MAX_VALUE) outOfInnerBoxCount++;
                 if (sampleOutOfBounds.size() < 8) sampleOutOfBounds.add(new BlockPos(x, y, z));
                 return;
             }
@@ -287,13 +318,19 @@ public final class RhinoModuleExecutor {
         }
 
         void fillColumn(SandboxContext cx, int x, int z, int bottom, int top, String tag) {
-            if (x < 0 || x >= innerBox.sizeX() || z < 0 || z >= innerBox.sizeZ()
-                    || x < moduleBounds.minX() || x > moduleBounds.maxX()
-                    || z < moduleBounds.minZ() || z > moduleBounds.maxZ()) return;
-
+            if (bottom > top) {
+                reversedColumns++;
+                return;
+            }
             int low = Math.max(bottom, Math.max(0, moduleBounds.minY()));
             int high = Math.min(top, Math.min(innerBox.sizeY() - 1, moduleBounds.maxY()));
-            if (low > high) return;
+            if (low > high || x < 0 || x >= innerBox.sizeX() || z < 0 || z >= innerBox.sizeZ()
+                    || x < moduleBounds.minX() || x > moduleBounds.maxX()
+                    || z < moduleBounds.minZ() || z > moduleBounds.maxZ()) {
+                outsideColumns++;
+                if (sampleOutOfBounds.size() < 8) sampleOutOfBounds.add(new BlockPos(x, bottom, z));
+                return;
+            }
 
             String cleanTag = cleanTag(tag);
             BlockShape shape = "air".equals(cleanTag) ? BlockShape.AIR : BlockShape.BLOCK;
@@ -304,12 +341,111 @@ public final class RhinoModuleExecutor {
                 if ((y - low) % 256 == 0) cx.checkDeadline();
                 BlockPos pos = new BlockPos(x, y, z);
                 // Protect every accepted edit, including AIR used to reserve clearance.
-                if (upstream.containsKey(pos)) continue;
+                if (upstream.containsKey(pos)) {
+                    protectedPositions++;
+                    continue;
+                }
                 voxels.put(pos, voxel);
                 wrote = true;
             }
             if (wrote && shape != BlockShape.AIR) trackTag(cleanTag, shape);
         }
+
+        private static long volume(int x1, int y1, int z1, int x2, int y2, int z2) {
+            if (x1 > x2 || y1 > y2 || z1 > z2) return 0L;
+            try {
+                return Math.multiplyExact(Math.multiplyExact(1L + x2 - x1, 1L + y2 - y1), 1L + z2 - z1);
+            } catch (ArithmeticException huge) {
+                return Long.MAX_VALUE;
+            }
+        }
+
+        // Clip before iteration. The original six faces define a hollow box even if some fall outside.
+        void box(SandboxContext cx, Object[] args, boolean hollow, boolean clear) {
+            int x1 = Math.min(toInt(args, 0), toInt(args, 3)), x2 = Math.max(toInt(args, 0), toInt(args, 3));
+            int y1 = Math.min(toInt(args, 1), toInt(args, 4)), y2 = Math.max(toInt(args, 1), toInt(args, 4));
+            int z1 = Math.min(toInt(args, 2), toInt(args, 5)), z2 = Math.max(toInt(args, 2), toInt(args, 5));
+            int ax = Math.max(0, x1), ay = Math.max(0, y1), az = Math.max(0, z1);
+            int bx = Math.min(innerBox.sizeX() - 1, x2), by = Math.min(innerBox.sizeY() - 1, y2), bz = Math.min(innerBox.sizeZ() - 1, z2);
+            long requested = volume(x1, y1, z1, x2, y2, z2);
+            long inside = volume(ax, ay, az, bx, by, bz);
+            if (hollow && (long) x2 - x1 > 1 && (long) y2 - y1 > 1 && (long) z2 - z1 > 1) {
+                if (requested != Long.MAX_VALUE) requested -= volume(x1 + 1, y1 + 1, z1 + 1, x2 - 1, y2 - 1, z2 - 1);
+                inside -= volume(Math.max(ax, x1 + 1), Math.max(ay, y1 + 1), Math.max(az, z1 + 1),
+                        Math.min(bx, x2 - 1), Math.min(by, y2 - 1), Math.min(bz, z2 - 1));
+            }
+            if (requested > inside) {
+                outOfInnerBoxCount += (int) Math.min(Integer.MAX_VALUE - outOfInnerBoxCount, requested - inside);
+                if (sampleOutOfBounds.size() < 8) sampleOutOfBounds.add(x1 < 0 || y1 < 0 || z1 < 0
+                        ? new BlockPos(x1, y1, z1) : new BlockPos(x2, y2, z2));
+            }
+            if (inside == 0) return;
+            String tag = cleanTag(clear ? "air" : toStr(args, 6, "wall"));
+            BlockShape shape = "air".equals(tag) ? BlockShape.AIR : BlockShape.BLOCK;
+            var voxel = new TaggedVoxel(shape, tag, null, null, false, false);
+            boolean wrote = false;
+            for (int x = ax; x <= bx; x++) {
+                cx.checkDeadline();
+                for (int y = ay; y <= by; y++) {
+                    boolean edge = x == x1 || x == x2 || y == y1 || y == y2;
+                    for (int z = az; z <= bz; z++) {
+                        if (hollow && !edge && z != z1 && z != z2) continue;
+                        if (!moduleBounds.contains(x, y, z)) {
+                            put(x, y, z, shape, tag, null, null, false, false);
+                            continue;
+                        }
+                        voxels.put(new BlockPos(x, y, z), voxel);
+                        wrote = true;
+                    }
+                }
+            }
+            if (wrote && shape != BlockShape.AIR) trackTag(tag, shape);
+        }
+
+        void ellipsoid(SandboxContext cx, Object[] a) {
+            double mx = toNum(a, 0), my = toNum(a, 1), mz = toNum(a, 2);
+            double rx = toNum(a, 3), ry = toNum(a, 4), rz = toNum(a, 5);
+            if (!Double.isFinite(mx + my + mz + rx + ry + rz) || rx <= 0 || ry <= 0 || rz <= 0)
+                throw new IllegalArgumentException("ellipsoid needs finite coordinates and three positive radii");
+            String tag = toStr(a, 6, "stone");
+            boolean hollow = a.length > 7 && toBool(a[7]) && rx > 1 && ry > 1 && rz > 1;
+            int x0 = Math.max(0, (int) Math.ceil(mx - rx)), x1 = Math.min(innerBox.sizeX() - 1, (int) Math.floor(mx + rx));
+            int y0 = Math.max(0, (int) Math.ceil(my - ry)), y1 = Math.min(innerBox.sizeY() - 1, (int) Math.floor(my + ry));
+            int z0 = Math.max(0, (int) Math.ceil(mz - rz)), z1 = Math.min(innerBox.sizeZ() - 1, (int) Math.floor(mz + rz));
+            if (x0 > x1 || y0 > y1 || z0 > z1) {
+                missedEllipsoids++;
+                return;
+            }
+            // Resolve each Z span analytically. Skip the inner span in one jump for hollow shells.
+            for (int x = x0; x <= x1; x++) {
+                cx.checkDeadline();
+                for (int y = y0; y <= y1; y++) {
+                    double xy = square((x - mx) / rx) + square((y - my) / ry);
+                    if (xy > 1) continue;
+                    double extent = rz * Math.sqrt(1 - xy);
+                    int low = Math.max(z0, (int) Math.ceil(mz - extent - 1e-9));
+                    int high = Math.min(z1, (int) Math.floor(mz + extent + 1e-9));
+                    int skipLow = high + 1, skipHigh = low - 1;
+                    if (hollow) {
+                        double inner = square((x - mx) / (rx - 1)) + square((y - my) / (ry - 1));
+                        if (inner <= 1) {
+                            double gap = (rz - 1) * Math.sqrt(1 - inner);
+                            skipLow = (int) Math.ceil(mz - gap - 1e-9);
+                            skipHigh = Math.min(high, (int) Math.floor(mz + gap + 1e-9));
+                        }
+                    }
+                    for (int z = low; z <= high; z++) {
+                        if (z >= skipLow && z <= skipHigh) {
+                            z = skipHigh;
+                            continue;
+                        }
+                        put(x, y, z, BlockShape.BLOCK, tag, null, null, false, false);
+                    }
+                }
+            }
+        }
+
+        private static double square(double v) { return v * v; }
 
         private static String cleanTag(String tag) {
             return (tag == null || tag.isBlank()) ? "wall" : tag.trim().toLowerCase(Locale.ROOT);
@@ -351,8 +487,10 @@ public final class RhinoModuleExecutor {
 
         def(scope, "acceptedAt", a -> {
             BlockPos pos = new BlockPos(toInt(a, 0), toInt(a, 1), toInt(a, 2));
+            c.acceptedQueries++;
             TaggedVoxel voxel = c.siteView.upstreamVoxels().get(pos);
             if (voxel == null) return null;
+            c.acceptedHits++;
             NativeObject block = new NativeObject();
             block.put("shape", block, voxel.shape().name().toLowerCase(Locale.ROOT));
             block.put("tag", block, voxel.partTag());
@@ -399,42 +537,14 @@ public final class RhinoModuleExecutor {
         def(scope, "set", setFn);
         def(scope, "block", setFn);
 
-        JsFn boxFn = a -> {
-            int x1 = toInt(a, 0), y1 = toInt(a, 1), z1 = toInt(a, 2), x2 = toInt(a, 3), y2 = toInt(a, 4), z2 = toInt(a, 5);
-            String tag = toStr(a, 6, "wall");
-            BlockShape sh = "air".equalsIgnoreCase(tag) ? BlockShape.AIR : BlockShape.BLOCK;
-            for (int x = Math.min(x1, x2); x <= Math.max(x1, x2); x++)
-                for (int y = Math.min(y1, y2); y <= Math.max(y1, y2); y++)
-                    for (int z = Math.min(z1, z2); z <= Math.max(z1, z2); z++)
-                        c.put(x, y, z, sh, tag, null, null, false, false);
-            return 0;
-        };
+        JsFn boxFn = a -> { c.box(cx, a, false, false); return 0; };
         def(scope, "box", boxFn);
         def(scope, "fill", boxFn);
+        def(scope, "hollowBox", a -> { c.box(cx, a, true, false); return 0; });
+        def(scope, "clear", a -> { c.box(cx, a, false, true); return 0; });
+        def(scope, "ellipsoid", a -> { c.ellipsoid(cx, a); return 0; });
         def(scope, "fillColumn", a -> {
             c.fillColumn(cx, toInt(a, 0), toInt(a, 1), toInt(a, 2), toInt(a, 3), toStr(a, 4, "wall"));
-            return 0;
-        });
-
-        def(scope, "hollowBox", a -> {
-            int x1 = Math.min(toInt(a, 0), toInt(a, 3)), x2 = Math.max(toInt(a, 0), toInt(a, 3));
-            int y1 = Math.min(toInt(a, 1), toInt(a, 4)), y2 = Math.max(toInt(a, 1), toInt(a, 4));
-            int z1 = Math.min(toInt(a, 2), toInt(a, 5)), z2 = Math.max(toInt(a, 2), toInt(a, 5));
-            String tag = toStr(a, 6, "wall");
-            for (int x = x1; x <= x2; x++)
-                for (int y = y1; y <= y2; y++)
-                    for (int z = z1; z <= z2; z++)
-                        if (x == x1 || x == x2 || y == y1 || y == y2 || z == z1 || z == z2)
-                            c.put(x, y, z, BlockShape.BLOCK, tag, null, null, false, false);
-            return 0;
-        });
-
-        def(scope, "clear", a -> {
-            int x1 = toInt(a, 0), y1 = toInt(a, 1), z1 = toInt(a, 2), x2 = toInt(a, 3), y2 = toInt(a, 4), z2 = toInt(a, 5);
-            for (int x = Math.min(x1, x2); x <= Math.max(x1, x2); x++)
-                for (int y = Math.min(y1, y2); y <= Math.max(y1, y2); y++)
-                    for (int z = Math.min(z1, z2); z <= Math.max(z1, z2); z++)
-                        c.put(x, y, z, BlockShape.AIR, "air", null, null, false, false);
             return 0;
         });
 

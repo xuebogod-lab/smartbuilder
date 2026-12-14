@@ -177,6 +177,86 @@ class MasterProjectArchiveTest {
     }
 
     @Test
+    void fourCamerasPreservePanelOrderAndAllowLevelAndVerticalAngles() throws Exception {
+        var colors = List.of(0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00);
+        var frames = new java.util.ArrayList<String>();
+        for (int rgb : colors) {
+            var frame = new java.awt.image.BufferedImage(1, 1, java.awt.image.BufferedImage.TYPE_INT_RGB);
+            frame.setRGB(0, 0, rgb);
+            var out = new java.io.ByteArrayOutputStream();
+            javax.imageio.ImageIO.write(frame, "png", out);
+            frames.add(java.util.Base64.getEncoder().encodeToString(out.toByteArray()));
+        }
+        for (int n : List.of(3, 4)) {
+            var joined = java.util.Base64.getDecoder().decode(MasterArchitectOrchestrator.joinViews(frames.subList(0, n)));
+            var sheet = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(joined));
+            for (int i = 0; i < n; i++) assertEquals(colors.get(i), sheet.getRGB(512 + 1024 * (i % 2), 384 + 768 * (i / 2)) & 0xffffff);
+        }
+        for (float pitch : List.of(0f, 90f, -90f)) {
+            var pose = PonderCaptureCoordinator.computePose(PonderCaptureCoordinator.CameraPreset.OBLIQUE_OVERVIEW,
+                    BOX, null, "south", 0f, pitch, 1f);
+            assertEquals(pitch, pose.pitch());
+        }
+    }
+
+    @Test
+    void projectionAndPlayerReferenceAreAvailableDuringDirectEdits(@TempDir Path work) throws Exception {
+        var step = new java.util.concurrent.atomic.AtomicInteger();
+        var camera = new MockCamera();
+        var result = new MasterArchitectOrchestrator(BOX, terrain(), (messages, input, image, progress) -> {
+            switch (step.incrementAndGet()) {
+                case 1:
+                    assertEquals(PNG, image);
+                    return reply("""
+                        {"action":"build","step":{"id":"orb"},"script":"ellipsoid(8,8,8,4,5,3,'stone',true);","projection":true,"compare_reference":true}
+                        """);
+                case 2:
+                    assertNotNull(image);
+                    assertTrue(input.contains("Left: player reference"), input);
+                    assertTrue(input.contains("SOUTH, EAST, NORTH, TOP"), input);
+                    return reply("{\"action\":\"reference\"}");
+                case 3:
+                    assertEquals(PNG, image);
+                    return reply("{\"action\":\"projection\",\"faces\":[\"west\",\"top\"]}");
+                default:
+                    assertTrue(input.contains("[WEST, TOP]"), input);
+                    assertNotNull(image);
+                    return reply("{\"action\":\"finish\",\"panorama\":false}");
+            }
+        }, camera, options(work, true), null).run("Orb", PNG);
+        assertEquals(4, step.get());
+        assertNull(camera.lastFocus);
+        assertEquals(List.of("orb"), result.acceptedModuleIds());
+    }
+
+    @Test
+    void oneFailedViewDoesNotDropGoodPanelsOrBlockRetry(@TempDir Path work) throws Exception {
+        var turns = new java.util.concurrent.atomic.AtomicInteger();
+        var captures = new java.util.concurrent.atomic.AtomicInteger();
+        PonderCaptureCoordinator.CaptureGateway camera = (task, id, version, preset, focus, anchor, facing, env, blocks) -> {
+            boolean failed = captures.incrementAndGet() == 2;
+            return CompletableFuture.completedFuture(new PonderCaptureCoordinator.CaptureResult(id, version, preset,
+                    0f, 0f, 1f, failed ? null : PNG, failed ? "busy" : null));
+        };
+        new MasterArchitectOrchestrator(BOX, terrain(), (messages, input, image, progress) -> {
+            switch (turns.incrementAndGet()) {
+                case 1:
+                    return reply("""
+                        {"action":"build","step":{"id":"rock"},"script":"set(4,2,4,'stone');","cameras":[{"yaw":0},{"yaw":90},{"yaw":180},{"yaw":270}]}
+                        """);
+                case 2:
+                    assertTrue(input.contains("busy") && input.contains("Panel 3:") && input.contains("Panels shown"), input);
+                    assertNotNull(image);
+                    return reply("{\"action\":\"view\",\"step_id\":\"rock\",\"yaw\":90}");
+                default:
+                    assertEquals(PNG, image);
+                    return reply("{\"action\":\"finish\",\"panorama\":false}");
+            }
+        }, camera, options(work, true), null).run("rock", null);
+        assertEquals(5, captures.get());
+    }
+
+    @Test
     void directorReceivesImageAndActualBlocksWithoutNestedModelCalls(@TempDir Path work) throws Exception {
         var archive = new MasterProjectArchive(work.resolve("projects"), SITE);
         String id = MasterProjectArchive.newProjectId();

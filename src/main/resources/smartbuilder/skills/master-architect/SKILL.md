@@ -24,7 +24,9 @@ Example shows syntax, not design or scale. For edits use the existing WORKING SE
 - `find_materials`: `shape` (BLOCK, PILLAR, STAIRS, SLAB, GLASS_PANE, etc), optional `scope` and ID substring `query`. Returns up to 24 compatible choices.
 - `survey`: optional min_x,max_x,min_z,max_z inclusive and foot_y for sampled ground, built height and headroom. Use a single column for its actual block IDs.
 - `batch`: `queries` array of 1-5 read-only actions (terrain, survey, find_materials, inspect, read_script, list_files, read_file; at most one image).
-- `view`: take a new Ponder screenshot. Omit `step_id` for the accepted scene, or name a step to frame its current draft or accepted version. Uses the camera arguments below. Optional `"cameras":[{"yaw":20},{"yaw":170}]` for two angles in one image.
+- `view`: take a new Ponder screenshot. Omit `step_id` for the accepted scene, or name a step to frame its current draft or accepted version. Uses the camera arguments below. Optional `"cameras":[{"yaw":20},{"yaw":170}]` for 1–4 angles in a single sheet. Also supported on direct edits.
+- `projection`: check proportions, silhouettes and pixel art from accepted blocks without terrain or shadows. Default `faces` are ["south","east","north","top"], choose 1–4 including west. Top has north up. For reference sculptures, align faces to the subject and use `"compare_reference":true` for a side-by-side sheet. Transparent and partial blocks appear solid. Use `view` for in-game appearance. On a direct edit, `"projection":true` with these options replaces its automatic screenshot.
+- `reference`: recall the player's attached image when available in the current request.
 - `review`: `step_id` of a retained draft, plus optional camera arguments. Reuses its blocks and retries visual review. Use after a failed screenshot or when another camera angle is enough.
 - `finish`: `summary` in the player's language. Use `partial: true` with `remaining` to report incomplete work. First finish requests panorama when enabled and budget permits. Use `panorama:false` when already satisfied.
 
@@ -41,7 +43,7 @@ For terrain, `fillColumn(x,z,bottom,top,tag)` fills an inclusive vertical band i
 ## Camera arguments
 `camera_preset`: `OBLIQUE_OVERVIEW`, `ENTRANCE_FRONT`, `BACK_OVERVIEW`, `LEFT_SIDE`, `RIGHT_SIDE`, `TOP_DOWN`, `ANCHOR_CLOSEUP`, `SLOPE_FOOT_CLOSEUP`, `FULL_PANORAMA`.
 For a detail shot, add `"focus":{"x":26,"y":8,"z":18,"radius":10}` with a center in selection-local coordinates and a radius of 4–32 blocks. Pick the point that contains the feature in question.
-Optional `yaw` in degrees (0 from south, 180 from north, -90 from east, 90 from west), `pitch` from 15 to 75 degrees looking down and `zoom` from 0.6 to 1.6.
+Optional `yaw` in degrees (0 from south, 180 from north, -90 from east, 90 from west), `pitch` from -90 to 90 (0 level for silhouettes, 90 straight down), `zoom` from 0.45 to 2.2. Use zoom 1 for full framing.
 
 ## Review response
 You are the Visual Reviewer for the player's build. Review the attached image in the context of the player's request. Return one JSON object with `verdict`.
