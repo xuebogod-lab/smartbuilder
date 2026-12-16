@@ -49,7 +49,7 @@ final class DirectorMemory {
         reads.clear();
         quietTurns = 0;
         errors.put(id, clip(message, 480));
-        while (errors.size() > 5) errors.pollFirstEntry();
+        while (errors.size() > 5) errors.remove(errors.keySet().iterator().next());
     }
 
     void changed(String id) {
@@ -83,7 +83,7 @@ final class DirectorMemory {
         String result = execute.get();
         if (!result.isBlank() && result.length() <= 9000) {
             reads.put(key, new Page(result, 0));
-            while (reads.size() > 20) reads.pollFirstEntry();
+            while (reads.size() > 20) reads.remove(reads.keySet().iterator().next());
         }
         return result;
     }
@@ -95,7 +95,7 @@ final class DirectorMemory {
         if (reads.isEmpty()) return out.toString();
         out.append("\nWORKING SET (unchanged until edits; refresh:true for an omitted page):\n");
         int available = Math.max(450, (quietTurns >= 4 ? 1250 : 2400) - cost(receipt));
-        for (Map.Entry<JsonObject, Page> e : reads.reversed().entrySet()) {
+        for (Map.Entry<JsonObject, Page> e : com.google.common.collect.Lists.reverse(new java.util.ArrayList<>(reads.entrySet()))) {
             var result = e.getValue().text();
             if (receipt.contains(result)) continue;
             boolean source = result.startsWith("FILE:");

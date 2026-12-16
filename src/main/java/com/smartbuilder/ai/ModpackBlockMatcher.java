@@ -324,7 +324,7 @@ public final class ModpackBlockMatcher {
             }
             resolved.put(shape, chosen);
             if (!chosen.isEmpty() && preferredFeel != TextureFeel.ANY) {
-                Block primary = chosen.getFirst();
+                Block primary = chosen.get(0);
                 ResourceLocation id = BuiltInRegistries.BLOCK.getKey(primary);
                 TextureFeel actual = detectTextureFeel(primary, primary.defaultBlockState(), id);
                 if (actual != preferredFeel) notes.append("; ").append(shape).append(" uses ").append(actual)
@@ -487,8 +487,8 @@ public final class ModpackBlockMatcher {
         boolean limitedScope = scope == Scope.NATURAL || scope == Scope.ACQUIRED;
         if (!special.isEmpty() && !limitedScope) {
             return switch (shape) {
-                case LANTERN -> List.of(special.getFirst());
-                case GLOW -> special.getFirst() == Blocks.SEA_LANTERN ? List.of(special.getFirst()) : special.subList(0, 2);
+                case LANTERN -> List.of(special.get(0));
+                case GLOW -> special.get(0) == Blocks.SEA_LANTERN ? List.of(special.get(0)) : special.subList(0, 2);
                 default -> special;
             };
         }

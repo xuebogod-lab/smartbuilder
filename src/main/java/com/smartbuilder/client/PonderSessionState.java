@@ -217,7 +217,7 @@ public class PonderSessionState {
         currentTitle = snapshot.title();
         boolean showingDraft = !snapshot.drafts().isEmpty();
         if (showingDraft) {
-            var layer = snapshot.drafts().getLast().layer();
+            var layer = snapshot.drafts().get(snapshot.drafts().size() - 1).layer();
             acceptedBlocksForDraftPreview = store.compositeCompiledBlocks(false);
             store.setActiveCandidate(layer);
             activeModuleStatus = "待验收草稿 " + layer.moduleId() + " v" + layer.version();

@@ -20,14 +20,18 @@ public record CannonSupplyPayload(int containerId, int offset, Report report) im
     public static final Report EMPTY = new Report(0, false, false, 0, List.of());
 
     public record Shortage(Item item, int available, int needed) {
+// @neo
         private static final StreamCodec<RegistryFriendlyByteBuf, Shortage> CODEC = StreamCodec.composite(
                 ByteBufCodecs.registry(Registries.ITEM), Shortage::item,
                 ByteBufCodecs.VAR_INT, Shortage::available,
                 ByteBufCodecs.VAR_INT, Shortage::needed,
                 Shortage::new);
+// @forge
+// @end
     }
 
     public record Report(int faces, boolean scanning, boolean unloaded, int shortageTypes, List<Shortage> shortages) {
+// @neo
         private static final StreamCodec<RegistryFriendlyByteBuf, Report> CODEC = StreamCodec.composite(
                 ByteBufCodecs.VAR_INT, Report::faces,
                 ByteBufCodecs.BOOL, Report::scanning,
@@ -36,11 +40,14 @@ public record CannonSupplyPayload(int containerId, int offset, Report report) im
                 Shortage.CODEC.apply(ByteBufCodecs.list(ROWS_PER_PACKET)), Report::shortages,
                 Report::new);
 
+// @forge
+// @end
         public Report withShortages(List<Shortage> rows) {
             return new Report(faces, scanning, unloaded, shortageTypes, rows);
         }
     }
 
+// @neo
     public static final Type<CannonSupplyPayload> TYPE =
             new Type<>(ResourceLocation.fromNamespaceAndPath(SmartBuilderMod.MODID, "cannon_supply"));
     public static final StreamCodec<RegistryFriendlyByteBuf, CannonSupplyPayload> STREAM_CODEC = StreamCodec.composite(
@@ -54,6 +61,8 @@ public record CannonSupplyPayload(int containerId, int offset, Report report) im
         return TYPE;
     }
 
+// @forge
+// @end
     public static void send(ServerPlayer player, int containerId, Report report) {
         var shortages = report.shortages();
         int offset = 0;

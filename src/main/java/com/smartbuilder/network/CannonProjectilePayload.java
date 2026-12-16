@@ -12,6 +12,7 @@ import net.neoforged.neoforge.network.handling.IPayloadContext;
 
 public record CannonProjectilePayload(BlockPos from, BlockPos to) implements CustomPacketPayload {
 
+// @neo
     public static final Type<CannonProjectilePayload> TYPE =
             new Type<>(ResourceLocation.fromNamespaceAndPath(SmartBuilderMod.MODID, "cannon_projectile"));
 
@@ -26,6 +27,8 @@ public record CannonProjectilePayload(BlockPos from, BlockPos to) implements Cus
         return TYPE;
     }
 
+// @forge
+// @end
     public static void handleOnClient(CannonProjectilePayload payload, IPayloadContext context) {
         context.enqueueWork(() -> {
             if (context.player() == null) return;

@@ -61,7 +61,12 @@ final class CannonSupply {
                     chest = neighbor.compareTo(other) <= 0 ? neighbor : other;
                 }
             }
+// @neo
             IItemHandler handler = level.getCapability(Capabilities.ItemHandler.BLOCK, neighbor, side.getOpposite());
+// @forge
+//|            var adjacent = level.getBlockEntity(neighbor);
+//|            IItemHandler handler = adjacent == null ? null : adjacent.getCapability(net.minecraftforge.common.capabilities.ForgeCapabilities.ITEM_HANDLER, side.getOpposite()).orElse(null);
+// @end
             if (handler == null) continue;
             faces |= 1 << side.get3DDataValue();
             if (seenHandlers.add(handler) && (chest == null || seenChests.add(chest))) sources.add(new Source(handler, 0));

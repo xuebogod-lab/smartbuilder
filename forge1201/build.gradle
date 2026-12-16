@@ -1,0 +1,55 @@
+plugins {
+    id 'java'
+    id 'net.neoforged.moddev.legacyforge'
+}
+version = rootProject.version
+group = rootProject.group
+base.archivesName = 'smartbuilder-forge-1.20.1'
+legacyForge {
+    version = '1.20.1-47.4.28'
+    runs {
+        client { client() }
+        server { server() }
+    }
+    mods { smartbuilder { sourceSet sourceSets.main } }
+}
+repositories { mavenCentral() }
+dependencies {
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.10.3'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    implementation 'org.mozilla:rhino:1.9.2'
+    jarJar 'org.mozilla:rhino:1.9.2'
+}
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 17
+    options.compilerArgs += ['-Xmaxerrs','500']
+}
+apply from: 'shared.gradle'
+def releaseVersion = project.version.toString()
+processResources {
+    inputs.file('build.gradle')
+    filteringCharset = 'UTF-8'
+    inputs.property 'version', project.version
+    filesMatching('META-INF/mods.toml') { expand(version:releaseVersion) }
+    from('../src/main/resources') {
+        exclude 'pack.mcmeta'
+        eachFile { d ->
+            if (d.name == 'natural_palette.json') {
+                d.filter { String line -> line.replace('minecraft:short_grass', 'minecraft:grass') }
+            }
+            if (d.path.contains('/recipe/') && d.name.endsWith('.json')) {
+                d.filter { String line -> line.replace('"id":', '"item":') }
+            }
+            d.path = d.path.replace('/recipe/', '/recipes/').replace('/loot_table/', '/loot_tables/').replace('/tags/block/', '/tags/blocks/')
+        }
+    }
+}
+
+sourceSets.test.compileClasspath += sourceSets.main.compileClasspath
+sourceSets.test.runtimeClasspath += sourceSets.main.runtimeClasspath
+test {
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(17) }
+    useJUnitPlatform()
+    testLogging { events 'passed', 'failed'; exceptionFormat 'full' }
+}

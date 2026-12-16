@@ -12,6 +12,7 @@ import net.neoforged.neoforge.network.handling.IPayloadContext;
 
 public record ToggleWandStylePayload() implements CustomPacketPayload {
 
+// @neo
     public static final Type<ToggleWandStylePayload> TYPE =
             new Type<>(ResourceLocation.fromNamespaceAndPath(SmartBuilderMod.MODID, "toggle_wand_style"));
 
@@ -23,6 +24,8 @@ public record ToggleWandStylePayload() implements CustomPacketPayload {
         return TYPE;
     }
 
+// @forge
+// @end
     public static void handleOnServer(ToggleWandStylePayload payload, IPayloadContext context) {
         context.enqueueWork(() -> {
             if (!(context.player() instanceof ServerPlayer player)) {

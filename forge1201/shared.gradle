@@ -1,0 +1,56 @@
+// Forge 1.20.1 consumes the same Java sources. Only API spellings and marked loader fragments differ.
+def sourceRoot = rootProject.file('src/main/java')
+def generated = layout.buildDirectory.dir('generated/forgeJava')
+def adapt = tasks.register('prepareSharedJava', Sync) {
+    inputs.file('shared.gradle')
+    into generated
+    filteringCharset = 'UTF-8'
+    from(sourceRoot) {
+        include '**/*.java'
+        eachFile { details ->
+            def section = 0
+            details.filter { String s ->
+                if (s == '// @neo' && section == 0) { section = 1; return null }
+                if (s == '// @forge' && section == 1) { section = 2; return null }
+                if (s == '// @end' && section == 2) { section = 0; return null }
+                if (s.trim() in ['// @neo', '// @forge', '// @end'] || (s.startsWith('//|') && section != 2)) {
+                    throw new GradleException('Invalid loader marker: ' + s)
+                }
+                if (section == 1) return null
+                if (s.startsWith('//|')) s = s.substring(3)
+                if (s.startsWith('import ') && ['net.minecraft.network.codec.', 'net.minecraft.network.protocol.common.custom.', 'RegistryFriendlyByteBuf;', 'net.neoforged.neoforge.client.gui.ConfigurationScreen', 'net.neoforged.neoforge.capabilities.Capabilities;'].any { s.contains(it) }) return null
+                s = s.replace('net.neoforged.neoforge.network.PacketDistributor','com.smartbuilder.network.ForgeNetwork')
+                    .replace('net.neoforged.neoforge.network.handling.IPayloadContext','com.smartbuilder.network.ForgeNetwork.Context')
+                    .replace('net.neoforged.neoforge.', 'net.minecraftforge.').replace('net.neoforged.', 'net.minecraftforge.')
+                    .replace('ModConfigSpec', 'ForgeConfigSpec').replace('PacketDistributor.', 'ForgeNetwork.')
+                    .replace(' implements CustomPacketPayload', '').replace('IPayloadContext context', 'Context context')
+                    .replace('ResourceLocation.fromNamespaceAndPath(', 'new ResourceLocation(').replace('ResourceLocation.parse(', 'new ResourceLocation(').replace('ResourceLocation.withDefaultNamespace(', 'new ResourceLocation(')
+                    .replace('/tags/block/', '/tags/blocks/').replace('TransparentBlock','GlassBlock')
+                    .replace('NbtIo.writeCompressed(root, outputPath)', 'NbtIo.writeCompressed(root, outputPath.toFile())')
+                    .replace('Item.TooltipContext context', 'net.minecraft.world.level.BlockGetter context').replace('TooltipContext context', 'net.minecraft.world.level.Level context')
+                    .replace('protected InteractionResult useWithoutItem(', 'public InteractionResult use(').replace('Player player, BlockHitResult hit)', 'Player player, net.minecraft.world.InteractionHand hand, BlockHitResult hit)')
+                    .replace('player.openMenu(cannon, pos);', 'net.minecraftforge.network.NetworkHooks.openScreen((net.minecraft.server.level.ServerPlayer) player, cannon, pos);')
+                    .replace('protected void onRemove(', 'public void onRemove(').replace('SoundEvents.GENERIC_EXPLODE.value()', 'SoundEvents.GENERIC_EXPLODE')
+                    .replace('saveWithFullMetadata(level.registryAccess())', 'saveWithFullMetadata()').replace(', HolderLookup.Provider registries', '').replace('getUpdateTag(HolderLookup.Provider registries)', 'getUpdateTag()')
+                    .replace('super.saveAdditional(tag, registries)', 'super.saveAdditional(tag)').replace('serializeNBT(registries)', 'serializeNBT()').replace('deserializeNBT(registries, ', 'deserializeNBT(')
+                    .replace('protected void loadAdditional(', 'public void load(').replace('super.loadAdditional(tag, registries)', 'super.load(tag)')
+                    .replace('double scrollX, double scrollY','double scrollY').replace('mouseY, scrollX, scrollY','mouseY, scrollY')
+                    .replace('renderBackground(GuiGraphics graphics, int mouseX, int mouseY, float partialTick)', 'renderBackground(GuiGraphics graphics)')
+                    .replace('this.renderBlurredBackground(partialTick);', 'super.renderBackground(graphics);').replace('moveCursorToStart(false)', 'moveCursorToStart()')
+                    .replace('Picker.this.height - top - 32, top, 20', 'Picker.this.height, top, Picker.this.height - 32, 20').replace('list.getY()', 'list.topEdge()')
+                    .replace('private final int rowWidth;', 'int topEdge() { return y0; } private final int rowWidth;')
+                    .replace('debugStructureQuads()', 'debugQuads()').replace('ByteBufferBuilder','BufferBuilder')
+                    .replace('try (BufferBuilder buffer = new BufferBuilder(1 << 20)) {','try { BufferBuilder buffer = new BufferBuilder(1 << 20);')
+                    .replace('modelView.pushMatrix()', 'modelView.pushPose()').replace('modelView.popMatrix()', 'modelView.popPose()').replace('modelView.identity()', 'modelView.setIdentity()')
+                if (s.contains('.addVertex(')) s = s.replaceAll(/\.addVertex\((pose\.last\(\)|pose|last), /, '.vertex($1.pose(), ').replace('.setColor(','.color(').replaceAll(/\.setNormal\((pose|last), /, '.normal($1.normal(), ').replace(');', ').endVertex();')
+                s = s.replace('stack.getOrDefault(SmartBuilderMod.BLUEPRINT_DATA.get(), BlueprintData.EMPTY)', 'ForgeItemData.blueprint(stack)')
+                ['BLUEPRINT_DATA':'BlueprintData','WAND_SELECTION':'WandSelectionData','MASTER_WAND_DATA':'MasterWandData'].each { name, type ->
+                    s = s.replace("stack.getOrDefault(SmartBuilderMod.${name}.get(), ", "ForgeItemData.read(stack, \"${name}\", ${type}.CODEC, ")
+                         .replace("stack.set(SmartBuilderMod.${name}.get(), data)", "ForgeItemData.write(stack, \"${name}\", ${type}.CODEC, data)")
+                }
+                return s
+            }
+        }
+    }
+}
+sourceSets.main.java.srcDir adapt

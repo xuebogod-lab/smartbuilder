@@ -147,6 +147,16 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
     public IItemHandler getExternalItemHandler() {
         return inventory;
     }
+// @neo
+// @forge
+//|    private net.minecraftforge.common.util.LazyOptional<IItemHandler> capability = net.minecraftforge.common.util.LazyOptional.of(this::getExternalItemHandler);
+//|    @Override public <T> net.minecraftforge.common.util.LazyOptional<T> getCapability(net.minecraftforge.common.capabilities.Capability<T> cap, net.minecraft.core.Direction side) {
+//|        if (cap == net.minecraftforge.common.capabilities.ForgeCapabilities.ITEM_HANDLER && !isRemoved()) return capability.cast();
+//|        return super.getCapability(cap, side);
+//|    }
+//|    @Override public void invalidateCaps() { super.invalidateCaps(); capability.invalidate(); }
+//|    @Override public void reviveCaps() { super.reviveCaps(); capability = net.minecraftforge.common.util.LazyOptional.of(this::getExternalItemHandler); }
+// @end
 
     public Component getMissingMaterial() {
         return missingItem == Items.AIR ? Component.literal(missingMaterialName) : missingItem.getDescription();

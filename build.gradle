@@ -2,6 +2,7 @@ plugins {
     id 'java-library'
     id 'maven-publish'
     id 'net.neoforged.moddev' version '2.0.149'
+    id 'net.neoforged.moddev.legacyforge' version '2.0.149' apply false
     id 'idea'
 }
 
@@ -32,7 +33,7 @@ repositories {
 }
 
 base {
-    archivesName = mod_id
+    archivesName = "${mod_id}-neoforge-1.21.1"
 }
 
 // Mojang ships Java 21 to end users in 1.21.1, so mods should target Java 21.
@@ -214,5 +215,51 @@ idea {
     module {
         downloadSources = true
         downloadJavadoc = true
+    }
+}
+
+sourceSets.main.java.srcDir 'neoforge1211/src/main/java'
+
+tasks.register('dualBuild', Sync) {
+    group = 'build'
+    description = 'Build and test both SmartBuilder targets; collect the two installable jars.'
+    dependsOn ':build', ':forge1201:build'
+    into layout.buildDirectory.dir('dual')
+    from(tasks.named('jar'))
+    from(project(':forge1201').layout.buildDirectory.dir('libs')) { include "smartbuilder-forge-1.20.1-${mod_version}.jar" }
+    doLast {
+        def jars = destinationDir.listFiles().findAll { it.name.endsWith('.jar') }
+        if (jars.size() != 2) throw new GradleException('Missing loader jar')
+        def sharedClasses = []
+        jars.each { jar ->
+            boolean legacy = jar.name.startsWith('smartbuilder-forge-')
+            new java.util.zip.ZipFile(jar).withCloseable { zip ->
+                def read = { path ->
+                    def entry = zip.getEntry(path)
+                    if (!entry) throw new GradleException("${jar.name} missing ${path}")
+                    zip.getInputStream(entry).withCloseable { it.bytes }
+                }
+                def text = { path -> new String(read(path), 'UTF-8') }
+                read(legacy ? 'META-INF/mods.toml' : 'META-INF/neoforge.mods.toml')
+                read('smartbuilder/skills/master-architect/SKILL.md')
+                def libs = new groovy.json.JsonSlurper().parseText(text('META-INF/jarjar/metadata.json'))
+                read(libs.jars.find { it.identifier.artifact == 'rhino' }.path)
+                def entry = read('com/smartbuilder/SmartBuilderMod.class')
+                if (entry[7] != (legacy ? 61 : 65)) throw new GradleException("Wrong Java target: ${jar.name}")
+                def base = 'data/smartbuilder/'
+                def suffix = legacy ? 's' : ''
+                read(base + "loot_table${suffix}/blocks/blueprint_cannon.json")
+                def palette = text(base + "tags/block${suffix}/natural_palette.json")
+                if (!palette.contains(legacy ? '"minecraft:grass"' : '"minecraft:short_grass"')) throw new GradleException("Wrong palette: ${jar.name}")
+                ['builder_wand','master_builder_wand','blueprint_cannon'].each { id ->
+                    def recipe = new groovy.json.JsonSlurper().parseText(text(base + "recipe${suffix}/${id}.json"))
+                    if (recipe.result[legacy ? 'item' : 'id'] != "smartbuilder:${id}") throw new GradleException("Invalid recipe: ${id}")
+                }
+                sharedClasses << zip.entries().collect { it.name }.findAll {
+                    it.startsWith('com/smartbuilder/ai/') && it.endsWith('.class') && !it.contains('$')
+                }.toSet()
+            }
+        }
+        if (!sharedClasses[0] || sharedClasses[0] != sharedClasses[1]) throw new GradleException('AI classes differ between loaders')
     }
 }

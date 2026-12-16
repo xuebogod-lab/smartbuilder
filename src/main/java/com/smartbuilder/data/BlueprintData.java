@@ -84,6 +84,7 @@ public record BlueprintData(
     public static final Codec<BlueprintData> CODEC = Codec.either(COMPACT_CODEC, LEGACY_CODEC)
             .xmap(either -> either.map(a -> a, b -> b), Either::left);
 
+// @neo
     public static final StreamCodec<ByteBuf, BlueprintData> STREAM_CODEC = StreamCodec.composite(
             ByteBufCodecs.STRING_UTF8, BlueprintData::title,
             BlockPos.STREAM_CODEC, BlueprintData::origin,
@@ -93,6 +94,9 @@ public record BlueprintData(
             ByteBufCodecs.byteArray(1_500_000), bp -> packChanges(bp.changes()),
             (title, origin, sx, sy, sz, packed) -> new BlueprintData(title, origin, sx, sy, sz, unpackChanges(packed))
     );
+// @forge
+// @end
+
 
     public SelectionBox toSelectionBox() {
         return new SelectionBox(origin, origin.offset(Math.max(0, sizeX - 1), Math.max(0, sizeY - 1), Math.max(0, sizeZ - 1)));

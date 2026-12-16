@@ -41,7 +41,10 @@ public record WandSelectionData(
         }
 
         public static final Codec<Mode> CODEC = Codec.STRING.xmap(Mode::byName, Mode::getSerializedName);
+// @neo
         public static final StreamCodec<ByteBuf, Mode> STREAM_CODEC = ByteBufCodecs.STRING_UTF8.map(Mode::byName, Mode::getSerializedName);
+// @forge
+// @end
     }
 
     public static final WandSelectionData EMPTY = new WandSelectionData(
@@ -62,6 +65,7 @@ public record WandSelectionData(
             BlockPos.CODEC.optionalFieldOf("inner_pos2").forGetter(WandSelectionData::innerPos2)
     ).apply(instance, WandSelectionData::new));
 
+// @neo
     public static final StreamCodec<ByteBuf, WandSelectionData> STREAM_CODEC = StreamCodec.composite(
             Mode.STREAM_CODEC, WandSelectionData::mode,
             ByteBufCodecs.BOOL, WandSelectionData::soloMode,
@@ -71,6 +75,8 @@ public record WandSelectionData(
             ByteBufCodecs.optional(BlockPos.STREAM_CODEC), WandSelectionData::innerPos2,
             WandSelectionData::new
     );
+// @forge
+// @end
 
     public WandSelectionData withToggledMode() {
         return new WandSelectionData(mode.toggle(), soloMode, outerPos1, outerPos2, innerPos1, innerPos2);

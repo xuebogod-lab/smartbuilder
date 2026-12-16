@@ -273,7 +273,7 @@ public class OpenAiArchitectClient {
                 messagesToSend.add(new ChatMessage("assistant", this.latestShapeJson));
             } else {
                 // Send the initial geometry catalog and terrain context.
-                messagesToSend.add(this.history.getFirst());
+                messagesToSend.add(this.history.get(0));
             }
         }
 

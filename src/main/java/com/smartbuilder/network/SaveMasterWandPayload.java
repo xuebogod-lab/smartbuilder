@@ -15,6 +15,7 @@ import net.neoforged.neoforge.network.handling.IPayloadContext;
 
 public record SaveMasterWandPayload(boolean mainHand, MasterWandData data) implements CustomPacketPayload {
 
+// @neo
     public static final Type<SaveMasterWandPayload> TYPE =
             new Type<>(ResourceLocation.fromNamespaceAndPath(SmartBuilderMod.MODID, "save_master_wand"));
 
@@ -29,6 +30,8 @@ public record SaveMasterWandPayload(boolean mainHand, MasterWandData data) imple
         return TYPE;
     }
 
+// @forge
+// @end
     public static void handleOnServer(SaveMasterWandPayload payload, IPayloadContext context) {
         context.enqueueWork(() -> {
             if (!(context.player() instanceof ServerPlayer player)) {

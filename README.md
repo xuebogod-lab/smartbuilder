@@ -8,8 +8,8 @@
 
 **English** | [简体中文](README_zh.md)
 
-[![Minecraft](https://img.shields.io/badge/Minecraft-1.21.1-62B47A?style=flat-square)](https://www.minecraft.net/)
-[![Loader](https://img.shields.io/badge/Loader-NeoForge-E27D3A?style=flat-square)](https://neoforged.net/)
+[![Minecraft](https://img.shields.io/badge/Minecraft-1.20.1%20%7C%201.21.1-62B47A?style=flat-square)](https://www.minecraft.net/)
+[![Loader](https://img.shields.io/badge/Loader-Forge%20%7C%20NeoForge-E27D3A?style=flat-square)](https://neoforged.net/)
 [![Dependencies](https://img.shields.io/badge/Dependencies-Standalone-3B82F6?style=flat-square)]()
 [![License](https://img.shields.io/badge/License-MIT-94A3B8?style=flat-square)](LICENSE)
 
@@ -19,7 +19,7 @@
 
 ## Download and install
 
-SmartBuilder **v1.3.0** requires **Minecraft 1.21.1** and **NeoForge 21.1.268**. It runs without additional mods.
+SmartBuilder **v1.3.0** supports **Minecraft 1.20.1 / Forge 47.4.28 (Java 17)** and **Minecraft 1.21.1 / NeoForge 21.1.268 (Java 21)**. Install only the jar matching your game and loader. No additional mods are required.
 
 1. Download [smartbuilder-1.3.0.jar](https://github.com/xuebogod-lab/smartbuilder/releases/download/v1.3.0/smartbuilder-1.3.0.jar).
 2. Put the JAR in your Minecraft instance's `mods` folder. If you are upgrading, remove the previous SmartBuilder JAR first.
@@ -31,7 +31,7 @@ SmartBuilder **v1.3.0** requires **Minecraft 1.21.1** and **NeoForge 21.1.268**.
 
 ## Overview
 
-**SmartBuilder** is a completely standalone Minecraft 1.21.1 (NeoForge) mod that brings AI-assisted architectural planning directly into your world. Select a site, iterate on a live 3D Ponder-style preview with any OpenAI-compatible LLM, paint it dynamically using blocks from your current modpack, and build it automatically with the built-in **Blueprint Cannon** or export it to **Litematica / Forgematica** (`.litematic`).
+**SmartBuilder** is a completely standalone Minecraft mod for Forge and NeoForge that brings AI-assisted architectural planning directly into your world. Select a site, iterate on a live 3D Ponder-style preview with any OpenAI-compatible LLM, paint it dynamically using blocks from your current modpack, and build it automatically with the built-in **Blueprint Cannon** or export it to **Litematica / Forgematica** (`.litematic`).
 
 ---
 
@@ -108,15 +108,13 @@ Configure an OpenAI-compatible provider via **Mods → SmartBuilder → Config �
 
 ## Building from Source
 
-Requires **JDK 21**.
-
 ```bash
 git clone https://github.com/xuebogod-lab/smartbuilder.git
 cd smartbuilder
-./gradlew build
+./gradlew dualBuild
 ```
 
-The built JAR will be located at `build/libs/smartbuilder-<version>.jar`.
+Use JDK 21 with a Java 17 toolchain available. Both installable jars are written to `build/dual/`. The Forge jar in `forge1201/build/devlibs/` is for development only.
 
 ## License
 

@@ -8,8 +8,8 @@
 
 [English](README.md) | **简体中文**
 
-[![Minecraft](https://img.shields.io/badge/Minecraft-1.21.1-62B47A?style=flat-square)](https://www.minecraft.net/)
-[![Loader](https://img.shields.io/badge/Loader-NeoForge-E27D3A?style=flat-square)](https://neoforged.net/)
+[![Minecraft](https://img.shields.io/badge/Minecraft-1.20.1%20%7C%201.21.1-62B47A?style=flat-square)](https://www.minecraft.net/)
+[![Loader](https://img.shields.io/badge/Loader-Forge%20%7C%20NeoForge-E27D3A?style=flat-square)](https://neoforged.net/)
 [![Dependencies](https://img.shields.io/badge/前置依赖-完全独立-3B82F6?style=flat-square)]()
 [![License](https://img.shields.io/badge/开源协议-MIT-94A3B8?style=flat-square)](LICENSE)
 
@@ -19,7 +19,7 @@
 
 ## 下载与安装
 
-SmartBuilder **v1.3.0** 适用于 **Minecraft 1.21.1** 和 **NeoForge 21.1.268**，无需额外前置模组。
+SmartBuilder **v1.3.0** 支持 **Minecraft 1.20.1 / Forge 47.4.28（Java 17）** 和 **Minecraft 1.21.1 / NeoForge 21.1.268（Java 21）**。只安装与游戏和加载器匹配的一个 JAR，无需额外前置模组。
 
 1. 下载 [smartbuilder-1.3.0.jar](https://github.com/xuebogod-lab/smartbuilder/releases/download/v1.3.0/smartbuilder-1.3.0.jar)。
 2. 将 JAR 放入 Minecraft 实例的 `mods` 文件夹。升级时先移除旧版 SmartBuilder JAR。
@@ -31,7 +31,7 @@ SmartBuilder **v1.3.0** 适用于 **Minecraft 1.21.1** 和 **NeoForge 21.1.268**
 
 ## 模组简介
 
-**SmartBuilder** 是一款面向 Minecraft 1.21.1（NeoForge）的**完全独立** AI 建筑规划与自动建造模组。无需任何前置模组，即可在游戏内框选场地、在类机械动力“思索（Ponder）”的 3D 交互窗口中与任意 OpenAI 兼容大模型多轮打磨建筑设计、自动适配当前整合包中的真实方块材质，并一键交由内置的**蓝图大炮**自动建造，或导出为 **Litematica / Forgematica 投影文件（`.litematic`）**。
+**SmartBuilder** 是一款面向 Minecraft（Forge 和 NeoForge）的**完全独立** AI 建筑规划与自动建造模组。无需任何前置模组，即可在游戏内框选场地、在类机械动力“思索（Ponder）”的 3D 交互窗口中与任意 OpenAI 兼容大模型多轮打磨建筑设计、自动适配当前整合包中的真实方块材质，并一键交由内置的**蓝图大炮**自动建造，或导出为 **Litematica / Forgematica 投影文件（`.litematic`）**。
 
 ---
 
@@ -108,15 +108,13 @@ Agent 通过 Rhino 运行程序化脚本生成白模，再按部位从自然方�
 
 ## 从源码构建
 
-需要 **JDK 21**。
-
 ```bash
 git clone https://github.com/xuebogod-lab/smartbuilder.git
 cd smartbuilder
-./gradlew build
+./gradlew dualBuild
 ```
 
-编译产物位于 `build/libs/smartbuilder-<版本号>.jar`。
+使用 JDK 21 运行 Gradle，并提供 JDK 17 工具链。两个安装包统一输出到 `build/dual/`。`forge1201/build/devlibs/` 下的是开发包，不能安装到游戏中。
 
 ## 开源协议
 

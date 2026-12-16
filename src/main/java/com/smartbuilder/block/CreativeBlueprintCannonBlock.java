@@ -17,17 +17,23 @@ import java.util.List;
  */
 public class CreativeBlueprintCannonBlock extends BlueprintCannonBlock {
 
+// @neo
     public static final MapCodec<CreativeBlueprintCannonBlock> CODEC = simpleCodec(CreativeBlueprintCannonBlock::new);
 
+// @forge
+// @end
     public CreativeBlueprintCannonBlock(Properties properties) {
         super(properties);
     }
 
+// @neo
     @Override
     protected MapCodec<? extends BaseEntityBlock> codec() {
         return CODEC;
     }
 
+// @forge
+// @end
     @Override
     public void appendHoverText(ItemStack stack, Item.TooltipContext context, List<Component> tooltip, TooltipFlag flag) {
         tooltip.add(Component.translatable("tooltip.smartbuilder.creative_cannon.tier")

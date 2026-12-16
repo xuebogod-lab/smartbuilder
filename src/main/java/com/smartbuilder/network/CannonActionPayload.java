@@ -18,6 +18,7 @@ public record CannonActionPayload(BlockPos pos, int containerId, int action) imp
     public static final int ACTION_TOGGLE_HIGH_SPEED = 3;
     public static final int ACTION_UNDO = 4;
 
+// @neo
     public static final Type<CannonActionPayload> TYPE =
             new Type<>(ResourceLocation.fromNamespaceAndPath(SmartBuilderMod.MODID, "cannon_action"));
 
@@ -33,6 +34,8 @@ public record CannonActionPayload(BlockPos pos, int containerId, int action) imp
         return TYPE;
     }
 
+// @forge
+// @end
     public static void handleOnServer(CannonActionPayload payload, IPayloadContext context) {
         context.enqueueWork(() -> {
             if (!(context.player() instanceof ServerPlayer player)) {

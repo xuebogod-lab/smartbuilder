@@ -108,7 +108,7 @@ public final class MasterProjectArchive {
             for (var file : files) {
                 Manifest old = readJson(file, Manifest.class);
                 if (!site.equals(old.site()) || !head.projectId().equals(old.projectId()) || !turns.equals(old.turns())
-                        || !old.drafts().isEmpty() || !old.summary().equals(turns.getLast().acceptedSummary())
+                        || !old.drafts().isEmpty() || !old.summary().equals(turns.get(turns.size() - 1).acceptedSummary())
                         || !prefixOf(old.layerHistory(), now.layerHistory()) || !prefixOf(old.shots(), now.shots())) continue;
                 var candidate = GSON.toJsonTree(old.withShots(List.of()));
                 if (geometry != null && !geometry.equals(candidate)) throw new IOException("旧项目存在多个不同的候选版本，未执行撤销");
@@ -325,14 +325,14 @@ public final class MasterProjectArchive {
         addEntry(entries, prefix, "conversation.json", "recent user edits");
         Set<LayerRef> current = Set.copyOf(manifest.activeLayers());
         Set<LayerRef> drafts = Set.copyOf(manifest.drafts().stream().map(DraftRef::layer).toList());
-        for (LayerRef layer : manifest.layerHistory().reversed()) {
+        for (LayerRef layer : com.google.common.collect.Lists.reverse(manifest.layerHistory())) {
             for (String name : List.of("script.js", "palette.json", "anchors.json", "blocks.json", "voxels.json")) {
                 addEntry(entries, prefix, layerPrefix(layer) + name,
                         "step v" + layer.version() + (current.contains(layer) ? " (current)"
                                 : drafts.contains(layer) ? " (unaccepted draft)" : " (historical)"));
             }
         }
-        for (Shot shot : manifest.shots().reversed()) {
+        for (Shot shot : com.google.common.collect.Lists.reverse(manifest.shots())) {
             addEntry(entries, prefix, shotFile(shot), "Ponder scene v" + shot.sceneVersion() + ", " + shot.stepId()
                     + " step v" + shot.stepVersion() + ", " + shot.preset());
         }
@@ -439,13 +439,13 @@ public final class MasterProjectArchive {
     }
 
     private static JsonElement encodeState(BlockState state) {
-        return BlockState.CODEC.encodeStart(JsonOps.INSTANCE, state).getOrThrow();
+        return BlockState.CODEC.encodeStart(JsonOps.INSTANCE, state).result().orElseThrow();
     }
 
     private static BlockState decodeState(JsonElement state) {
         ResourceLocation id = ResourceLocation.parse(state.getAsJsonObject().get("Name").getAsString());
         if (!BuiltInRegistries.BLOCK.containsKey(id)) throw new IllegalArgumentException("Missing project block: " + id);
-        return BlockState.CODEC.parse(JsonOps.INSTANCE, state).getOrThrow();
+        return BlockState.CODEC.parse(JsonOps.INSTANCE, state).result().orElseThrow();
     }
 
     private static TerrainData terrainData(TerrainSnapshot terrain) {

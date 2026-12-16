@@ -18,17 +18,23 @@ import org.jetbrains.annotations.Nullable;
 
 public class BlueprintCannonBlock extends BaseEntityBlock {
 
+// @neo
     public static final MapCodec<BlueprintCannonBlock> CODEC = simpleCodec(BlueprintCannonBlock::new);
 
+// @forge
+// @end
     public BlueprintCannonBlock(Properties properties) {
         super(properties);
     }
 
+// @neo
     @Override
     protected MapCodec<? extends BaseEntityBlock> codec() {
         return CODEC;
     }
 
+// @forge
+// @end
     @Override
     public RenderShape getRenderShape(BlockState state) {
         return RenderShape.MODEL;

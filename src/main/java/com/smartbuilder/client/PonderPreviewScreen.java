@@ -1125,7 +1125,7 @@ public class PonderPreviewScreen extends Screen {
             SelectionBox focusBox = session.showOuterContext ? outerBox : innerBox;
             float maxZoom = Math.max(4.0f, 48.0f / basePreviewScale(focusBox));
             float oldZoom = session.camZoom;
-            float newZoom = (float) Math.clamp(oldZoom * Math.pow(1.12, scrollY), 0.35, maxZoom);
+            float newZoom = (float) net.minecraft.util.Mth.clamp(oldZoom * Math.pow(1.12, scrollY), 0.35, maxZoom);
             float ratio = newZoom / oldZoom;
             double cursorX = mouseX - viewportCenterX();
             double cursorY = mouseY - viewportCenterY();

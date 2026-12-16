@@ -74,7 +74,7 @@ public final class RhinoModuleExecutor {
             cx.setClassShutter(SANDBOX_SHUTTER);
             // Terrain scripts commonly perform substantial profile math once per XZ column.
             long columns = (long) innerBox.sizeX() * innerBox.sizeZ();
-            int instructionLimit = (int) Math.clamp(columns * INSTRUCTIONS_PER_COLUMN, BASE_INSTRUCTIONS, MAX_INSTRUCTIONS);
+            int instructionLimit = (int) Math.min(MAX_INSTRUCTIONS, Math.max(BASE_INSTRUCTIONS, columns * INSTRUCTIONS_PER_COLUMN));
             cx.resetBudget(instructionLimit);
 
             ScriptableObject scope = cx.initSafeStandardObjects();

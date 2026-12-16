@@ -56,6 +56,7 @@ public record MasterWandData(
             Codec.BOOL.optionalFieldOf("show_bounds", true).forGetter(MasterWandData::showBounds)
     ).apply(instance, MasterWandData::new));
 
+// @neo
     public static final StreamCodec<ByteBuf, MasterWandData> STREAM_CODEC = new StreamCodec<>() {
         @Override
         public MasterWandData decode(ByteBuf buf) {
@@ -71,7 +72,6 @@ public record MasterWandData(
             boolean showBounds = buf.readBoolean();
             return new MasterWandData(center, east, west, up, down, south, north, outerMargin, soloMode, showBounds);
         }
-
         @Override
         public void encode(ByteBuf buf, MasterWandData v) {
             buf.writeBoolean(v.center.isPresent());
@@ -87,6 +87,8 @@ public record MasterWandData(
             buf.writeBoolean(v.showBounds);
         }
     };
+// @forge
+// @end
 
     public MasterWandData withCenter(BlockPos newCenter) {
         return new MasterWandData(

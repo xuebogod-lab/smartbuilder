@@ -490,7 +490,7 @@ public final class MasterArchitectOrchestrator {
                             + " retained. Use revise, repaint, view or review with this same step_id.";
                 }
                 if (!candidateViews.isEmpty()) {
-                    var latestView = candidateViews.getLast();
+                    var latestView = candidateViews.get(candidateViews.size() - 1);
                     nextImage = latestView.pngBase64();
                     result += "\nAttached Ponder screenshot shows unaccepted draft " + id + " v" + latestView.candidateVersion()
                             + " (" + latestView.preset() + "), not the accepted scene.";
@@ -954,7 +954,7 @@ public final class MasterArchitectOrchestrator {
             checkpoint = new MasterProjectArchive.Snapshot(saved, manifest, terrain, previous.layers(), previous.drafts());
             return true;
         } catch (IOException e) {
-            shots.removeLast();
+            shots.remove(shots.size() - 1);
             SmartBuilderDebugLog.logError("Could not index a Ponder view for " + projectId, e);
             return false;
         }
@@ -1019,7 +1019,7 @@ public final class MasterArchitectOrchestrator {
                 captions.add("Skipped camera: " + error.getMessage());
             }
         }
-        nextImage = frames.isEmpty() ? null : frames.getFirst();
+        nextImage = frames.isEmpty() ? null : frames.get(0);
         nextOverview = firstOverview;
         if (frames.size() > 1) {
             try {
@@ -1829,7 +1829,7 @@ public final class MasterArchitectOrchestrator {
         try {
             int radius = focus.has("radius") ? integer(focus, "radius") : 12;
             return new CameraFocus(new BlockPos(integer(focus, "x"), integer(focus, "y"), integer(focus, "z")),
-                    Math.clamp(radius, 4, 32));
+                    net.minecraft.util.Mth.clamp(radius, 4, 32));
         } catch (IllegalArgumentException ignored) {
             return null;
         }
@@ -1837,8 +1837,8 @@ public final class MasterArchitectOrchestrator {
 
     private SelectionBox focusWorldBox(CameraFocus focus) {
         BlockPos pos = focus.localCenter();
-        BlockPos center = innerBox.min().offset(Math.clamp(pos.getX(), 0, innerBox.sizeX() - 1),
-                Math.clamp(pos.getY(), 0, innerBox.sizeY() - 1), Math.clamp(pos.getZ(), 0, innerBox.sizeZ() - 1));
+        BlockPos center = innerBox.min().offset(net.minecraft.util.Mth.clamp(pos.getX(), 0, innerBox.sizeX() - 1),
+                net.minecraft.util.Mth.clamp(pos.getY(), 0, innerBox.sizeY() - 1), net.minecraft.util.Mth.clamp(pos.getZ(), 0, innerBox.sizeZ() - 1));
         int radius = focus.radius();
         return new SelectionBox(center.offset(-radius, -radius, -radius), center.offset(radius, radius, radius));
     }
@@ -1940,7 +1940,7 @@ public final class MasterArchitectOrchestrator {
 
     private void publishCurrentPreview() {
         if (budget.isCancelled()) return;
-        var latest = drafts.isEmpty() ? null : drafts.sequencedValues().getLast().layer();
+        var latest = drafts.isEmpty() ? null : new ArrayList<>(drafts.values()).get(drafts.size() - 1).layer();
         store.setActiveCandidate(latest);
         try {
             String label = latest == null ? "[预览] 已验收场景"

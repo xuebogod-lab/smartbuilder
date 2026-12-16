@@ -23,6 +23,7 @@ final class CannonUndoLog {
         }
     }
 
+    private java.util.ArrayDeque<BlockPos> undoOrder;
     private final LinkedHashMap<BlockPos, Change> changes = new LinkedHashMap<>();
 
     boolean isEmpty() {
@@ -31,21 +32,28 @@ final class CannonUndoLog {
 
     void clear() {
         changes.clear();
+        undoOrder = null;
     }
 
     void record(BlockPos pos, BlockState before, BlockState after, @Nullable CompoundTag printedEntity) {
         if (before == after) return;
+        undoOrder = null;
         Change earlier = changes.remove(pos);
         if (earlier != null && earlier.after() == before && earlier.printedEntity() == null) before = earlier.before();
         if (before != after) changes.put(pos.immutable(), new Change(before, after, printedEntity));
     }
 
     Map.Entry<BlockPos, Change> next() {
-        return changes.lastEntry();
+        if (changes.isEmpty()) return null;
+        if (undoOrder == null) undoOrder = new java.util.ArrayDeque<>(changes.keySet());
+        BlockPos last = undoOrder.getLast();
+        return Map.entry(last, changes.get(last));
     }
 
     void advance() {
-        changes.pollLastEntry();
+        if (changes.isEmpty()) return;
+        if (undoOrder == null) undoOrder = new java.util.ArrayDeque<>(changes.keySet());
+        changes.remove(undoOrder.removeLast());
     }
 
     CompoundTag save() {

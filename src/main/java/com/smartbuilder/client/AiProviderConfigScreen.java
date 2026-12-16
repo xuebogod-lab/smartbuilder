@@ -48,11 +48,12 @@ public final class AiProviderConfigScreen extends Screen {
     private Button modelButton;
     private Button effortButton;
 
-    private AiProviderConfigScreen(Screen parent) {
+    public AiProviderConfigScreen(Screen parent) {
         super(Component.translatable(PREFIX + "title"));
         this.parent = parent;
     }
 
+// @neo
     public static Screen configSection(ConfigurationScreen parent, ModConfig.Type type, ModConfig config, Component title) {
         if (type != ModConfig.Type.CLIENT) return new ConfigurationSectionScreen(parent, type, config, title);
         return new ConfigurationSectionScreen(parent, type, config, title) {
@@ -66,6 +67,8 @@ public final class AiProviderConfigScreen extends Screen {
         };
     }
 
+// @forge
+// @end
     @Override
     protected void init() {
         panelWidth = Math.min(374, width - 24);

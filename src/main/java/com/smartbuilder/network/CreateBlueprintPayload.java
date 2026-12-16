@@ -15,6 +15,7 @@ import net.neoforged.neoforge.network.handling.IPayloadContext;
 
 public record CreateBlueprintPayload(BlueprintData blueprint) implements CustomPacketPayload {
 
+// @neo
     public static final Type<CreateBlueprintPayload> TYPE =
             new Type<>(ResourceLocation.fromNamespaceAndPath(SmartBuilderMod.MODID, "create_blueprint"));
 
@@ -26,6 +27,8 @@ public record CreateBlueprintPayload(BlueprintData blueprint) implements CustomP
         return TYPE;
     }
 
+// @forge
+// @end
     public static void handleOnServer(CreateBlueprintPayload payload, IPayloadContext context) {
         context.enqueueWork(() -> {
             if (!(context.player() instanceof ServerPlayer player)) {
