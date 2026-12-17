@@ -3,6 +3,7 @@ package com.smartbuilder.item;
 import com.smartbuilder.SmartBuilderMod;
 import com.smartbuilder.data.BlockStateUtil;
 import com.smartbuilder.data.BlueprintData;
+import com.smartbuilder.platform.PlatformBridge;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.item.Item;
@@ -22,11 +23,11 @@ public class BlueprintItem extends Item {
     }
 
     public static BlueprintData getBlueprint(ItemStack stack) {
-        return stack.getOrDefault(SmartBuilderMod.BLUEPRINT_DATA.get(), BlueprintData.EMPTY);
+        return PlatformBridge.getBlueprint(stack);
     }
 
     public static void setBlueprint(ItemStack stack, BlueprintData data) {
-        stack.set(SmartBuilderMod.BLUEPRINT_DATA.get(), data);
+        PlatformBridge.setBlueprint(stack, data);
     }
 
     public static ItemStack createStack(BlueprintData data) {

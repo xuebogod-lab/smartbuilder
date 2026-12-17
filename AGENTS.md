@@ -1,6 +1,6 @@
 # SmartBuilder 双版本维护约定
 
-同一功能默认同步支持 Minecraft 1.20.1 Forge 47.4.28（Java 17）和 1.21.1 NeoForge 21.1.268（Java 21）。版本号只改根目录 gradle.properties 的 mod_version。
+同一功能默认同步支持 Minecraft 1.20.1 Forge 47.3.7+（Java 17）和 1.21.1 NeoForge 21.1.268（Java 21）。版本号只改根目录 gradle.properties 的 mod_version。
 
 - 建筑 Agent、脚本、预览逻辑、蓝图、材料扫描、撤销和资源只维护一份，放在 src/main/java 和 src/main/resources。共用代码采用 Java 17 语法和标准库。公共代码直接参与 NeoForge 编译。
 - 加载器入口在 neoforge1211/src/main/java 和 forge1201/src/main/java。新增物品、网络消息、事件或配置入口时，同步注册两端。Forge 网络、NBT 和分片逻辑只写在 Forge 目录。

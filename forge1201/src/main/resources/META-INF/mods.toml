@@ -9,7 +9,7 @@ description="AI-assisted voxel building, previews and blueprint printing."
 [[dependencies.smartbuilder]]
 modId="forge"
 mandatory=true
-versionRange="[47.4.28,48)"
+versionRange="[47.3.7,48)"
 ordering="NONE"
 side="BOTH"
 [[dependencies.smartbuilder]]

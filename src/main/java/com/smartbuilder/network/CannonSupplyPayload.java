@@ -2,6 +2,7 @@ package com.smartbuilder.network;
 
 import com.smartbuilder.SmartBuilderMod;
 import com.smartbuilder.block.BlueprintCannonMenu;
+import com.smartbuilder.platform.PlatformBridge;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.ByteBufCodecs;
@@ -10,7 +11,6 @@ import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.Item;
-import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 
 import java.util.List;
@@ -70,7 +70,7 @@ public record CannonSupplyPayload(int containerId, int offset, Report report) im
         do {
             int end = Math.min(offset + ROWS_PER_PACKET, shortages.size());
             var page = report.withShortages(shortages.subList(offset, end));
-            PacketDistributor.sendToPlayer(player, new CannonSupplyPayload(containerId, offset, page));
+            PlatformBridge.sendToPlayer(player, new CannonSupplyPayload(containerId, offset, page));
             offset = end;
         } while (offset < shortages.size());
     }

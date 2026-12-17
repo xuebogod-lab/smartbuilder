@@ -3,6 +3,7 @@ package com.smartbuilder.block;
 import com.smartbuilder.config.SmartBuilderConfig;
 import com.smartbuilder.network.CannonActionPayload;
 import com.smartbuilder.network.CannonSupplyPayload;
+import com.smartbuilder.platform.PlatformBridge;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.ConfirmScreen;
@@ -12,7 +13,6 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.ItemStack;
-import net.neoforged.neoforge.network.PacketDistributor;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -67,7 +67,7 @@ public class BlueprintCannonScreen extends AbstractContainerScreen<BlueprintCann
     }
 
     private void sendAction(int action) {
-        PacketDistributor.sendToServer(new CannonActionPayload(menu.blockEntity.getBlockPos(), menu.containerId, action));
+        PlatformBridge.sendToServer(new CannonActionPayload(menu.blockEntity.getBlockPos(), menu.containerId, action));
     }
 
     private void confirmUndo() {

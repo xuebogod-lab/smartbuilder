@@ -1,10 +1,10 @@
 package com.smartbuilder.item;
 
-import com.smartbuilder.SmartBuilderMod;
 import com.smartbuilder.client.ClientHooks;
 import com.smartbuilder.config.SmartBuilderConfig;
 import com.smartbuilder.data.SelectionBox;
 import com.smartbuilder.data.WandSelectionData;
+import com.smartbuilder.platform.PlatformBridge;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
@@ -28,11 +28,11 @@ public class BuilderWandItem extends Item {
     }
 
     public static WandSelectionData getSelection(ItemStack stack) {
-        return stack.getOrDefault(SmartBuilderMod.WAND_SELECTION.get(), WandSelectionData.EMPTY);
+        return PlatformBridge.getWandSelection(stack);
     }
 
     public static void setSelection(ItemStack stack, WandSelectionData data) {
-        stack.set(SmartBuilderMod.WAND_SELECTION.get(), data);
+        PlatformBridge.setWandSelection(stack, data);
     }
 
     @Override

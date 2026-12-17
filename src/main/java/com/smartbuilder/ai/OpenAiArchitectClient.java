@@ -12,13 +12,20 @@ import org.jetbrains.annotations.Nullable;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
-import java.io.InputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.io.OutputStream;
-import java.net.HttpURLConnection;
+import java.net.ConnectException;
+import java.net.NoRouteToHostException;
+import java.net.ProxySelector;
 import java.net.URI;
+import java.net.UnknownHostException;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.channels.UnresolvedAddressException;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -28,12 +35,14 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
@@ -141,11 +150,58 @@ public class OpenAiArchitectClient {
     @Nullable
     private String latestShapeJson = null;
 
-    private static final ExecutorService IO_EXECUTOR = Executors.newCachedThreadPool(r -> {
-        Thread t = new Thread(r, "SmartBuilder-AI-Worker");
-        t.setDaemon(true);
-        return t;
-    });
+    public static final String API_KEY_ENV_VAR = "SMARTBUILDER_API_KEY";
+
+    private static final ExecutorService IO_EXECUTOR = createIoExecutor();
+
+    private static final HttpClient HTTP_CLIENT = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(15))
+            .proxy(ProxySelector.getDefault())
+            .followRedirects(HttpClient.Redirect.NORMAL)
+            .executor(IO_EXECUTOR)
+            .build();
+
+    private static ExecutorService createIoExecutor() {
+        ThreadPoolExecutor executor = new ThreadPoolExecutor(
+                6, 6, 60L, TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(),
+                r -> {
+                    Thread t = new Thread(r, "SmartBuilder-AI-Worker");
+                    t.setDaemon(true);
+                    return t;
+                }
+        );
+        executor.allowCoreThreadTimeOut(true);
+        return executor;
+    }
+
+    public static String resolveApiKey(@Nullable String configuredKey) {
+        return resolveApiKey(configuredKey, System.getenv(API_KEY_ENV_VAR));
+    }
+
+    static String resolveApiKey(@Nullable String configuredKey, @Nullable String envKey) {
+        if (configuredKey != null && !configuredKey.isBlank()) {
+            return configuredKey.trim();
+        }
+        if (envKey != null && !envKey.isBlank()) {
+            return envKey.trim();
+        }
+        return "";
+    }
+
+    private static boolean isRequestStarted(Throwable error) {
+        Throwable cursor = error;
+        while (cursor != null) {
+            if (cursor instanceof ConnectException
+                    || cursor instanceof UnknownHostException
+                    || cursor instanceof NoRouteToHostException
+                    || cursor instanceof UnresolvedAddressException) {
+                return false;
+            }
+            cursor = cursor.getCause();
+        }
+        return true;
+    }
 
     public OpenAiArchitectClient(SelectionBox innerBox, boolean soloMode, boolean masterMode, String worldContextJson) {
         this.innerBox = innerBox;
@@ -609,41 +665,43 @@ public class OpenAiArchitectClient {
 
     public static CompletableFuture<ProviderCatalog> fetchProviderModels(String rawEndpoint, String rawApiKey) {
         String modelsUrl = normalizeModelsEndpoint(rawEndpoint);
-        String apiKey = rawApiKey != null ? rawApiKey.trim() : "";
+        String apiKey = resolveApiKey(rawApiKey);
         if (modelsUrl.isEmpty()) {
             return CompletableFuture.failedFuture(new IllegalStateException("API 地址为空，请先填写 API 地址"));
         }
 
         return CompletableFuture.supplyAsync(() -> {
-            HttpURLConnection conn = null;
             try {
                 SmartBuilderDebugLog.logInfo("Fetching provider models from " + modelsUrl);
-                conn = (HttpURLConnection) URI.create(modelsUrl).toURL().openConnection();
-                conn.setRequestMethod("GET");
-                conn.setConnectTimeout(15_000);
-                conn.setReadTimeout(15_000);
-                conn.setRequestProperty("Accept", "application/json");
+                HttpRequest.Builder reqBuilder = HttpRequest.newBuilder(URI.create(modelsUrl))
+                        .timeout(Duration.ofSeconds(15))
+                        .header("Accept", "application/json")
+                        .GET();
                 if (!apiKey.isEmpty()) {
-                    conn.setRequestProperty("Authorization", "Bearer " + apiKey);
+                    reqBuilder.header("Authorization", "Bearer " + apiKey);
                 }
 
-                int status = conn.getResponseCode();
+                HttpResponse<String> response = HTTP_CLIENT.send(
+                        reqBuilder.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                int status = response.statusCode();
                 if (status < 200 || status >= 300) {
-                    String errBody = readAllUtf8(conn.getErrorStream());
+                    String errBody = response.body() == null ? "" : response.body();
                     SmartBuilderDebugLog.logSection("MODELS HTTP ERROR " + status, errBody);
                     throw new RuntimeException("HTTP " + status + ": " + truncate(errBody, 160));
                 }
 
-                String body = readAllUtf8(conn.getInputStream());
+                String body = response.body() == null ? "" : response.body();
                 ProviderCatalog catalog = parseModelsResponse(modelsUrl, body);
                 PROVIDER_CATALOG_CACHE.put(modelsUrl, catalog);
                 SmartBuilderDebugLog.logInfo("Fetched " + catalog.models().size() + " models from " + modelsUrl);
                 return catalog;
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                SmartBuilderDebugLog.logError("Failed to fetch provider models", ie);
+                throw new RuntimeException("获取模型列表被中断", ie);
             } catch (Throwable t) {
                 SmartBuilderDebugLog.logError("Failed to fetch provider models", t);
                 throw (t instanceof RuntimeException re) ? re : new RuntimeException(t.getMessage(), t);
-            } finally {
-                if (conn != null) conn.disconnect();
             }
         }, IO_EXECUTOR);
     }
@@ -776,7 +834,7 @@ public class OpenAiArchitectClient {
             @Nullable Consumer<String> progressCallback, String requestConversationId
     ) {
         String rawEndpoint = SmartBuilderConfig.CLIENT.apiEndpoint.get().trim();
-        String apiKey = SmartBuilderConfig.CLIENT.apiKey.get().trim();
+        String apiKey = resolveApiKey(SmartBuilderConfig.CLIENT.apiKey.get());
         String model = SmartBuilderConfig.CLIENT.modelName.get().trim();
         String reasoningEffort = SmartBuilderConfig.CLIENT.reasoningEffort.get().trim();
         double temperature = SmartBuilderConfig.CLIENT.temperature.get();
@@ -854,51 +912,86 @@ public class OpenAiArchitectClient {
                 return request;
             }
         }
-        AtomicReference<HttpURLConnection> connection = new AtomicReference<>();
+        AtomicReference<CompletableFuture<HttpResponse<InputStream>>> httpFutureRef = new AtomicReference<>();
+        AtomicReference<InputStream> streamRef = new AtomicReference<>();
         request.whenCompleteAsync((result, failure) -> {
             if (request.isCancelled()) {
-                HttpURLConnection active = connection.get();
-                if (active != null) active.disconnect();
+                CompletableFuture<HttpResponse<InputStream>> inFlight = httpFutureRef.getAndSet(null);
+                if (inFlight != null) inFlight.cancel(true);
+                InputStream active = streamRef.getAndSet(null);
+                if (active != null) {
+                    try {
+                        active.close();
+                    } catch (IOException ignored) {
+                    }
+                }
             }
         }, IO_EXECUTOR);
         CompletableFuture.supplyAsync(() -> {
-            HttpURLConnection conn = null;
             boolean requestStarted = false;
+            InputStream responseStream = null;
             try {
                 if (request.isCancelled()) throw new CancellationException();
-                SmartBuilderDebugLog.logInfo("Opening HTTP/1.1 streaming connection to " + endpoint + " (payload " + bodyBytes.length + " bytes, timeout " + effectiveTimeoutSec + "s)");
-                conn = (HttpURLConnection) URI.create(endpoint).toURL().openConnection();
-                connection.set(conn);
-                if (request.isCancelled()) throw new CancellationException();
-                conn.setRequestMethod("POST");
-                conn.setConnectTimeout(15_000);
-                conn.setReadTimeout(effectiveTimeoutSec * 1000);
-                conn.setDoOutput(true);
-                conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
-                conn.setRequestProperty("Accept", "text/event-stream, application/json");
-                conn.setRequestProperty("X-Conversation-Id", requestConversationId);
+                SmartBuilderDebugLog.logInfo("Opening streaming HttpClient connection to " + endpoint + " (payload " + bodyBytes.length + " bytes, timeout " + effectiveTimeoutSec + "s)");
+                HttpRequest.Builder reqBuilder = HttpRequest.newBuilder(URI.create(endpoint))
+                        .timeout(Duration.ofSeconds(effectiveTimeoutSec))
+                        .header("Content-Type", "application/json; charset=UTF-8")
+                        .header("Accept", "text/event-stream, application/json")
+                        .header("X-Conversation-Id", requestConversationId)
+                        .POST(HttpRequest.BodyPublishers.ofByteArray(bodyBytes));
                 if (!apiKey.isEmpty()) {
-                    conn.setRequestProperty("Authorization", "Bearer " + apiKey);
+                    reqBuilder.header("Authorization", "Bearer " + apiKey);
                 }
 
-                try (OutputStream os = conn.getOutputStream()) {
-                    requestStarted = true;
-                    os.write(bodyBytes);
-                    os.flush();
+                CompletableFuture<HttpResponse<InputStream>> httpFuture =
+                        HTTP_CLIENT.sendAsync(reqBuilder.build(), HttpResponse.BodyHandlers.ofInputStream());
+                httpFutureRef.set(httpFuture);
+                if (request.isCancelled()) {
+                    httpFuture.cancel(true);
+                    throw new CancellationException();
                 }
 
-                int status = conn.getResponseCode();
+                HttpResponse<InputStream> response;
+                try {
+                    response = httpFuture.get();
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    if (request.isCancelled()) throw new CancellationException();
+                    throw new ConnectionFailure(new IOException("HTTP request interrupted", ie), true);
+                } catch (ExecutionException ee) {
+                    Throwable cause = ee.getCause() != null ? ee.getCause() : ee;
+                    if (cause instanceof IOException io) {
+                        throw new ConnectionFailure(io, isRequestStarted(io));
+                    }
+                    if (cause instanceof CancellationException ce) {
+                        throw ce;
+                    }
+                    if (cause instanceof RuntimeException re) {
+                        throw re;
+                    }
+                    throw new RuntimeException(cause.getMessage(), cause);
+                }
+                requestStarted = true;
+                responseStream = response.body();
+                streamRef.set(responseStream);
+                if (request.isCancelled()) throw new CancellationException();
+
+                int status = response.statusCode();
                 SmartBuilderDebugLog.logInfo("Received HTTP status: " + status);
 
                 if (status < 200 || status >= 300) {
                     String errBody;
                     try {
-                        errBody = readAllUtf8(conn.getErrorStream());
+                        errBody = readAllUtf8(responseStream);
                     } catch (IOException error) {
                         errBody = error.getMessage() == null ? "Unable to read error response" : error.getMessage();
+                    } finally {
+                        responseStream = null;
+                        streamRef.set(null);
                     }
                     SmartBuilderDebugLog.logSection("HTTP ERROR " + status, errBody);
-                    throw new HttpFailure(status, conn.getHeaderField("Retry-After"), errBody);
+                    String retryAfter = response.headers().firstValue("Retry-After").orElse(null);
+                    throw new HttpFailure(status, retryAfter, errBody);
                 }
 
                 report(progressCallback, "[STREAM]已连接服务器 (HTTP 200)，等待模型输出...");
@@ -913,9 +1006,10 @@ public class OpenAiArchitectClient {
                 int completionTokens = 0;
                 long lastReportMs = System.currentTimeMillis();
 
-                try (BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                try (BufferedReader reader = new BufferedReader(new InputStreamReader(responseStream, StandardCharsets.UTF_8))) {
                     String line;
                     while ((line = reader.readLine()) != null) {
+                        if (request.isCancelled()) throw new CancellationException();
                         String trimmed = line.trim();
                         if (trimmed.isEmpty()) continue;
 
@@ -1035,12 +1129,16 @@ public class OpenAiArchitectClient {
                 return new LlmCallResult(msgContent, promptTokens, completionTokens, usageReported, elapsedMs);
             } catch (Throwable t) {
                 if (!request.isCancelled()) SmartBuilderDebugLog.logError("HTTP request failed", t);
-                if (t instanceof IOException io) throw new ConnectionFailure(io, requestStarted);
+                if (t instanceof IOException io) throw new ConnectionFailure(io, requestStarted || isRequestStarted(io));
                 throw (t instanceof RuntimeException re) ? re : new RuntimeException(t.getMessage(), t);
             } finally {
-                if (conn != null) {
-                    connection.compareAndSet(conn, null);
-                    conn.disconnect();
+                httpFutureRef.set(null);
+                InputStream remaining = streamRef.getAndSet(null);
+                if (remaining != null) {
+                    try {
+                        remaining.close();
+                    } catch (IOException ignored) {
+                    }
                 }
             }
         }, IO_EXECUTOR).whenComplete((result, failure) -> {

@@ -19,17 +19,14 @@ def adapt = tasks.register('prepareSharedJava', Sync) {
                 if (section == 1) return null
                 if (s.startsWith('//|')) s = s.substring(3)
                 if (s.startsWith('import ') && ['net.minecraft.network.codec.', 'net.minecraft.network.protocol.common.custom.', 'RegistryFriendlyByteBuf;', 'net.neoforged.neoforge.client.gui.ConfigurationScreen', 'net.neoforged.neoforge.capabilities.Capabilities;'].any { s.contains(it) }) return null
-                s = s.replace('net.neoforged.neoforge.network.PacketDistributor','com.smartbuilder.network.ForgeNetwork')
-                    .replace('net.neoforged.neoforge.network.handling.IPayloadContext','com.smartbuilder.network.ForgeNetwork.Context')
+                s = s.replace('net.neoforged.neoforge.network.handling.IPayloadContext','com.smartbuilder.network.ForgeNetwork.Context')
                     .replace('net.neoforged.neoforge.', 'net.minecraftforge.').replace('net.neoforged.', 'net.minecraftforge.')
-                    .replace('ModConfigSpec', 'ForgeConfigSpec').replace('PacketDistributor.', 'ForgeNetwork.')
+                    .replace('ModConfigSpec', 'ForgeConfigSpec')
                     .replace(' implements CustomPacketPayload', '').replace('IPayloadContext context', 'Context context')
                     .replace('ResourceLocation.fromNamespaceAndPath(', 'new ResourceLocation(').replace('ResourceLocation.parse(', 'new ResourceLocation(').replace('ResourceLocation.withDefaultNamespace(', 'new ResourceLocation(')
                     .replace('/tags/block/', '/tags/blocks/').replace('TransparentBlock','GlassBlock')
-                    .replace('NbtIo.writeCompressed(root, outputPath)', 'NbtIo.writeCompressed(root, outputPath.toFile())')
                     .replace('Item.TooltipContext context', 'net.minecraft.world.level.BlockGetter context').replace('TooltipContext context', 'net.minecraft.world.level.Level context')
                     .replace('protected InteractionResult useWithoutItem(', 'public InteractionResult use(').replace('Player player, BlockHitResult hit)', 'Player player, net.minecraft.world.InteractionHand hand, BlockHitResult hit)')
-                    .replace('player.openMenu(cannon, pos);', 'net.minecraftforge.network.NetworkHooks.openScreen((net.minecraft.server.level.ServerPlayer) player, cannon, pos);')
                     .replace('protected void onRemove(', 'public void onRemove(').replace('SoundEvents.GENERIC_EXPLODE.value()', 'SoundEvents.GENERIC_EXPLODE')
                     .replace('saveWithFullMetadata(level.registryAccess())', 'saveWithFullMetadata()').replace(', HolderLookup.Provider registries', '').replace('getUpdateTag(HolderLookup.Provider registries)', 'getUpdateTag()')
                     .replace('super.saveAdditional(tag, registries)', 'super.saveAdditional(tag)').replace('serializeNBT(registries)', 'serializeNBT()').replace('deserializeNBT(registries, ', 'deserializeNBT(')
@@ -43,11 +40,6 @@ def adapt = tasks.register('prepareSharedJava', Sync) {
                     .replace('try (BufferBuilder buffer = new BufferBuilder(1 << 20)) {','try { BufferBuilder buffer = new BufferBuilder(1 << 20);')
                     .replace('modelView.pushMatrix()', 'modelView.pushPose()').replace('modelView.popMatrix()', 'modelView.popPose()').replace('modelView.identity()', 'modelView.setIdentity()')
                 if (s.contains('.addVertex(')) s = s.replaceAll(/\.addVertex\((pose\.last\(\)|pose|last), /, '.vertex($1.pose(), ').replace('.setColor(','.color(').replaceAll(/\.setNormal\((pose|last), /, '.normal($1.normal(), ').replace(');', ').endVertex();')
-                s = s.replace('stack.getOrDefault(SmartBuilderMod.BLUEPRINT_DATA.get(), BlueprintData.EMPTY)', 'ForgeItemData.blueprint(stack)')
-                ['BLUEPRINT_DATA':'BlueprintData','WAND_SELECTION':'WandSelectionData','MASTER_WAND_DATA':'MasterWandData'].each { name, type ->
-                    s = s.replace("stack.getOrDefault(SmartBuilderMod.${name}.get(), ", "ForgeItemData.read(stack, \"${name}\", ${type}.CODEC, ")
-                         .replace("stack.set(SmartBuilderMod.${name}.get(), data)", "ForgeItemData.write(stack, \"${name}\", ${type}.CODEC, data)")
-                }
                 return s
             }
         }

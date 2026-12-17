@@ -253,6 +253,30 @@ public class PonderSessionState {
         return activeSession;
     }
 
+    public static void clearActiveSession() {
+        PonderSessionState session = activeSession;
+        if (session == null) {
+            return;
+        }
+        activeSession = null;
+        session.uiRefreshListener = null;
+        session.pendingTurn = null;
+        session.aiClient.cancelRequests();
+        session.cancelMasterRun();
+        session.isThinking = false;
+        session.loadingProject = false;
+        session.lastLineWasStream = false;
+        session.activeModuleStatus = "";
+        session.undoStack.clear();
+        session.chatLog.clear();
+        session.currentPalette.clear();
+        session.currentShape = null;
+        session.compiledMasterBlocks = null;
+        session.acceptedBlocksForDraftPreview = null;
+        session.acceptedProject = null;
+        SmartBuilderDebugLog.logInfo("Ponder session cleared on world disconnect.");
+    }
+
     public void setUiRefreshListener(@Nullable Runnable listener) {
         this.uiRefreshListener = listener;
     }

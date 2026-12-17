@@ -1,13 +1,13 @@
 package com.smartbuilder.ai;
 
 import com.smartbuilder.data.SelectionBox;
+import com.smartbuilder.platform.PlatformBridge;
 import net.minecraft.SharedConstants;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.LongArrayTag;
-import net.minecraft.nbt.NbtIo;
 import net.minecraft.nbt.NbtUtils;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
@@ -150,7 +150,7 @@ public final class LitematicExporter {
         root.put("Metadata", metadata);
         root.put("Regions", regions);
 
-        NbtIo.writeCompressed(root, outputPath);
+        PlatformBridge.writeCompressedNbt(root, outputPath);
         return new ExportResult(outputPath, nonAirCount, palette.size());
     }
 

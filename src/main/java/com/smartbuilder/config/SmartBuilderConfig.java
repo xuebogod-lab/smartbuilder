@@ -43,7 +43,7 @@ public class SmartBuilderConfig {
                     .define("apiEndpoint", "https://api.openai.com/v1/chat/completions");
 
             apiKey = builder
-                    .comment("API key for the AI provider (leave empty for local Ollama if not required)")
+                    .comment("API key for the AI provider (leave empty to fall back to the SMARTBUILDER_API_KEY environment variable, or for local Ollama if not required)")
                     .define("apiKey", "");
 
             modelName = builder

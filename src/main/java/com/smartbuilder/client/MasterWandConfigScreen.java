@@ -5,6 +5,7 @@ import com.smartbuilder.data.MasterWandData;
 import com.smartbuilder.data.SelectionBox;
 import com.smartbuilder.item.MasterBuilderWandItem;
 import com.smartbuilder.network.SaveMasterWandPayload;
+import com.smartbuilder.platform.PlatformBridge;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
@@ -15,7 +16,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.ItemStack;
-import net.neoforged.neoforge.network.PacketDistributor;
 
 /**
  * Page 1 of the Master Builder Wand 2-Page UI:
@@ -184,7 +184,7 @@ public class MasterWandConfigScreen extends Screen {
                 MasterBuilderWandItem.setData(held, updated);
             }
         }
-        PacketDistributor.sendToServer(new SaveMasterWandPayload(wandHand == InteractionHand.MAIN_HAND, updated));
+        PlatformBridge.sendToServer(new SaveMasterWandPayload(wandHand == InteractionHand.MAIN_HAND, updated));
         return updated;
     }
 

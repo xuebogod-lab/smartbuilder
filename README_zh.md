@@ -19,13 +19,15 @@
 
 ## 下载与安装
 
-SmartBuilder **v1.3.0** 支持 **Minecraft 1.20.1 / Forge 47.4.28（Java 17）** 和 **Minecraft 1.21.1 / NeoForge 21.1.268（Java 21）**。只安装与游戏和加载器匹配的一个 JAR，无需额外前置模组。
+SmartBuilder **v1.3.2** 支持 **Minecraft 1.20.1 / Forge 47.3.7+（Java 17）** 和 **Minecraft 1.21.1 / NeoForge 21.1.268（Java 21）**。只安装与游戏和加载器匹配的一个 JAR，无需额外前置模组。
 
-1. 下载 [smartbuilder-1.3.0.jar](https://github.com/xuebogod-lab/smartbuilder/releases/download/v1.3.0/smartbuilder-1.3.0.jar)。
+1. 下载与你加载器对应的 JAR：
+   - NeoForge 1.21.1：[smartbuilder-neoforge-1.21.1-1.3.2.jar](https://github.com/xuebogod-lab/smartbuilder/releases/download/v1.3.2/smartbuilder-neoforge-1.21.1-1.3.2.jar)
+   - Forge 1.20.1：[smartbuilder-forge-1.20.1-1.3.2.jar](https://github.com/xuebogod-lab/smartbuilder/releases/download/v1.3.2/smartbuilder-forge-1.20.1-1.3.2.jar)
 2. 将 JAR 放入 Minecraft 实例的 `mods` 文件夹。升级时先移除旧版 SmartBuilder JAR。
-3. 启动游戏并[配置 AI 接口](#ai-接口配置)。多人联机时，客户端和服务端都需要更新到 v1.3.0。
+3. 启动游戏并[配置 AI 接口](#ai-接口配置)。多人联机时，客户端和服务端都需要更新到 v1.3.2。
 
-[查看正式版更新说明](https://github.com/xuebogod-lab/smartbuilder/releases/tag/v1.3.0)
+[查看正式版更新说明](https://github.com/xuebogod-lab/smartbuilder/releases/tag/v1.3.2)
 
 ---
 

@@ -12,7 +12,9 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -43,6 +45,12 @@ public record BlueprintData(
             return origin.offset(dx, dy, dz);
         }
     }
+
+    public static final int MAX_TITLE_LENGTH = 128;
+    public static final int MAX_PALETTE_SIZE = 65_536;
+    public static final int MAX_CHANGES = 2_000_000;
+    public static final int MAX_DECOMPRESSED_BYTES = 32 * 1024 * 1024;
+    public static final int MAX_STATE_STRING_LENGTH = 512;
 
     public static final BlueprintData EMPTY = new BlueprintData(
             "Empty Blueprint",
@@ -86,7 +94,7 @@ public record BlueprintData(
 
 // @neo
     public static final StreamCodec<ByteBuf, BlueprintData> STREAM_CODEC = StreamCodec.composite(
-            ByteBufCodecs.STRING_UTF8, BlueprintData::title,
+            ByteBufCodecs.stringUtf8(MAX_TITLE_LENGTH), BlueprintData::title,
             BlockPos.STREAM_CODEC, BlueprintData::origin,
             ByteBufCodecs.VAR_INT, BlueprintData::sizeX,
             ByteBufCodecs.VAR_INT, BlueprintData::sizeY,
@@ -104,7 +112,7 @@ public record BlueprintData(
 
     // ==================== Compact Palette + GZIP Codec Helpers ====================
 
-    private static byte[] packChanges(List<BlockChange> changes) {
+    static byte[] packChanges(List<BlockChange> changes) {
         if (changes == null || changes.isEmpty()) {
             return new byte[0];
         }
@@ -146,32 +154,76 @@ public record BlueprintData(
         }
     }
 
-    private static List<BlockChange> unpackChanges(byte[] packed) {
+    static List<BlockChange> unpackChanges(byte[] packed) {
         if (packed == null || packed.length == 0) {
             return List.of();
         }
         try (ByteArrayInputStream bais = new ByteArrayInputStream(packed);
              GZIPInputStream gzip = new GZIPInputStream(bais);
-             DataInputStream dis = new DataInputStream(gzip)) {
+             BoundedInputStream bounded = new BoundedInputStream(gzip, MAX_DECOMPRESSED_BYTES);
+             DataInputStream dis = new DataInputStream(bounded)) {
 
             int palSize = readVarInt(dis);
-            List<String> palette = new ArrayList<>(palSize);
+            if (palSize < 0 || palSize > MAX_PALETTE_SIZE) {
+                throw new IOException("BlueprintData palette size out of bounds: " + palSize);
+            }
+            List<String> palette = new ArrayList<>(Math.min(palSize, 4096));
             for (int i = 0; i < palSize; i++) {
-                palette.add(dis.readUTF());
+                String state = dis.readUTF();
+                if (state.length() > MAX_STATE_STRING_LENGTH) {
+                    throw new IOException("BlueprintData block state exceeds max length: " + state.length());
+                }
+                palette.add(state);
             }
             int count = readVarInt(dis);
-            List<BlockChange> result = new ArrayList<>(count);
+            if (count < 0 || count > MAX_CHANGES) {
+                throw new IOException("BlueprintData change count out of bounds: " + count);
+            }
+            List<BlockChange> result = new ArrayList<>(Math.min(count, 4096));
             for (int i = 0; i < count; i++) {
                 int dx = readZigZagVarInt(dis);
                 int dy = readZigZagVarInt(dis);
                 int dz = readZigZagVarInt(dis);
                 int pid = readVarInt(dis);
-                String state = (pid >= 0 && pid < palette.size()) ? palette.get(pid) : "minecraft:air";
-                result.add(new BlockChange(dx, dy, dz, state));
+                if (pid < 0 || pid >= palette.size()) {
+                    throw new IOException("BlueprintData palette index out of bounds: " + pid);
+                }
+                result.add(new BlockChange(dx, dy, dz, palette.get(pid)));
             }
             return result;
         } catch (IOException e) {
             throw new RuntimeException("Failed to decompress BlueprintData", e);
+        }
+    }
+
+    private static final class BoundedInputStream extends FilterInputStream {
+        private final long maxBytes;
+        private long readBytes;
+
+        BoundedInputStream(InputStream in, long maxBytes) {
+            super(in);
+            this.maxBytes = maxBytes;
+        }
+
+        @Override
+        public int read() throws IOException {
+            int b = super.read();
+            if (b != -1 && ++readBytes > maxBytes) {
+                throw new IOException("Decompressed BlueprintData exceeds " + maxBytes + " bytes");
+            }
+            return b;
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            int n = super.read(b, off, len);
+            if (n > 0) {
+                readBytes += n;
+                if (readBytes > maxBytes) {
+                    throw new IOException("Decompressed BlueprintData exceeds " + maxBytes + " bytes");
+                }
+            }
+            return n;
         }
     }
 

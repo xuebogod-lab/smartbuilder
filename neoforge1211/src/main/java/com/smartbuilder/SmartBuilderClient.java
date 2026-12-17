@@ -4,21 +4,23 @@ import com.smartbuilder.ai.BlockSurfaceColorIndex;
 import com.smartbuilder.block.BlueprintCannonScreen;
 import com.smartbuilder.client.AiProviderConfigScreen;
 import com.smartbuilder.client.ClientBlockTextureSampler;
+import com.smartbuilder.client.PonderSessionState;
 import com.smartbuilder.client.SelectionRenderer;
 import com.smartbuilder.item.BuilderWandItem;
 import com.smartbuilder.network.ToggleWandStylePayload;
+import com.smartbuilder.platform.PlatformBridge;
 import net.minecraft.server.packs.resources.ResourceManagerReloadListener;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.common.Mod;
+import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.RegisterClientReloadListenersEvent;
 import net.neoforged.neoforge.client.event.RegisterMenuScreensEvent;
 import net.neoforged.neoforge.client.gui.ConfigurationScreen;
 import net.neoforged.neoforge.client.gui.IConfigScreenFactory;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
-import net.neoforged.neoforge.network.PacketDistributor;
 
 @Mod(value = SmartBuilderMod.MODID, dist = Dist.CLIENT)
 public class SmartBuilderClient {
@@ -28,6 +30,7 @@ public class SmartBuilderClient {
         modEventBus.addListener(this::registerReloadListeners);
         NeoForge.EVENT_BUS.addListener(SelectionRenderer::onRenderLevelStage);
         NeoForge.EVENT_BUS.addListener(this::onLeftClickEmpty);
+        NeoForge.EVENT_BUS.addListener((ClientPlayerNetworkEvent.LoggingOut event) -> PonderSessionState.clearActiveSession());
 
         // Enable the "Config" button in Minecraft's Mods menu
         modContainer.registerExtensionPoint(IConfigScreenFactory.class, (container, parent) ->
@@ -42,7 +45,7 @@ public class SmartBuilderClient {
 
     private void onLeftClickEmpty(PlayerInteractEvent.LeftClickEmpty event) {
         if (event.getEntity().isShiftKeyDown() && event.getItemStack().getItem() instanceof BuilderWandItem) {
-            PacketDistributor.sendToServer(new ToggleWandStylePayload());
+            PlatformBridge.sendToServer(new ToggleWandStylePayload());
         }
     }
 

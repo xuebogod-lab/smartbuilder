@@ -39,7 +39,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
-import net.neoforged.neoforge.network.PacketDistributor;
+import com.smartbuilder.platform.PlatformBridge;
 import org.jetbrains.annotations.Nullable;
 import org.joml.Vector3f;
 import org.lwjgl.glfw.GLFW;
@@ -979,7 +979,7 @@ public class PonderPreviewScreen extends Screen {
             session.chatLog.add(Component.translatable("screen.smartbuilder.ponder.no_diff").withStyle(ChatFormatting.YELLOW));
             return;
         }
-        PacketDistributor.sendToServer(new CreateBlueprintPayload(data));
+        PlatformBridge.sendToServer(new CreateBlueprintPayload(data));
         this.onClose();
     }
 

@@ -1,8 +1,8 @@
 package com.smartbuilder.item;
 
-import com.smartbuilder.SmartBuilderMod;
 import com.smartbuilder.client.ClientHooks;
 import com.smartbuilder.data.MasterWandData;
+import com.smartbuilder.platform.PlatformBridge;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
@@ -30,11 +30,11 @@ public class MasterBuilderWandItem extends Item {
     }
 
     public static MasterWandData getData(ItemStack stack) {
-        return stack.getOrDefault(SmartBuilderMod.MASTER_WAND_DATA.get(), MasterWandData.DEFAULT);
+        return PlatformBridge.getMasterWandData(stack);
     }
 
     public static void setData(ItemStack stack, MasterWandData data) {
-        stack.set(SmartBuilderMod.MASTER_WAND_DATA.get(), data);
+        PlatformBridge.setMasterWandData(stack, data);
     }
 
     @Override

@@ -19,7 +19,9 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -30,11 +32,21 @@ import java.util.function.Supplier;
  */
 public final class MasterArchitectAgent {
 
-    private static final ExecutorService AGENT_EXECUTOR = Executors.newCachedThreadPool(r -> {
-        Thread t = new Thread(r, "SmartBuilder-MasterAgent");
-        t.setDaemon(true);
-        return t;
-    });
+    private static final ExecutorService AGENT_EXECUTOR = createAgentExecutor();
+
+    private static ExecutorService createAgentExecutor() {
+        ThreadPoolExecutor executor = new ThreadPoolExecutor(
+                4, 4, 60L, TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(),
+                r -> {
+                    Thread t = new Thread(r, "SmartBuilder-MasterAgent");
+                    t.setDaemon(true);
+                    return t;
+                }
+        );
+        executor.allowCoreThreadTimeOut(true);
+        return executor;
+    }
 
     public record ActiveTask(
             String taskId,

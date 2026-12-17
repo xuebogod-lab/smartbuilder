@@ -2,6 +2,30 @@
 
 All notable changes to **SmartBuilder** will be documented in this file.
 
+## [1.3.2] - 2026-12-17
+
+同时支持 **Minecraft 1.20.1 / Forge 47.3.7+（Java 17）** 与 **Minecraft 1.21.1 / NeoForge 21.1.268（Java 21）**。请只安装对应版本的一个 JAR：`smartbuilder-forge-1.20.1-1.3.2.jar` 或 `smartbuilder-neoforge-1.21.1-1.3.2.jar`。
+
+### 双加载器支持、架构加固与稳定性更新
+
+- **Forge 1.20.1 + NeoForge 1.21.1 双端支持**：基于共享源码构建双端发行包，Forge 1.20.1 最低版本要求下调至 **Forge 47.3.7+**（兼容主流 1.20.1 整合包）。
+- **大师模式视觉审查与重试优化**：新增正交视图投影审查、参考图对照与批量机位截图；限流请求支持原地退避重试并压缩 Ponder 上传截图。
+- **联机安全与解压保护**：蓝图数据解压加入 32 MiB 字节上限及调色板/变更数/索引越界校验；服务端创建蓝图新增权杖持有、体积/坐标范围校验与发包冷却限流。
+- **创造蓝图大炮防护**：创造大炮补齐世界高度、世界边界与已加载区块检查，加入单 tick 扫描上限并复用方块状态缓存。
+- **客户端会话与 HTTP 引擎升级**：退出世界时自动取消在途 AI 任务并清理 `PonderSessionState`；AI 客户端升级为共享 JDK `HttpClient`（支持连接复用、系统代理与取消中断），线程池改为有界守护线程池，并支持通过 `SMARTBUILDER_API_KEY` 环境变量回退读取密钥。
+- **加载器适配层整理**：抽取薄层 `PlatformBridge` 统一两端菜单、NBT 压缩导出、物品数据与发包调用，精简共享源码构建期替换规则。
+
+### English
+
+Supports **Minecraft 1.20.1 / Forge 47.3.7+ (Java 17)** and **Minecraft 1.21.1 / NeoForge 21.1.268 (Java 21)**. Install only the JAR matching your loader: `smartbuilder-forge-1.20.1-1.3.2.jar` or `smartbuilder-neoforge-1.21.1-1.3.2.jar`.
+
+- **Dual-Loader Releases**: Built from shared sources for both Forge 1.20.1 (minimum lowered to **Forge 47.3.7+**) and NeoForge 1.21.1.
+- **Master Architect Visual Review & Retries**: Added orthographic build projection review, reference comparison, batched camera views, in-place rate-limit retries, and compressed Ponder image uploads.
+- **Multiplayer & Decompression Hardening**: Enforced 32 MiB decompressed stream cap plus palette/change/index bounds in `BlueprintData`, and server-side wand possession, volume/bounds, title length, and per-player cooldown validation in `CreateBlueprintPayload`.
+- **Creative Blueprint Cannon Guardrails**: Added world height, world border, loaded-chunk, and per-tick scan-batch guards with cached target block state parsing.
+- **Session Cleanup & HTTP Client Upgrade**: Automatically cancels active AI tasks and clears `PonderSessionState` on world disconnect; upgraded `OpenAiArchitectClient` to shared JDK `HttpClient` with bounded daemon thread pools and `SMARTBUILDER_API_KEY` environment variable fallback.
+- **Loader Adapter Cleanup**: Introduced a thin `PlatformBridge` across NeoForge and Forge to replace brittle build-time text substitutions for menus, compressed NBT export, item data, and networking.
+
 ## [1.3.0] - 2026-12-12
 
 适用于 **Minecraft 1.21.1 / NeoForge 21.1.268**。升级时请先移除旧版或测试版 JAR，再安装 `smartbuilder-1.3.0.jar`。

@@ -25,6 +25,7 @@ import net.minecraft.world.level.material.MapColor;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.common.extensions.IForgeMenuType;
 import net.minecraftforge.event.entity.player.PlayerInteractEvent;
+import net.minecraftforge.fml.ModLoadingContext;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.fml.config.ModConfig;
 import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
@@ -124,20 +125,21 @@ public class SmartBuilderMod {
                     .build()
     );
 
-    public SmartBuilderMod(FMLJavaModLoadingContext modContainer) {
-        var modEventBus = modContainer.getModEventBus();
+    @SuppressWarnings("removal")
+    public SmartBuilderMod() {
+        var modEventBus = FMLJavaModLoadingContext.get().getModEventBus();
         BLOCKS.register(modEventBus);
         ITEMS.register(modEventBus);
         BLOCK_ENTITIES.register(modEventBus);
         MENUS.register(modEventBus);
         CREATIVE_TABS.register(modEventBus);
 
-        modContainer.registerConfig(ModConfig.Type.CLIENT, SmartBuilderConfig.CLIENT_SPEC);
-        modContainer.registerConfig(ModConfig.Type.COMMON, SmartBuilderConfig.COMMON_SPEC);
+        ModLoadingContext.get().registerConfig(ModConfig.Type.CLIENT, SmartBuilderConfig.CLIENT_SPEC);
+        ModLoadingContext.get().registerConfig(ModConfig.Type.COMMON, SmartBuilderConfig.COMMON_SPEC);
 
         ForgeNetwork.register();
         MinecraftForge.EVENT_BUS.addListener(this::onLeftClickBlock);
-        if (net.minecraftforge.fml.loading.FMLEnvironment.dist.isClient()) SmartBuilderClient.init(modContainer);
+        if (net.minecraftforge.fml.loading.FMLEnvironment.dist.isClient()) SmartBuilderClient.init(modEventBus);
     }
 
     private void onLeftClickBlock(PlayerInteractEvent.LeftClickBlock event) {

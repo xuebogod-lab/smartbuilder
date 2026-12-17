@@ -7,6 +7,7 @@ import com.smartbuilder.data.BlueprintData;
 import com.smartbuilder.item.BlueprintItem;
 import com.smartbuilder.network.CannonProjectilePayload;
 import com.smartbuilder.network.CannonSupplyPayload;
+import com.smartbuilder.platform.PlatformBridge;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -40,7 +41,6 @@ import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.neoforged.neoforge.items.IItemHandler;
 import net.neoforged.neoforge.items.ItemStackHandler;
-import net.neoforged.neoforge.network.PacketDistributor;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.HashMap;
@@ -242,17 +242,25 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
         if (creative) {
             int batchLimit = Math.max(1, SmartBuilderConfig.COMMON.creativeCannonBlocksPerTick.get());
             int placedThisTick = 0;
+            int scanned = 0;
             BlockPos lastPlacedPos = null;
             BlockState lastPlacedState = null;
 
-            while (placedThisTick < batchLimit && be.currentIndex < bp.changes().size()) {
+            while (placedThisTick < batchLimit && scanned < SCAN_BATCH && be.currentIndex < bp.changes().size()) {
+                scanned++;
                 BlueprintData.BlockChange change = bp.changes().get(be.currentIndex);
                 BlockPos targetPos = change.worldPos(bp.origin());
-                BlockState targetState = BlockStateUtil.parseOrAir(change.blockState());
+                if (!level.isInWorldBounds(targetPos) || !level.getWorldBorder().isWithinBounds(targetPos)
+                        || !level.hasChunkAt(targetPos) || level.isDebug()) {
+                    be.pauseAt(STATUS_BLOCKED, Items.AIR);
+                    return;
+                }
+                BlockState targetState = be.targetState(change);
                 BlockState existing = level.getBlockState(targetPos);
 
                 if (existing.equals(targetState)) {
                     be.currentIndex++;
+                    be.setChanged();
                     continue;
                 }
 
@@ -275,7 +283,7 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
                     }
                 }
                 if (level instanceof ServerLevel serverLevel) {
-                    PacketDistributor.sendToPlayersTrackingChunk(
+                    PlatformBridge.sendToPlayersTrackingChunk(
                             serverLevel,
                             serverLevel.getChunkAt(pos).getPos(),
                             new CannonProjectilePayload(pos, lastPlacedPos)
@@ -365,7 +373,7 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
                         SoundSource.BLOCKS, 0.6f, 1.0f);
             }
             if (level instanceof ServerLevel serverLevel) {
-                PacketDistributor.sendToPlayersTrackingChunk(serverLevel, serverLevel.getChunkAt(worldPosition).getPos(),
+                PlatformBridge.sendToPlayersTrackingChunk(serverLevel, serverLevel.getChunkAt(worldPosition).getPos(),
                         new CannonProjectilePayload(worldPosition, targetPos));
             }
             break;

@@ -19,13 +19,15 @@
 
 ## Download and install
 
-SmartBuilder **v1.3.0** supports **Minecraft 1.20.1 / Forge 47.4.28 (Java 17)** and **Minecraft 1.21.1 / NeoForge 21.1.268 (Java 21)**. Install only the jar matching your game and loader. No additional mods are required.
+SmartBuilder **v1.3.2** supports **Minecraft 1.20.1 / Forge 47.3.7+ (Java 17)** and **Minecraft 1.21.1 / NeoForge 21.1.268 (Java 21)**. Install only the jar matching your game and loader. No additional mods are required.
 
-1. Download [smartbuilder-1.3.0.jar](https://github.com/xuebogod-lab/smartbuilder/releases/download/v1.3.0/smartbuilder-1.3.0.jar).
+1. Download the JAR matching your loader:
+   - NeoForge 1.21.1: [smartbuilder-neoforge-1.21.1-1.3.2.jar](https://github.com/xuebogod-lab/smartbuilder/releases/download/v1.3.2/smartbuilder-neoforge-1.21.1-1.3.2.jar)
+   - Forge 1.20.1: [smartbuilder-forge-1.20.1-1.3.2.jar](https://github.com/xuebogod-lab/smartbuilder/releases/download/v1.3.2/smartbuilder-forge-1.20.1-1.3.2.jar)
 2. Put the JAR in your Minecraft instance's `mods` folder. If you are upgrading, remove the previous SmartBuilder JAR first.
-3. Launch the game and [configure your AI endpoint](#ai-configuration). For multiplayer, update both the client and the server to v1.3.0.
+3. Launch the game and [configure your AI endpoint](#ai-configuration). For multiplayer, update both the client and the server to v1.3.2.
 
-[Release notes](https://github.com/xuebogod-lab/smartbuilder/releases/tag/v1.3.0)
+[Release notes](https://github.com/xuebogod-lab/smartbuilder/releases/tag/v1.3.2)
 
 ---
 
