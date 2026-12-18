@@ -31,6 +31,7 @@ public class SmartBuilderConfig {
         public final ModConfigSpec.IntValue masterAgentMaxTotalTokens;
         public final ModConfigSpec.IntValue masterAgentTaskTimeoutSeconds;
         public final ModConfigSpec.BooleanValue masterAgentEnableVisualReview;
+        public final ModConfigSpec.BooleanValue preferResponsesApi;
 
         public Client(ModConfigSpec.Builder builder) {
             builder.comment("SmartBuilder AI Client Settings (OpenAI-compatible Chat Completions API)")
@@ -75,6 +76,10 @@ public class SmartBuilderConfig {
             masterAgentEnableVisualReview = builder
                     .comment("Enable automatic Ponder screenshot feedback after edits and before finishing (requires vision-capable model)")
                     .define("masterAgentEnableVisualReview", true);
+
+            preferResponsesApi = builder
+                    .comment("Prefer OpenAI Responses API (/v1/responses) for GPT-5/GPT-6/o-series models to enable high server-side prompt cache hits (automatically falls back to /v1/chat/completions if unsupported)")
+                    .define("preferResponsesApi", true);
 
             builder.pop();
         }

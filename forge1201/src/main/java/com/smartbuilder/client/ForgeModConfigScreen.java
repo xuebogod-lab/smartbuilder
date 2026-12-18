@@ -184,6 +184,7 @@ public final class ForgeModConfigScreen extends Screen {
         clientRows.add(new IntRow("masterAgentMaxTotalTokens", c.masterAgentMaxTotalTokens, cs, 10000, 4000000, 600000));
         clientRows.add(new IntRow("masterAgentTaskTimeoutSeconds", c.masterAgentTaskTimeoutSeconds, cs, 30, 3600, 1200));
         clientRows.add(new BoolRow("masterAgentEnableVisualReview", c.masterAgentEnableVisualReview, cs, true));
+        clientRows.add(new BoolRow("preferResponsesApi", c.preferResponsesApi, cs, true));
 
         var g = SmartBuilderConfig.COMMON;
         var gs = SmartBuilderConfig.COMMON_SPEC;

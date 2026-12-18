@@ -287,6 +287,7 @@
   "smartbuilder.configuration.masterAgentMaxTotalTokens": "大师 Agent 单任务最大 Token 预算",
   "smartbuilder.configuration.masterAgentTaskTimeoutSeconds": "大师 Agent 单任务总截止时间（秒）",
   "smartbuilder.configuration.masterAgentEnableVisualReview": "启用自动 Ponder 截图反馈",
+  "smartbuilder.configuration.preferResponsesApi": "优先使用 Responses API 提升缓存命中",
   "smartbuilder.configuration.general": "选区与蓝图大炮设置",
   "smartbuilder.configuration.maxOuterVolume": "普通权杖外圈最大体积",
   "smartbuilder.configuration.maxInnerVolume": "普通权杖内圈最大体积",

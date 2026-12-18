@@ -8,6 +8,7 @@ import com.google.gson.stream.JsonReader;
 import com.google.gson.stream.JsonWriter;
 import com.mojang.serialization.JsonOps;
 import com.smartbuilder.ai.BlueprintDslCompiler.PaletteEntry;
+import com.smartbuilder.ai.OpenAiArchitectClient.ChatMessage;
 import com.smartbuilder.ai.VoxelScriptEngine.TaggedVoxel;
 import com.smartbuilder.data.SelectionBox;
 import net.minecraft.core.BlockPos;
@@ -43,6 +44,7 @@ import java.util.zip.GZIPOutputStream;
 public final class MasterProjectArchive {
     private static final int SCHEMA = 1;
     private static final int MAX_PNG_BYTES = 6 * 1024 * 1024;
+    private static final int MAX_PERSISTED_CONVERSATION_CHARS = 180_000;
     private static final Object HEAD_LOCK = new Object();
     private static final Gson GSON = new GsonBuilder()
             .enableComplexMapKeySerialization()
@@ -75,28 +77,55 @@ public final class MasterProjectArchive {
                     Map<String, String> supportModes, Map<String, String> reviews, Map<String, String> pending,
                     Map<String, PaletteEntry> sharedPalette, List<LayerRef> activeLayers, List<LayerRef> layerHistory,
                     List<Shot> shots, List<Turn> turns, String summary, List<DraftRef> drafts,
-                    Map<String, String> libraries, Map<String, List<String>> imports, Map<String, Map<String, String>> bindings) {
+                    Map<String, String> libraries, Map<String, List<String>> imports, Map<String, Map<String, String>> bindings,
+                    List<ChatMessage> conversation, String systemPromptHash) {
         Manifest {
-            // Older checkpoints have no draft index.
+            // Older checkpoints have no draft index or cached conversation transcript.
             drafts = drafts == null ? List.of() : List.copyOf(drafts);
             libraries = libraries == null ? Map.of() : Map.copyOf(libraries);
             imports = imports == null ? Map.of() : Map.copyOf(imports);
             bindings = bindings == null ? Map.of() : Map.copyOf(bindings);
+            conversation = conversation == null ? List.of() : List.copyOf(conversation);
+            systemPromptHash = systemPromptHash == null ? "" : systemPromptHash;
         }
 
         Manifest withSources(Map<String, String> sources, Map<String, List<String>> uses, Map<String, Map<String, String>> pins) {
             return new Manifest(schema, projectId, sceneVersion, site, originalBrief, plan, layout, specs, supportModes, reviews,
-                    pending, sharedPalette, activeLayers, layerHistory, shots, turns, summary, drafts, sources, uses, pins);
+                    pending, sharedPalette, activeLayers, layerHistory, shots, turns, summary, drafts, sources, uses, pins,
+                    conversation, systemPromptHash);
         }
 
         Manifest withDrafts(List<DraftRef> updated) {
             return new Manifest(schema, projectId, sceneVersion, site, originalBrief, plan, layout, specs, supportModes, reviews,
-                    pending, sharedPalette, activeLayers, layerHistory, shots, turns, summary, updated, libraries, imports, bindings);
+                    pending, sharedPalette, activeLayers, layerHistory, shots, turns, summary, updated, libraries, imports, bindings,
+                    conversation, systemPromptHash);
         }
 
         Manifest withShots(List<Shot> updated) {
             return new Manifest(schema, projectId, sceneVersion, site, originalBrief, plan, layout, specs, supportModes, reviews,
-                    pending, sharedPalette, activeLayers, layerHistory, updated, turns, summary, drafts, libraries, imports, bindings);
+                    pending, sharedPalette, activeLayers, layerHistory, updated, turns, summary, drafts, libraries, imports, bindings,
+                    conversation, systemPromptHash);
+        }
+
+        Manifest withConversation(List<ChatMessage> history, String promptHash) {
+            if (history == null || history.isEmpty() || promptHash == null || promptHash.isBlank()) {
+                return new Manifest(schema, projectId, sceneVersion, site, originalBrief, plan, layout, specs, supportModes, reviews,
+                        pending, sharedPalette, activeLayers, layerHistory, shots, turns, summary, drafts, libraries, imports, bindings,
+                        List.of(), "");
+            }
+            int chars = 0;
+            for (ChatMessage msg : history) {
+                if (msg == null || msg.content() == null) {
+                    return withConversation(List.of(), "");
+                }
+                chars += msg.content().length();
+                if (chars > MAX_PERSISTED_CONVERSATION_CHARS) {
+                    return withConversation(List.of(), "");
+                }
+            }
+            return new Manifest(schema, projectId, sceneVersion, site, originalBrief, plan, layout, specs, supportModes, reviews,
+                    pending, sharedPalette, activeLayers, layerHistory, shots, turns, summary, drafts, libraries, imports, bindings,
+                    List.copyOf(history), promptHash);
         }
     }
     public record Checkpoint(String projectId, String id, int sceneVersion, @Nullable String turnId) {
@@ -230,7 +259,8 @@ public final class MasterProjectArchive {
                              Map<String, PaletteEntry> palette, List<LayerRef> active, List<LayerRef> history,
                              List<Shot> shots, List<Turn> turns, String summary) {
         return new Manifest(SCHEMA, projectId, sceneVersion, site, originalBrief, plan, layout, specs, supportModes,
-                reviews, pending, palette, active, history, shots, turns, summary, List.of(), Map.of(), Map.of(), Map.of());
+                reviews, pending, palette, active, history, shots, turns, summary, List.of(), Map.of(), Map.of(), Map.of(),
+                List.of(), "");
     }
 
     Site site() { return site; }

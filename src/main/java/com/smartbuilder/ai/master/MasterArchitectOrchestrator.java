@@ -16,8 +16,12 @@ import net.minecraft.world.level.block.state.BlockState;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -124,6 +128,12 @@ public final class MasterArchitectOrchestrator {
     private final DirectorMemory memory = new DirectorMemory();
     private final List<String> acceptedOrder = new ArrayList<>();
     private final Map<String, String> pendingReasons = new LinkedHashMap<>();
+    private final List<OpenAiArchitectClient.ChatMessage> restoredConversation = new ArrayList<>();
+    private String restoredSystemPromptHash = "";
+    private String activeSystemPromptHash = "";
+    private int lastReportedPlanVersion = -1;
+    private int lastReportedSceneVersion = -1;
+    private String lastReportedLibrariesSignature = "";
     private boolean stoppedEarly = false;
     private String earlyStopReason = "";
 
@@ -186,6 +196,8 @@ public final class MasterArchitectOrchestrator {
             layerFiles.addAll(saved.layerHistory());
             shots.addAll(saved.shots());
             priorTurns.addAll(saved.turns());
+            restoredConversation.addAll(saved.conversation());
+            restoredSystemPromptHash = saved.systemPromptHash();
         }
         this.startingVersion = sceneVersion;
         this.startingLayerVersion = prior == null ? 0 : prior.manifest().layerHistory().stream()
@@ -231,6 +243,10 @@ public final class MasterArchitectOrchestrator {
             }
         }
         String systemPrompt = buildDecisionPrompt();
+        activeSystemPromptHash = promptDigest(systemPrompt);
+        if (!restoredConversation.isEmpty() && activeSystemPromptHash.equals(restoredSystemPromptHash)) {
+            memory.loadTranscript(restoredConversation);
+        }
         if (!acceptedOrder.isEmpty() && acceptedOrder.size() <= 5 && drafts.isEmpty()
                 && acceptedOrder.stream().mapToInt(id -> store.getAcceptedLayer(id).script().length()).sum() <= 6000) {
             for (String id : acceptedOrder) {
@@ -243,35 +259,86 @@ public final class MasterArchitectOrchestrator {
         int panoramaAttemptedVersion = -1;
         boolean panoramaCaptured = false;
         for (int turn = 1; !stoppedEarly; turn++) {
-            String context = "TASK ID: " + taskId + "\nPROJECT CONVERSATION: " + projectId
-                    + (originalBrief.equals(userPrompt) ? "" : "\nORIGINAL BRIEF:\n" + abbreviated(originalBrief, 3500))
-                    + "\nACCEPTED PREVIOUS TURNS:\n" + AgentWorkspace.json(recentTurnExcerpts())
-                    + (turn == 1 && nextImage != null ? (referenceImage == null ? "\nAttached image: original world, no project edits."
-                            : "\nAttached image: player reference, not an automatic site capture.") : "")
-                    + "\nPLAYER REQUEST (current turn):\n" + userPrompt + "\nSITE (ground Y, not foot Y):\n" + siteSummary
-                    + "\nCURRENT PLAN:\n" + AgentWorkspace.json(currentPlan) + "\nLAYOUT NOTES: " + layoutNotes
-                    + "\nACCEPTED SCENE (version " + sceneVersion + "):\n" + sceneReceipt()
-                    + "\nUNACCEPTED DRAFTS: " + AgentWorkspace.json(drafts.values().stream().map(draft -> Map.of(
-                            "id", draft.layer().moduleId(), "version", draft.layer().version(), "purpose", draft.spec().purpose(),
-                            "blocks", draft.layer().voxels().size())).toList())
-                    + "\nPENDING FIXES: " + AgentWorkspace.json(pendingReasons)
-                    + "\nSHARED JS LIBRARIES: " + workshop.libraries.keySet() + " imports: " + workshop.imports
-                    + "\nDEFAULT MATERIAL SCOPE: " + options.paletteScope()
-                    + memory.context(receipt) + "\nLAST TOOL RESULT: " + receipt + "\nBUDGET: " + budget.summaryLine()
-                    + "\nCalls left including this one: " + budget.getRemainingApiCalls()
-                    + (budget.getRemainingApiCalls() <= 3 ? " Wrap up now. Prefer finish over optional refinements." : "")
-                    + "\nAutomatic Ponder feedback (explicit view still available): " + options.enableVisualReview()
-                    + "\nCurrent player reference available: " + (referenceImage != null)
-                    + "\nProject file tools available: " + (archive != null);
+            boolean compacted = turn > 1 && memory.needsCompaction();
+            if (compacted) {
+                memory.compactTranscript();
+                SmartBuilderDebugLog.logInfo("[MasterAgent " + taskId + "] Compacted append-only transcript at turn " + turn
+                        + " to keep context bounded.");
+            }
+            boolean fullContext = (turn == 1) || compacted;
+            String libsSignature = workshop.libraries.keySet() + " imports: " + workshop.imports;
+            String draftsJson = AgentWorkspace.json(drafts.values().stream().map(draft -> Map.of(
+                    "id", draft.layer().moduleId(), "version", draft.layer().version(), "purpose", draft.spec().purpose(),
+                    "blocks", draft.layer().voxels().size())).toList());
+            String context;
+            if (fullContext) {
+                boolean includeSite = !memory.hasTranscript() || world != null;
+                context = "TASK ID: " + taskId + "\nPROJECT CONVERSATION: " + projectId
+                        + (originalBrief.equals(userPrompt) ? "" : "\nORIGINAL BRIEF:\n" + abbreviated(originalBrief, 3500))
+                        + "\nACCEPTED PREVIOUS TURNS:\n" + AgentWorkspace.json(recentTurnExcerpts())
+                        + (turn == 1 && nextImage != null ? (referenceImage == null ? "\nAttached image: original world, no project edits."
+                                : "\nAttached image: player reference, not an automatic site capture.") : "")
+                        + "\nPLAYER REQUEST (current turn):\n" + userPrompt
+                        + (includeSite ? "\nSITE (ground Y, not foot Y):\n" + siteSummary : "")
+                        + "\nCURRENT PLAN:\n" + AgentWorkspace.json(currentPlan) + "\nLAYOUT NOTES: " + layoutNotes
+                        + "\nACCEPTED SCENE (version " + sceneVersion + "):\n" + sceneReceipt()
+                        + "\nUNACCEPTED DRAFTS: " + draftsJson
+                        + "\nPENDING FIXES: " + AgentWorkspace.json(pendingReasons)
+                        + "\nSHARED JS LIBRARIES: " + libsSignature
+                        + "\nDEFAULT MATERIAL SCOPE: " + options.paletteScope()
+                        + memory.context(receipt) + "\nLAST TOOL RESULT: " + receipt + "\nBUDGET: " + budget.summaryLine()
+                        + "\nCalls left including this one: " + budget.getRemainingApiCalls()
+                        + (budget.getRemainingApiCalls() <= 3 ? " Wrap up now. Prefer finish over optional refinements." : "")
+                        + "\nAutomatic Ponder feedback (explicit view still available): " + options.enableVisualReview()
+                        + "\nCurrent player reference available: " + (referenceImage != null)
+                        + "\nProject file tools available: " + (archive != null);
+            } else {
+                StringBuilder delta = new StringBuilder();
+                delta.append("TASK ID: ").append(taskId)
+                        .append("\nPROJECT CONVERSATION: ").append(projectId);
+                if (world != null) {
+                    delta.append("\nWORLD REFERENCE: active (original world frozen at this player turn; use world/view tools).");
+                }
+                if (currentPlan.planVersion() != lastReportedPlanVersion) {
+                    delta.append("\nCURRENT PLAN:\n").append(AgentWorkspace.json(currentPlan))
+                            .append("\nLAYOUT NOTES: ").append(layoutNotes);
+                }
+                if (sceneVersion != lastReportedSceneVersion) {
+                    delta.append("\nACCEPTED SCENE (version ").append(sceneVersion).append("):\n").append(sceneReceipt());
+                } else {
+                    delta.append("\nACCEPTED SCENE (version ").append(sceneVersion).append("): unchanged.");
+                }
+                if (!drafts.isEmpty()) {
+                    delta.append("\nUNACCEPTED DRAFTS: ").append(draftsJson);
+                }
+                if (!pendingReasons.isEmpty()) {
+                    delta.append("\nPENDING FIXES: ").append(AgentWorkspace.json(pendingReasons));
+                }
+                if (!libsSignature.equals(lastReportedLibrariesSignature)) {
+                    delta.append("\nSHARED JS LIBRARIES: ").append(libsSignature);
+                }
+                delta.append(memory.deltaContext(receipt))
+                        .append("\nLAST TOOL RESULT: ").append(receipt)
+                        .append("\nBUDGET: ").append(budget.summaryLine())
+                        .append("\nCalls left including this one: ").append(budget.getRemainingApiCalls());
+                if (budget.getRemainingApiCalls() <= 3) {
+                    delta.append(" Wrap up now. Prefer finish over optional refinements.");
+                }
+                context = delta.toString();
+            }
+            lastReportedPlanVersion = currentPlan.planVersion();
+            lastReportedSceneVersion = sceneVersion;
+            lastReportedLibrariesSignature = libsSignature;
             var messages = new ArrayList<OpenAiArchitectClient.ChatMessage>();
             messages.add(new OpenAiArchitectClient.ChatMessage("system", systemPrompt));
             memory.appendHistory(messages);
             String decisionImage = turn == 1 ? nextImage : PonderUpload.encode(nextImage, !nextOverview);
             nextOverview = false;
-            var result = callLlmBudgeted("architect", "DECIDE", turn, messages, context, decisionImage);
+            var attempt = callLlmBudgeted("architect", "DECIDE", turn, messages, context, decisionImage);
             nextImage = null;
-            if (result == null) break;
-            memory.remember(turn == 1 ? userPrompt : receipt, result.content());
+            if (attempt == null) break;
+            var result = attempt.result();
+            memory.remember(attempt.sentUserText(), result.content());
             String playerStatus;
             try {
                 String header = BlueprintDslCompiler.extractJsonObject(result.content());
@@ -902,7 +969,17 @@ public final class MasterArchitectOrchestrator {
                 new LinkedHashMap<>(acceptedSpecs), new LinkedHashMap<>(declaredSupportModes), new LinkedHashMap<>(moduleReviews),
                 new LinkedHashMap<>(pendingReasons), store.getSharedPaletteSnapshot(), List.copyOf(activeLayerFiles.values()),
                 List.copyOf(layerFiles), List.copyOf(shots), turns, summary).withDrafts(List.copyOf(draftFiles.values()))
-                .withSources(workshop.libraries, workshop.imports, workshop.bindings);
+                .withSources(workshop.libraries, workshop.imports, workshop.bindings)
+                .withConversation(memory.transcriptSnapshot(), activeSystemPromptHash);
+    }
+
+    private static String promptDigest(String text) {
+        try {
+            byte[] hash = MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(hash, 0, 12);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private boolean saveProject(@Nullable LayeredVoxelStore.ModuleLayer layer, String summary, boolean finishing) {
@@ -1129,8 +1206,10 @@ public final class MasterArchitectOrchestrator {
         return anchors;
     }
 
+    private record LlmCallAttempt(OpenAiArchitectClient.LlmCallResult result, String sentUserText) {}
+
     @Nullable
-    private OpenAiArchitectClient.LlmCallResult callLlmBudgeted(
+    private LlmCallAttempt callLlmBudgeted(
             String moduleId,
             String stage,
             int attempt,
@@ -1161,10 +1240,10 @@ public final class MasterArchitectOrchestrator {
                 var future = llm.complete(messages, requestText, imageBase64, progress);
                 var result = await(future, budget.remainingTimeMs());
                 budget.recordCall(moduleId, stage, attempt, result.promptTokens(), result.completionTokens(),
-                        result.usageReported(), result.elapsedMs());
+                        result.usageReported(), result.elapsedMs(), result.cachedPromptTokens());
                 workspace.recordResponse(budget.getApiCallsUsed(), moduleId, stage, attempt, messages, requestText,
                         imageBase64 != null, result.content());
-                return result;
+                return new LlmCallAttempt(result, requestText);
             } catch (Exception error) {
                 Throwable cause = error;
                 while ((cause instanceof java.util.concurrent.ExecutionException
@@ -1193,7 +1272,7 @@ public final class MasterArchitectOrchestrator {
                 } else if (cause instanceof OpenAiArchitectClient.EmptyModelResponseException empty) {
                     var usage = empty.usage();
                     budget.recordCall(moduleId, failedStage, attempt, usage.promptTokens(), usage.completionTokens(),
-                            usage.usageReported(), usage.elapsedMs());
+                            usage.usageReported(), usage.elapsedMs(), usage.cachedPromptTokens());
                 } else {
                     // A rejected HTTP request consumes an attempt, not a successful model generation.
                     budget.recordCall(moduleId, failedStage, attempt,

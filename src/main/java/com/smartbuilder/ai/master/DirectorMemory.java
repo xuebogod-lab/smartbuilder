@@ -3,45 +3,91 @@ package com.smartbuilder.ai.master;
 import com.google.gson.JsonObject;
 import com.smartbuilder.ai.OpenAiArchitectClient.ChatMessage;
 
-import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
 
-/** Run-local context: retain actionable evidence, not a transcript of repeated tool payloads. */
+/**
+ * Append-only conversation transcript + query deduplication memory for Master Architect runs.
+ * Preserves an immutable byte-for-byte message prefix across turns to maximize LLM prompt-cache hits,
+ * compacting only when cumulative transcript tokens exceed a high ceiling.
+ */
 final class DirectorMemory {
+    static final int COMPACTION_TOKEN_THRESHOLD = 60_000;
+    static final int RESTORE_TRANSCRIPT_MAX_TOKENS = 45_000;
+
     private record Page(String text, int hits) {}
     private final LinkedHashMap<JsonObject, Page> reads = new LinkedHashMap<>(16, .75f, true);
     private final LinkedHashMap<String, String> errors = new LinkedHashMap<>();
-    private final ArrayDeque<ChatMessage> history = new ArrayDeque<>();
+    private final List<ChatMessage> transcript = new ArrayList<>();
     private int quietTurns;
     private int reused;
-    private int historyCost;
+    private int transcriptCost;
     private String lastAction = "";
 
     private static String clip(String text, int limit) {
         return text.length() <= limit ? text : text.substring(0, limit) + "…";
     }
 
-    // Conservative token estimate for mixed JS, Latin and Chinese. Never evict just half a turn.
-    private static int cost(String text) {
+    // Conservative token estimate for mixed JS, Latin and Chinese.
+    static int estimateTokens(String text) {
+        if (text == null || text.isEmpty()) return 0;
         int units = 0;
         for (int i = 0; i < text.length(); i++) units += text.charAt(i) < 128 ? 1 : 4;
         return 8 + units / 3;
     }
 
-    void appendHistory(List<ChatMessage> messages) { messages.addAll(history); }
+    private static int cost(String text) {
+        return estimateTokens(text);
+    }
 
-    void remember(String observation, String answer) {
-        var user = new ChatMessage("user", clip(observation, 380));
-        var model = new ChatMessage("assistant", clip(answer, 720));
-        history.add(user);
-        history.add(model);
-        historyCost += cost(user.content()) + cost(model.content());
-        while (historyCost > 1300 && history.size() > 2) {
-            historyCost -= cost(history.removeFirst().content()) + cost(history.removeFirst().content());
+    void loadTranscript(List<ChatMessage> restored) {
+        if (restored == null || restored.isEmpty() || (restored.size() & 1) != 0) return;
+        int totalCost = 0;
+        for (int i = 0; i < restored.size(); i++) {
+            ChatMessage msg = restored.get(i);
+            if (msg == null || msg.content() == null) return;
+            String expectedRole = (i & 1) == 0 ? "user" : "assistant";
+            if (!expectedRole.equals(msg.role())) return;
+            totalCost += cost(msg.content());
+            if (totalCost > RESTORE_TRANSCRIPT_MAX_TOKENS) return;
         }
+        transcript.clear();
+        transcript.addAll(restored);
+        transcriptCost = totalCost;
+    }
+
+    boolean hasTranscript() {
+        return !transcript.isEmpty();
+    }
+
+    int estimatedTranscriptTokens() {
+        return transcriptCost;
+    }
+
+    boolean needsCompaction() {
+        return !transcript.isEmpty() && transcriptCost >= COMPACTION_TOKEN_THRESHOLD;
+    }
+
+    void compactTranscript() {
+        transcript.clear();
+        transcriptCost = 0;
+    }
+
+    List<ChatMessage> transcriptSnapshot() {
+        return List.copyOf(transcript);
+    }
+
+    void appendHistory(List<ChatMessage> messages) { messages.addAll(transcript); }
+
+    void remember(String exactUserText, String exactAssistantReply) {
+        String userText = exactUserText == null ? "" : exactUserText;
+        String replyText = exactAssistantReply == null ? "" : exactAssistantReply;
+        transcript.add(new ChatMessage("user", userText));
+        transcript.add(new ChatMessage("assistant", replyText));
+        transcriptCost += cost(userText) + cost(replyText);
         reused = 0;
     }
 
@@ -101,6 +147,16 @@ final class DirectorMemory {
             while (reads.size() > 20) reads.remove(reads.keySet().iterator().next());
         }
         return result;
+    }
+
+    /**
+     * Compact per-turn delta context for Turns 2+ where prior tool reads already exist verbatim in transcript.
+     */
+    String deltaContext(String receipt) {
+        StringBuilder out = new StringBuilder();
+        if (!errors.isEmpty()) out.append("\nUNRESOLVED EDITS (latest working scene preserved): ").append(errors);
+        if (quietTurns >= 3) out.append("\n").append(quietTurns).append(" consecutive inspection turns. Related reads can be batched.");
+        return out.toString();
     }
 
     String context(String receipt) {

@@ -105,7 +105,28 @@ public class OpenAiArchitectClient {
             int promptTokens,
             int completionTokens,
             boolean usageReported,
-            long elapsedMs
+            long elapsedMs,
+            int cachedPromptTokens
+    ) {
+        public LlmCallResult(
+                String content,
+                int promptTokens,
+                int completionTokens,
+                boolean usageReported,
+                long elapsedMs
+        ) {
+            this(content, promptTokens, completionTokens, usageReported, elapsedMs, 0);
+        }
+    }
+
+    public record ConnectionConfig(
+            String apiEndpoint,
+            String apiKey,
+            String modelName,
+            String reasoningEffort,
+            double temperature,
+            int requestTimeoutSeconds,
+            boolean preferResponsesApi
     ) {}
 
     public record ShapePlan(
@@ -618,6 +639,9 @@ public class OpenAiArchitectClient {
     }
 
     private static final Map<String, ProviderCatalog> PROVIDER_CATALOG_CACHE = new ConcurrentHashMap<>();
+    private static final Set<String> RESPONSES_UNSUPPORTED_HOSTS = ConcurrentHashMap.newKeySet();
+    private static final Set<String> CACHE_KEY_UNSUPPORTED_ENDPOINTS = ConcurrentHashMap.newKeySet();
+    private static final String USER_AGENT = "SmartBuilder/1.3.4";
 
     @Nullable
     public static ProviderCatalog getCachedCatalog(String rawEndpoint) {
@@ -653,6 +677,10 @@ public class OpenAiArchitectClient {
             cleaned = cleaned.substring(0, cleaned.length() - "/chat/completions".length());
             return cleaned + "/models";
         }
+        if (lower.endsWith("/responses")) {
+            cleaned = cleaned.substring(0, cleaned.length() - "/responses".length());
+            return cleaned + "/models";
+        }
         if (lower.endsWith("/completions")) {
             cleaned = cleaned.substring(0, cleaned.length() - "/completions".length());
             return cleaned + "/models";
@@ -682,6 +710,7 @@ public class OpenAiArchitectClient {
                 HttpRequest.Builder reqBuilder = HttpRequest.newBuilder(URI.create(modelsUrl))
                         .timeout(Duration.ofSeconds(15))
                         .header("Accept", "application/json")
+                        .header("User-Agent", USER_AGENT)
                         .GET();
                 if (!apiKey.isEmpty()) {
                     reqBuilder.header("Authorization", "Bearer " + apiKey);
@@ -810,7 +839,7 @@ public class OpenAiArchitectClient {
             URI uri = URI.create(cleaned);
             String path = uri.getPath();
             String lowerPath = path != null ? path.toLowerCase(Locale.ROOT) : "";
-            if (lowerPath.endsWith("/chat/completions") || lowerPath.endsWith("/completions")) {
+            if (lowerPath.endsWith("/chat/completions") || lowerPath.endsWith("/completions") || lowerPath.endsWith("/responses")) {
                 return cleaned;
             }
             if (lowerPath.isEmpty() || "/".equals(lowerPath)) {
@@ -819,66 +848,235 @@ public class OpenAiArchitectClient {
             return cleaned + "/chat/completions";
         } catch (IllegalArgumentException ignored) {
             String lower = cleaned.toLowerCase(Locale.ROOT);
-            if (lower.endsWith("/chat/completions") || lower.endsWith("/completions")) {
+            if (lower.endsWith("/chat/completions") || lower.endsWith("/completions") || lower.endsWith("/responses")) {
                 return cleaned;
             }
             return cleaned + "/chat/completions";
         }
     }
 
-    private CompletableFuture<LlmCallResult> sendChatCompletionDetailed(
+    public static boolean isResponsesEndpoint(@Nullable String raw) {
+        if (raw == null) return false;
+        String cleaned = raw.trim();
+        while (cleaned.endsWith("/")) {
+            cleaned = cleaned.substring(0, cleaned.length() - 1);
+        }
+        return cleaned.toLowerCase(Locale.ROOT).endsWith("/responses");
+    }
+
+    public static String deriveResponsesEndpoint(String raw) {
+        if (raw == null) return "";
+        String cleaned = raw.trim();
+        while (cleaned.endsWith("/")) {
+            cleaned = cleaned.substring(0, cleaned.length() - 1);
+        }
+        if (cleaned.isEmpty()) return "";
+        String lower = cleaned.toLowerCase(Locale.ROOT);
+        if (lower.endsWith("/responses")) {
+            return cleaned;
+        }
+        if (lower.endsWith("/chat/completions")) {
+            return cleaned.substring(0, cleaned.length() - "/chat/completions".length()) + "/responses";
+        }
+        if (lower.endsWith("/completions")) {
+            return cleaned.substring(0, cleaned.length() - "/completions".length()) + "/responses";
+        }
+        try {
+            URI uri = URI.create(cleaned);
+            String path = uri.getPath();
+            if (path == null || path.isEmpty() || "/".equals(path)) {
+                return cleaned + "/v1/responses";
+            }
+            return cleaned + "/responses";
+        } catch (IllegalArgumentException ignored) {
+            return cleaned + "/responses";
+        }
+    }
+
+    public static boolean isResponsesNativeModel(@Nullable String model) {
+        if (model == null || model.isBlank()) return false;
+        String lower = model.trim().toLowerCase(Locale.ROOT);
+        int slash = lower.lastIndexOf('/');
+        if (slash >= 0 && slash + 1 < lower.length()) {
+            lower = lower.substring(slash + 1);
+        }
+        return lower.startsWith("gpt-5")
+                || lower.startsWith("gpt-6")
+                || lower.startsWith("o1")
+                || lower.startsWith("o3")
+                || lower.startsWith("o4")
+                || lower.startsWith("codex");
+    }
+
+    public static String stablePromptCacheKey(@Nullable String requestConversationId) {
+        if (requestConversationId == null || requestConversationId.isBlank()) return "";
+        return UUID.nameUUIDFromBytes(("smartbuilder:" + requestConversationId.trim()).getBytes(StandardCharsets.UTF_8)).toString();
+    }
+
+    public static int parseCachedPromptTokens(@Nullable JsonObject usage, int promptTokens) {
+        if (usage == null) return 0;
+        int cached = 0;
+        if (usage.has("prompt_tokens_details") && usage.get("prompt_tokens_details").isJsonObject()) {
+            JsonObject details = usage.getAsJsonObject("prompt_tokens_details");
+            if (details.has("cached_tokens") && !details.get("cached_tokens").isJsonNull()) {
+                cached = Math.max(cached, details.get("cached_tokens").getAsInt());
+            }
+        }
+        if (usage.has("input_tokens_details") && usage.get("input_tokens_details").isJsonObject()) {
+            JsonObject details = usage.getAsJsonObject("input_tokens_details");
+            if (details.has("cached_tokens") && !details.get("cached_tokens").isJsonNull()) {
+                cached = Math.max(cached, details.get("cached_tokens").getAsInt());
+            }
+        }
+        if (usage.has("prompt_cache_hit_tokens") && !usage.get("prompt_cache_hit_tokens").isJsonNull()) {
+            cached = Math.max(cached, usage.get("prompt_cache_hit_tokens").getAsInt());
+        }
+        if (usage.has("cache_read_input_tokens") && !usage.get("cache_read_input_tokens").isJsonNull()) {
+            cached = Math.max(cached, usage.get("cache_read_input_tokens").getAsInt());
+        }
+        if (cached < 0) cached = 0;
+        return promptTokens > 0 ? Math.min(promptTokens, cached) : cached;
+    }
+
+    private static boolean isActiveReasoningEffort(@Nullable String reasoningEffort) {
+        if (reasoningEffort == null) return false;
+        String trimmed = reasoningEffort.trim();
+        return !trimmed.isEmpty()
+                && !"default".equalsIgnoreCase(trimmed)
+                && !"默认".equals(trimmed);
+    }
+
+    private static String hostCacheBucket(String endpoint) {
+        try {
+            URI uri = URI.create(endpoint);
+            return (uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT)) + "://"
+                    + (uri.getAuthority() == null ? endpoint : uri.getAuthority().toLowerCase(Locale.ROOT));
+        } catch (IllegalArgumentException ignored) {
+            return endpoint.toLowerCase(Locale.ROOT);
+        }
+    }
+
+    private static boolean isClaudeModel(@Nullable String model) {
+        return model != null && model.toLowerCase(Locale.ROOT).contains("claude");
+    }
+
+    static JsonObject buildResponsesPayload(
+            ConnectionConfig config,
+            String requestConversationId,
+            List<ChatMessage> priorMessages,
+            String userText,
+            @Nullable String screenshotBase64
+    ) {
+        JsonObject payload = new JsonObject();
+        payload.addProperty("model", config.modelName().trim());
+        boolean hasReasoning = isActiveReasoningEffort(config.reasoningEffort());
+        if (hasReasoning) {
+            JsonObject reasoning = new JsonObject();
+            reasoning.addProperty("effort", config.reasoningEffort().trim());
+            payload.add("reasoning", reasoning);
+        } else if (!isResponsesNativeModel(config.modelName())) {
+            payload.addProperty("temperature", config.temperature());
+        }
+        String cacheKey = stablePromptCacheKey(requestConversationId);
+        if (!cacheKey.isEmpty()) {
+            payload.addProperty("prompt_cache_key", cacheKey);
+        }
+        // Non-streaming Responses API preserves server-side prompt cache affinity across turns.
+        payload.addProperty("stream", false);
+
+        StringBuilder instructions = new StringBuilder();
+        JsonArray inputArr = new JsonArray();
+        for (ChatMessage msg : priorMessages) {
+            String role = msg.role() == null ? "user" : msg.role();
+            String content = msg.content() == null ? "" : msg.content();
+            if ("system".equals(role) || "developer".equals(role)) {
+                if (instructions.length() > 0) instructions.append("\n\n");
+                instructions.append(content);
+            } else {
+                JsonObject item = new JsonObject();
+                item.addProperty("role", role);
+                item.addProperty("content", content);
+                inputArr.add(item);
+            }
+        }
+        if (instructions.length() > 0) {
+            payload.addProperty("instructions", instructions.toString());
+        }
+
+        JsonObject userItem = new JsonObject();
+        userItem.addProperty("role", "user");
+        if (screenshotBase64 != null && !screenshotBase64.isEmpty()) {
+            JsonArray parts = new JsonArray();
+            JsonObject textPart = new JsonObject();
+            textPart.addProperty("type", "input_text");
+            textPart.addProperty("text", userText);
+            parts.add(textPart);
+
+            JsonObject imagePart = new JsonObject();
+            imagePart.addProperty("type", "input_image");
+            String mediaType = screenshotBase64.startsWith("/9j/") ? "image/jpeg" : "image/png";
+            imagePart.addProperty("image_url", "data:" + mediaType + ";base64," + screenshotBase64);
+            parts.add(imagePart);
+
+            userItem.add("content", parts);
+        } else {
+            userItem.addProperty("content", userText);
+        }
+        inputArr.add(userItem);
+        payload.add("input", inputArr);
+        return payload;
+    }
+
+    static JsonObject buildChatCompletionsPayload(
+            ConnectionConfig config,
+            String requestConversationId,
             List<ChatMessage> priorMessages,
             String userText,
             @Nullable String screenshotBase64,
-            @Nullable Consumer<String> progressCallback
+            boolean includePromptCacheKey
     ) {
-        return sendChatCompletionDetailed(priorMessages, userText, screenshotBase64, progressCallback, conversationId);
-    }
-
-    private CompletableFuture<LlmCallResult> sendChatCompletionDetailed(
-            List<ChatMessage> priorMessages, String userText, @Nullable String screenshotBase64,
-            @Nullable Consumer<String> progressCallback, String requestConversationId
-    ) {
-        String rawEndpoint = SmartBuilderConfig.CLIENT.apiEndpoint.get().trim();
-        String apiKey = resolveApiKey(SmartBuilderConfig.CLIENT.apiKey.get());
-        String model = SmartBuilderConfig.CLIENT.modelName.get().trim();
-        String reasoningEffort = SmartBuilderConfig.CLIENT.reasoningEffort.get().trim();
-        double temperature = SmartBuilderConfig.CLIENT.temperature.get();
-        int timeoutSec = SmartBuilderConfig.CLIENT.requestTimeoutSeconds.get();
-
-        if (rawEndpoint.isEmpty()) {
-            return CompletableFuture.failedFuture(new IllegalStateException("API Endpoint is empty. Configure it in API Settings."));
-        }
-        final String endpoint = normalizeChatCompletionsEndpoint(rawEndpoint);
-        if (!endpoint.equals(rawEndpoint)) {
-            SmartBuilderDebugLog.logInfo("Normalized API endpoint: " + rawEndpoint + " -> " + endpoint);
-        }
-
         JsonObject payload = new JsonObject();
+        String model = config.modelName().trim();
         payload.addProperty("model", model);
-        payload.addProperty("temperature", temperature);
-        if (!reasoningEffort.isEmpty()
-                && !"default".equalsIgnoreCase(reasoningEffort)
-                && !"默认".equals(reasoningEffort)) {
-            payload.addProperty("reasoning_effort", reasoningEffort);
-            SmartBuilderDebugLog.logInfo("Using reasoning_effort=" + reasoningEffort);
+        payload.addProperty("temperature", config.temperature());
+        if (isActiveReasoningEffort(config.reasoningEffort())) {
+            payload.addProperty("reasoning_effort", config.reasoningEffort().trim());
+        }
+        if (includePromptCacheKey) {
+            String cacheKey = stablePromptCacheKey(requestConversationId);
+            if (!cacheKey.isEmpty()) {
+                payload.addProperty("prompt_cache_key", cacheKey);
+            }
         }
         payload.addProperty("stream", true);
         JsonObject streamOpts = new JsonObject();
         streamOpts.addProperty("include_usage", true);
         payload.add("stream_options", streamOpts);
 
+        boolean claudeCacheControl = isClaudeModel(model);
         JsonArray messagesArr = new JsonArray();
-        int estimatedPromptChars = 0;
-        for (ChatMessage msg : priorMessages) {
+        int lastPriorIdx = priorMessages.size() - 1;
+        for (int i = 0; i < priorMessages.size(); i++) {
+            ChatMessage msg = priorMessages.get(i);
             JsonObject m = new JsonObject();
             m.addProperty("role", msg.role());
-            m.addProperty("content", msg.content());
+            String content = msg.content() == null ? "" : msg.content();
+            boolean markCacheBreakpoint = claudeCacheControl && (i == 0 || (lastPriorIdx > 0 && i == lastPriorIdx));
+            if (markCacheBreakpoint) {
+                JsonArray parts = new JsonArray();
+                JsonObject textPart = new JsonObject();
+                textPart.addProperty("type", "text");
+                textPart.addProperty("text", content);
+                JsonObject cc = new JsonObject();
+                cc.addProperty("type", "ephemeral");
+                textPart.add("cache_control", cc);
+                parts.add(textPart);
+                m.add("content", parts);
+            } else {
+                m.addProperty("content", content);
+            }
             messagesArr.add(m);
-            estimatedPromptChars += msg.content() != null ? msg.content().length() : 0;
         }
-        estimatedPromptChars += userText != null ? userText.length() : 0;
-        final int estPromptTokens = Math.max(1, estimatedPromptChars / 3) + (screenshotBase64 != null && !screenshotBase64.isEmpty() ? 1000 : 0);
 
         JsonObject userMsgObj = new JsonObject();
         userMsgObj.addProperty("role", "user");
@@ -904,16 +1102,212 @@ public class OpenAiArchitectClient {
         }
         messagesArr.add(userMsgObj);
         payload.add("messages", messagesArr);
+        return payload;
+    }
 
-        byte[] bodyBytes = payload.toString().getBytes(StandardCharsets.UTF_8);
-        int effectiveTimeoutSec = Math.max(15, timeoutSec);
-        long startMs = System.currentTimeMillis();
+    static LlmCallResult parseResponsesJson(String respBody, int estPromptTokens, long elapsedMs, String endpoint) {
+        String trimmed = respBody == null ? "" : respBody.trim();
+        if (trimmed.isEmpty()) {
+            throw new EmptyModelResponseException("", 0,
+                    new LlmCallResult("", estPromptTokens, 0, false, elapsedMs, 0));
+        }
+        JsonObject body;
+        try {
+            body = JsonParser.parseString(trimmed).getAsJsonObject();
+        } catch (Throwable parseErr) {
+            SmartBuilderDebugLog.logSection("NON-JSON HTTP 200 RESPONSE (" + endpoint + ")", truncate(trimmed, 600));
+            throw new RuntimeException("API 返回了非 JSON 内容（Responses 接口: " + endpoint + "，返回预览: " + truncate(trimmed, 120) + "）");
+        }
+        if (body.has("error") && !body.get("error").isJsonNull()) {
+            throw new RuntimeException("API error: " + truncate(body.get("error").toString(), 240));
+        }
+        int promptTokens = estPromptTokens;
+        int completionTokens = 0;
+        int cachedPromptTokens = 0;
+        boolean usageReported = false;
+        if (body.has("usage") && body.get("usage").isJsonObject()) {
+            JsonObject u = body.getAsJsonObject("usage");
+            if (u.has("input_tokens") && !u.get("input_tokens").isJsonNull()) {
+                promptTokens = u.get("input_tokens").getAsInt();
+                usageReported = true;
+            } else if (u.has("prompt_tokens") && !u.get("prompt_tokens").isJsonNull()) {
+                promptTokens = u.get("prompt_tokens").getAsInt();
+                usageReported = true;
+            }
+            if (u.has("output_tokens") && !u.get("output_tokens").isJsonNull()) {
+                completionTokens = u.get("output_tokens").getAsInt();
+                usageReported = true;
+            } else if (u.has("completion_tokens") && !u.get("completion_tokens").isJsonNull()) {
+                completionTokens = u.get("completion_tokens").getAsInt();
+                usageReported = true;
+            }
+            cachedPromptTokens = parseCachedPromptTokens(u, promptTokens);
+        }
+
+        StringBuilder contentBuilder = new StringBuilder();
+        StringBuilder reasoningBuilder = new StringBuilder();
+        if (body.has("output") && body.get("output").isJsonArray()) {
+            for (JsonElement el : body.getAsJsonArray("output")) {
+                if (!el.isJsonObject()) continue;
+                JsonObject item = el.getAsJsonObject();
+                String type = item.has("type") && item.get("type").isJsonPrimitive() ? item.get("type").getAsString() : "";
+                if ("message".equals(type) && item.has("content") && item.get("content").isJsonArray()) {
+                    for (JsonElement partEl : item.getAsJsonArray("content")) {
+                        if (!partEl.isJsonObject()) continue;
+                        JsonObject part = partEl.getAsJsonObject();
+                        String pType = part.has("type") && part.get("type").isJsonPrimitive() ? part.get("type").getAsString() : "";
+                        if (("output_text".equals(pType) || "text".equals(pType))
+                                && part.has("text") && !part.get("text").isJsonNull()) {
+                            contentBuilder.append(part.get("text").getAsString());
+                        }
+                    }
+                } else if ("reasoning".equals(type) && item.has("summary") && item.get("summary").isJsonArray()) {
+                    for (JsonElement sumEl : item.getAsJsonArray("summary")) {
+                        if (sumEl.isJsonObject()) {
+                            JsonObject sum = sumEl.getAsJsonObject();
+                            if (sum.has("text") && !sum.get("text").isJsonNull()) {
+                                reasoningBuilder.append(sum.get("text").getAsString());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (contentBuilder.length() == 0 && body.has("output_text") && !body.get("output_text").isJsonNull()) {
+            contentBuilder.append(body.get("output_text").getAsString());
+        }
+        if (reasoningBuilder.length() > 0) {
+            SmartBuilderDebugLog.logSection("AI REASONING TRACE (" + reasoningBuilder.length() + " chars)",
+                    truncate(reasoningBuilder.toString(), 2000));
+        }
+
+        String finalContent = contentBuilder.toString();
+        if (!usageReported) {
+            completionTokens = Math.max(1, (finalContent.length() + reasoningBuilder.length()) / 3);
+        }
+        LlmCallResult result = new LlmCallResult(finalContent, promptTokens, completionTokens, usageReported, elapsedMs, cachedPromptTokens);
+        if (finalContent.isBlank()) {
+            String reason = "";
+            if (body.has("incomplete_details") && body.get("incomplete_details").isJsonObject()) {
+                JsonObject inc = body.getAsJsonObject("incomplete_details");
+                if (inc.has("reason") && !inc.get("reason").isJsonNull()) {
+                    reason = inc.get("reason").getAsString();
+                }
+            }
+            if (reason.isEmpty() && body.has("status") && !body.get("status").isJsonNull()) {
+                reason = body.get("status").getAsString();
+            }
+            throw new EmptyModelResponseException(reason, reasoningBuilder.length(), result);
+        }
+        return result;
+    }
+
+    private static boolean shouldFallbackFromResponses(HttpFailure error) {
+        int s = error.status();
+        if (s == 404 || s == 405 || s == 501) return true;
+        if (s == 400 || s == 422) {
+            String msg = error.getMessage() == null ? "" : error.getMessage().toLowerCase(Locale.ROOT);
+            return msg.contains("responses") || msg.contains("not found") || msg.contains("not supported")
+                    || msg.contains("unsupported") || msg.contains("unknown path") || msg.contains("invalid url");
+        }
+        return false;
+    }
+
+    private static boolean shouldRetryWithoutCacheKey(HttpFailure error) {
+        int s = error.status();
+        if (s != 400 && s != 422) return false;
+        String msg = error.getMessage() == null ? "" : error.getMessage().toLowerCase(Locale.ROOT);
+        return msg.contains("prompt_cache_key") || msg.contains("additional properties")
+                || msg.contains("extra_forbidden") || msg.contains("unrecognized request argument");
+    }
+
+    private static void logUsageTelemetry(String protocol, String model, LlmCallResult result) {
+        double hitPct = result.promptTokens() > 0 ? (result.cachedPromptTokens() * 100.0) / result.promptTokens() : 0.0;
+        SmartBuilderDebugLog.logInfo(String.format(Locale.ROOT,
+                "[LLM Usage] protocol=%s model=%s prompt=%d cached=%d (%.1f%%) completion=%d reported=%s elapsed=%dms",
+                protocol, model, result.promptTokens(), result.cachedPromptTokens(), hitPct,
+                result.completionTokens(), result.usageReported(), result.elapsedMs()));
+    }
+
+    private CompletableFuture<LlmCallResult> sendChatCompletionDetailed(
+            List<ChatMessage> priorMessages,
+            String userText,
+            @Nullable String screenshotBase64,
+            @Nullable Consumer<String> progressCallback
+    ) {
+        return sendChatCompletionDetailed(priorMessages, userText, screenshotBase64, progressCallback, conversationId);
+    }
+
+    private CompletableFuture<LlmCallResult> sendChatCompletionDetailed(
+            List<ChatMessage> priorMessages, String userText, @Nullable String screenshotBase64,
+            @Nullable Consumer<String> progressCallback, String requestConversationId
+    ) {
+        ConnectionConfig config = new ConnectionConfig(
+                SmartBuilderConfig.CLIENT.apiEndpoint.get().trim(),
+                resolveApiKey(SmartBuilderConfig.CLIENT.apiKey.get()),
+                SmartBuilderConfig.CLIENT.modelName.get().trim(),
+                SmartBuilderConfig.CLIENT.reasoningEffort.get().trim(),
+                SmartBuilderConfig.CLIENT.temperature.get(),
+                SmartBuilderConfig.CLIENT.requestTimeoutSeconds.get(),
+                SmartBuilderConfig.CLIENT.preferResponsesApi.get()
+        );
+        return sendConfiguredCompletion(config, requestConversationId, priorMessages, userText, screenshotBase64, progressCallback, !masterMode);
+    }
+
+    public static CompletableFuture<LlmCallResult> sendConfiguredCompletion(
+            ConnectionConfig config,
+            String requestConversationId,
+            List<ChatMessage> priorMessages,
+            String userText,
+            @Nullable String screenshotBase64,
+            @Nullable Consumer<String> progressCallback
+    ) {
+        return sendStaticCompletion(config, requestConversationId, priorMessages, userText, screenshotBase64, progressCallback, null, false);
+    }
+
+    private CompletableFuture<LlmCallResult> sendConfiguredCompletion(
+            ConnectionConfig config,
+            String requestConversationId,
+            List<ChatMessage> priorMessages,
+            String userText,
+            @Nullable String screenshotBase64,
+            @Nullable Consumer<String> progressCallback,
+            boolean trackAsActiveRequest
+    ) {
+        return sendStaticCompletion(config, requestConversationId, priorMessages, userText, screenshotBase64, progressCallback, this, trackAsActiveRequest);
+    }
+
+    private static CompletableFuture<LlmCallResult> sendStaticCompletion(
+            ConnectionConfig config,
+            String requestConversationId,
+            List<ChatMessage> priorMessages,
+            String userText,
+            @Nullable String screenshotBase64,
+            @Nullable Consumer<String> progressCallback,
+            @Nullable OpenAiArchitectClient owner,
+            boolean trackAsActiveRequest
+    ) {
+        String rawEndpoint = config.apiEndpoint() == null ? "" : config.apiEndpoint().trim();
+        String apiKey = resolveApiKey(config.apiKey());
+        String model = config.modelName() == null ? "" : config.modelName().trim();
+        int effectiveTimeoutSec = Math.max(15, config.requestTimeoutSeconds());
+
+        if (rawEndpoint.isEmpty()) {
+            return CompletableFuture.failedFuture(new IllegalStateException("API Endpoint is empty. Configure it in API Settings."));
+        }
+
+        int estimatedPromptChars = userText != null ? userText.length() : 0;
+        for (ChatMessage msg : priorMessages) {
+            estimatedPromptChars += msg.content() != null ? msg.content().length() : 0;
+        }
+        final int estPromptTokens = Math.max(1, estimatedPromptChars / 3)
+                + (screenshotBase64 != null && !screenshotBase64.isEmpty() ? 1000 : 0);
 
         CompletableFuture<LlmCallResult> request = new CompletableFuture<>();
-        if (!masterMode) {
-            activeRequest.set(request);
-            request.whenComplete((result, error) -> activeRequest.compareAndSet(request, null));
-            if (cancelled) {
+        if (owner != null && trackAsActiveRequest) {
+            owner.activeRequest.set(request);
+            request.whenComplete((result, error) -> owner.activeRequest.compareAndSet(request, null));
+            if (owner.cancelled) {
                 request.cancel(true);
                 return request;
             }
@@ -933,225 +1327,463 @@ public class OpenAiArchitectClient {
                 }
             }
         }, IO_EXECUTOR);
+
+        boolean explicitResponses = isResponsesEndpoint(rawEndpoint);
+        String hostBucket = hostCacheBucket(rawEndpoint);
+        boolean autoUpgradeToResponses = !explicitResponses
+                && config.preferResponsesApi()
+                && isResponsesNativeModel(model)
+                && !RESPONSES_UNSUPPORTED_HOSTS.contains(hostBucket);
+        boolean tryResponses = explicitResponses || autoUpgradeToResponses;
+
         CompletableFuture.supplyAsync(() -> {
-            boolean requestStarted = false;
-            InputStream responseStream = null;
+            if (tryResponses) {
+                String responsesEndpoint = deriveResponsesEndpoint(rawEndpoint);
+                try {
+                    LlmCallResult res = executeResponsesRequest(
+                            config, responsesEndpoint, apiKey, requestConversationId, priorMessages, userText,
+                            screenshotBase64, estPromptTokens, effectiveTimeoutSec, progressCallback,
+                            request, httpFutureRef, streamRef
+                    );
+                    logUsageTelemetry("responses", model, res);
+                    return res;
+                } catch (HttpFailure hf) {
+                    if (autoUpgradeToResponses && shouldFallbackFromResponses(hf)) {
+                        RESPONSES_UNSUPPORTED_HOSTS.add(hostBucket);
+                        SmartBuilderDebugLog.logInfo("Responses API unavailable at " + responsesEndpoint
+                                + " (HTTP " + hf.status() + "); falling back to Chat Completions.");
+                    } else {
+                        throw hf;
+                    }
+                }
+            }
+
+            String chatEndpoint = normalizeChatCompletionsEndpoint(rawEndpoint);
+            if (!chatEndpoint.equals(rawEndpoint)) {
+                SmartBuilderDebugLog.logInfo("Normalized API endpoint: " + rawEndpoint + " -> " + chatEndpoint);
+            }
+            boolean includeCacheKey = !CACHE_KEY_UNSUPPORTED_ENDPOINTS.contains(chatEndpoint);
             try {
-                if (request.isCancelled()) throw new CancellationException();
-                SmartBuilderDebugLog.logInfo("Opening streaming HttpClient connection to " + endpoint + " (payload " + bodyBytes.length + " bytes, timeout " + effectiveTimeoutSec + "s)");
-                HttpRequest.Builder reqBuilder = HttpRequest.newBuilder(URI.create(endpoint))
-                        .timeout(Duration.ofSeconds(effectiveTimeoutSec))
-                        .header("Content-Type", "application/json; charset=UTF-8")
-                        .header("Accept", "text/event-stream, application/json")
-                        .header("X-Conversation-Id", requestConversationId)
-                        .POST(HttpRequest.BodyPublishers.ofByteArray(bodyBytes));
-                if (!apiKey.isEmpty()) {
-                    reqBuilder.header("Authorization", "Bearer " + apiKey);
+                LlmCallResult res = executeChatCompletionsRequest(
+                        config, chatEndpoint, apiKey, requestConversationId, priorMessages, userText,
+                        screenshotBase64, estPromptTokens, effectiveTimeoutSec, includeCacheKey, progressCallback,
+                        request, httpFutureRef, streamRef
+                );
+                logUsageTelemetry("chat_completions", model, res);
+                return res;
+            } catch (HttpFailure hf) {
+                if (includeCacheKey && shouldRetryWithoutCacheKey(hf)) {
+                    CACHE_KEY_UNSUPPORTED_ENDPOINTS.add(chatEndpoint);
+                    SmartBuilderDebugLog.logInfo("Endpoint " + chatEndpoint
+                            + " rejected prompt_cache_key (HTTP " + hf.status() + "); retrying without prompt_cache_key.");
+                    LlmCallResult res = executeChatCompletionsRequest(
+                            config, chatEndpoint, apiKey, requestConversationId, priorMessages, userText,
+                            screenshotBase64, estPromptTokens, effectiveTimeoutSec, false, progressCallback,
+                            request, httpFutureRef, streamRef
+                    );
+                    logUsageTelemetry("chat_completions", model, res);
+                    return res;
                 }
-
-                CompletableFuture<HttpResponse<InputStream>> httpFuture =
-                        HTTP_CLIENT.sendAsync(reqBuilder.build(), HttpResponse.BodyHandlers.ofInputStream());
-                httpFutureRef.set(httpFuture);
-                if (request.isCancelled()) {
-                    httpFuture.cancel(true);
-                    throw new CancellationException();
-                }
-
-                HttpResponse<InputStream> response;
-                try {
-                    response = httpFuture.get();
-                } catch (InterruptedException ie) {
-                    Thread.currentThread().interrupt();
-                    if (request.isCancelled()) throw new CancellationException();
-                    throw new ConnectionFailure(new IOException("HTTP request interrupted", ie), true);
-                } catch (ExecutionException ee) {
-                    Throwable cause = ee.getCause() != null ? ee.getCause() : ee;
-                    if (cause instanceof IOException io) {
-                        throw new ConnectionFailure(io, isRequestStarted(io));
-                    }
-                    if (cause instanceof CancellationException ce) {
-                        throw ce;
-                    }
-                    if (cause instanceof RuntimeException re) {
-                        throw re;
-                    }
-                    throw new RuntimeException(cause.getMessage(), cause);
-                }
-                requestStarted = true;
-                responseStream = response.body();
-                streamRef.set(responseStream);
-                if (request.isCancelled()) throw new CancellationException();
-
-                int status = response.statusCode();
-                SmartBuilderDebugLog.logInfo("Received HTTP status: " + status);
-
-                if (status < 200 || status >= 300) {
-                    String errBody;
-                    try {
-                        errBody = readAllUtf8(responseStream);
-                    } catch (IOException error) {
-                        errBody = error.getMessage() == null ? "Unable to read error response" : error.getMessage();
-                    } finally {
-                        responseStream = null;
-                        streamRef.set(null);
-                    }
-                    SmartBuilderDebugLog.logSection("HTTP ERROR " + status, errBody);
-                    String retryAfter = response.headers().firstValue("Retry-After").orElse(null);
-                    throw new HttpFailure(status, retryAfter, errBody);
-                }
-
-                report(progressCallback, "[STREAM]已连接服务器 (HTTP 200)，等待模型输出...");
-
-                StringBuilder contentBuilder = new StringBuilder();
-                StringBuilder reasoningBuilder = new StringBuilder();
-                StringBuilder rawFallback = new StringBuilder();
-                boolean isSse = false;
-                String finishReason = "";
-                boolean usageReported = false;
-                int promptTokens = estPromptTokens;
-                int completionTokens = 0;
-                long lastReportMs = System.currentTimeMillis();
-
-                try (BufferedReader reader = new BufferedReader(new InputStreamReader(responseStream, StandardCharsets.UTF_8))) {
-                    String line;
-                    while ((line = reader.readLine()) != null) {
-                        if (request.isCancelled()) throw new CancellationException();
-                        String trimmed = line.trim();
-                        if (trimmed.isEmpty()) continue;
-
-                        if (trimmed.startsWith("data:")) {
-                            isSse = true;
-                            String data = trimmed.substring(5).trim();
-                            if ("[DONE]".equals(data)) break;
-                            try {
-                                JsonObject chunk = JsonParser.parseString(data).getAsJsonObject();
-                                if (chunk.has("usage") && chunk.get("usage").isJsonObject()) {
-                                    JsonObject u = chunk.getAsJsonObject("usage");
-                                    if (u.has("prompt_tokens") && !u.get("prompt_tokens").isJsonNull()) {
-                                        promptTokens = u.get("prompt_tokens").getAsInt();
-                                        usageReported = true;
-                                    }
-                                    if (u.has("completion_tokens") && !u.get("completion_tokens").isJsonNull()) {
-                                        completionTokens = u.get("completion_tokens").getAsInt();
-                                        usageReported = true;
-                                    }
-                                }
-                                JsonArray choices = chunk.getAsJsonArray("choices");
-                                if (choices != null && !choices.isEmpty()) {
-                                    JsonObject c0 = choices.get(0).getAsJsonObject();
-                                    if (c0.has("finish_reason") && !c0.get("finish_reason").isJsonNull()) {
-                                        finishReason = c0.get("finish_reason").getAsString();
-                                    }
-                                    JsonObject delta = c0.has("delta") && c0.get("delta").isJsonObject()
-                                            ? c0.getAsJsonObject("delta") : null;
-                                    if (delta != null) {
-                                        if (delta.has("reasoning_content") && !delta.get("reasoning_content").isJsonNull()) {
-                                            reasoningBuilder.append(delta.get("reasoning_content").getAsString());
-                                        }
-                                        if (delta.has("content") && !delta.get("content").isJsonNull()) {
-                                            contentBuilder.append(delta.get("content").getAsString());
-                                        }
-                                    }
-                                }
-                            } catch (Exception ignored) {
-                                // Ignore keep-alive or non-JSON SSE comments
-                            }
-
-                            long now = System.currentTimeMillis();
-                            if (now - lastReportMs >= 2000) {
-                                lastReportMs = now;
-                                if (contentBuilder.length() > 0) {
-                                    report(progressCallback, "[STREAM]正在接收输出... 已生成 " + contentBuilder.length() + " 字");
-                                } else if (reasoningBuilder.length() > 0) {
-                                    report(progressCallback, "[STREAM]AI 深度思考中... 已思考 " + reasoningBuilder.length() + " 字");
-                                }
-                            }
-                        } else if (!isSse) {
-                            rawFallback.append(line).append("\n");
-                        }
-                    }
-                }
-
-                if (reasoningBuilder.length() > 0) {
-                    SmartBuilderDebugLog.logSection("AI REASONING TRACE (" + reasoningBuilder.length() + " chars)",
-                            truncate(reasoningBuilder.toString(), 2000));
-                }
-
-                long elapsedMs = System.currentTimeMillis() - startMs;
-                if (isSse) {
-                    String finalContent = contentBuilder.toString();
-                    if (!usageReported) {
-                        completionTokens = Math.max(1, (finalContent.length() + reasoningBuilder.length()) / 3);
-                    }
-                    var result = new LlmCallResult(finalContent, promptTokens, completionTokens, usageReported, elapsedMs);
-                    if (finalContent.isBlank()) {
-                        throw new EmptyModelResponseException(finishReason, reasoningBuilder.length(), result);
-                    }
-                    return result;
-                }
-
-                // Non-streaming JSON fallback
-                String respBody = rawFallback.toString().trim();
-                if (respBody.isEmpty()) {
-                    throw new EmptyModelResponseException("", 0,
-                            new LlmCallResult("", promptTokens, 0, false, elapsedMs));
-                }
-                JsonObject body;
-                try {
-                    body = JsonParser.parseString(respBody).getAsJsonObject();
-                } catch (Throwable parseErr) {
-                    SmartBuilderDebugLog.logSection("NON-JSON HTTP 200 RESPONSE (" + endpoint + ")", truncate(respBody, 600));
-                    throw new RuntimeException("API 返回了非 JSON 内容（请检查 API 地址是否为有效的 OpenAI Chat Completions 接口，当前请求: "
-                            + endpoint + "，返回预览: " + truncate(respBody, 120) + "）");
-                }
-                if (body.has("usage") && body.get("usage").isJsonObject()) {
-                    JsonObject u = body.getAsJsonObject("usage");
-                    if (u.has("prompt_tokens") && !u.get("prompt_tokens").isJsonNull()) {
-                        promptTokens = u.get("prompt_tokens").getAsInt();
-                        usageReported = true;
-                    }
-                    if (u.has("completion_tokens") && !u.get("completion_tokens").isJsonNull()) {
-                        completionTokens = u.get("completion_tokens").getAsInt();
-                        usageReported = true;
-                    }
-                }
-                JsonArray choices = body.getAsJsonArray("choices");
-                if (choices == null && body.has("error")) {
-                    throw new RuntimeException("API error: " + truncate(body.get("error").toString(), 240));
-                }
-                JsonObject choice = choices == null || choices.isEmpty() ? new JsonObject() : choices.get(0).getAsJsonObject();
-                JsonObject message = choice.getAsJsonObject("message");
-                String msgContent = message != null && message.has("content") && !message.get("content").isJsonNull()
-                        ? message.get("content").getAsString() : "";
-                if (msgContent.isBlank()) {
-                    String reason = choice.has("finish_reason") && !choice.get("finish_reason").isJsonNull()
-                            ? choice.get("finish_reason").getAsString() : "";
-                    throw new EmptyModelResponseException(reason, 0,
-                            new LlmCallResult("", promptTokens, completionTokens, usageReported, elapsedMs));
-                }
-                if (!usageReported) {
-                    completionTokens = Math.max(1, msgContent.length() / 3);
-                }
-                return new LlmCallResult(msgContent, promptTokens, completionTokens, usageReported, elapsedMs);
-            } catch (Throwable t) {
-                if (!request.isCancelled()) SmartBuilderDebugLog.logError("HTTP request failed", t);
-                if (t instanceof IOException io) throw new ConnectionFailure(io, requestStarted || isRequestStarted(io));
-                throw (t instanceof RuntimeException re) ? re : new RuntimeException(t.getMessage(), t);
-            } finally {
-                httpFutureRef.set(null);
-                InputStream remaining = streamRef.getAndSet(null);
-                if (remaining != null) {
-                    try {
-                        remaining.close();
-                    } catch (IOException ignored) {
-                    }
-                }
+                throw hf;
             }
         }, IO_EXECUTOR).whenComplete((result, failure) -> {
             if (failure == null) request.complete(result);
             else request.completeExceptionally(failure);
         });
         return request;
+    }
+
+    private static HttpResponse<InputStream> sendHttpPost(
+            String endpoint,
+            String apiKey,
+            String requestConversationId,
+            byte[] bodyBytes,
+            String acceptHeader,
+            int effectiveTimeoutSec,
+            CompletableFuture<?> request,
+            AtomicReference<CompletableFuture<HttpResponse<InputStream>>> httpFutureRef
+    ) {
+        if (request.isCancelled()) throw new CancellationException();
+        HttpRequest.Builder reqBuilder = HttpRequest.newBuilder(URI.create(endpoint))
+                .timeout(Duration.ofSeconds(effectiveTimeoutSec))
+                .header("Content-Type", "application/json; charset=UTF-8")
+                .header("Accept", acceptHeader)
+                .header("User-Agent", USER_AGENT)
+                .header("X-Conversation-Id", requestConversationId)
+                .POST(HttpRequest.BodyPublishers.ofByteArray(bodyBytes));
+        if (!apiKey.isEmpty()) {
+            reqBuilder.header("Authorization", "Bearer " + apiKey);
+        }
+
+        CompletableFuture<HttpResponse<InputStream>> httpFuture =
+                HTTP_CLIENT.sendAsync(reqBuilder.build(), HttpResponse.BodyHandlers.ofInputStream());
+        httpFutureRef.set(httpFuture);
+        if (request.isCancelled()) {
+            httpFuture.cancel(true);
+            throw new CancellationException();
+        }
+        try {
+            return httpFuture.get();
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            if (request.isCancelled()) throw new CancellationException();
+            throw new ConnectionFailure(new IOException("HTTP request interrupted", ie), true);
+        } catch (ExecutionException ee) {
+            Throwable cause = ee.getCause() != null ? ee.getCause() : ee;
+            if (cause instanceof IOException io) {
+                throw new ConnectionFailure(io, isRequestStarted(io));
+            }
+            if (cause instanceof CancellationException ce) {
+                throw ce;
+            }
+            if (cause instanceof RuntimeException re) {
+                throw re;
+            }
+            throw new RuntimeException(cause.getMessage(), cause);
+        }
+    }
+
+    private static LlmCallResult executeResponsesRequest(
+            ConnectionConfig config,
+            String endpoint,
+            String apiKey,
+            String requestConversationId,
+            List<ChatMessage> priorMessages,
+            String userText,
+            @Nullable String screenshotBase64,
+            int estPromptTokens,
+            int effectiveTimeoutSec,
+            @Nullable Consumer<String> progressCallback,
+            CompletableFuture<?> request,
+            AtomicReference<CompletableFuture<HttpResponse<InputStream>>> httpFutureRef,
+            AtomicReference<InputStream> streamRef
+    ) {
+        JsonObject payload = buildResponsesPayload(config, requestConversationId, priorMessages, userText, screenshotBase64);
+        if (isActiveReasoningEffort(config.reasoningEffort())) {
+            SmartBuilderDebugLog.logInfo("Using Responses API reasoning.effort=" + config.reasoningEffort().trim());
+        }
+        byte[] bodyBytes = payload.toString().getBytes(StandardCharsets.UTF_8);
+        long startMs = System.currentTimeMillis();
+        boolean requestStarted = false;
+        try {
+            SmartBuilderDebugLog.logInfo("Opening Responses API connection to " + endpoint
+                    + " (payload " + bodyBytes.length + " bytes, timeout " + effectiveTimeoutSec + "s)");
+            report(progressCallback, "[STREAM]正在通过 Responses 缓存通道请求模型思考与输出...");
+            HttpResponse<InputStream> response = sendHttpPost(
+                    endpoint, apiKey, requestConversationId, bodyBytes,
+                    "application/json, text/event-stream", effectiveTimeoutSec, request, httpFutureRef
+            );
+            requestStarted = true;
+            InputStream responseStream = response.body();
+            streamRef.set(responseStream);
+            if (request.isCancelled()) throw new CancellationException();
+
+            int status = response.statusCode();
+            SmartBuilderDebugLog.logInfo("Received Responses HTTP status: " + status);
+            if (status < 200 || status >= 300) {
+                String errBody;
+                try {
+                    errBody = readAllUtf8(responseStream);
+                } catch (IOException error) {
+                    errBody = error.getMessage() == null ? "Unable to read error response" : error.getMessage();
+                } finally {
+                    streamRef.set(null);
+                }
+                SmartBuilderDebugLog.logSection("HTTP ERROR " + status + " (RESPONSES)", errBody);
+                String retryAfter = response.headers().firstValue("Retry-After").orElse(null);
+                throw new HttpFailure(status, retryAfter, errBody);
+            }
+
+            String contentType = response.headers().firstValue("Content-Type").orElse("").toLowerCase(Locale.ROOT);
+            if (contentType.contains("text/event-stream")) {
+                return parseResponsesSse(responseStream, estPromptTokens, startMs, endpoint, request, progressCallback);
+            }
+            String respBody = readAllUtf8(responseStream);
+            streamRef.set(null);
+            long elapsedMs = System.currentTimeMillis() - startMs;
+            return parseResponsesJson(respBody, estPromptTokens, elapsedMs, endpoint);
+        } catch (Throwable t) {
+            if (!request.isCancelled()) SmartBuilderDebugLog.logError("Responses HTTP request failed", t);
+            if (t instanceof IOException io) throw new ConnectionFailure(io, requestStarted || isRequestStarted(io));
+            throw (t instanceof RuntimeException re) ? re : new RuntimeException(t.getMessage(), t);
+        } finally {
+            httpFutureRef.set(null);
+            InputStream remaining = streamRef.getAndSet(null);
+            if (remaining != null) {
+                try {
+                    remaining.close();
+                } catch (IOException ignored) {
+                }
+            }
+        }
+    }
+
+    private static LlmCallResult parseResponsesSse(
+            InputStream responseStream,
+            int estPromptTokens,
+            long startMs,
+            String endpoint,
+            CompletableFuture<?> request,
+            @Nullable Consumer<String> progressCallback
+    ) throws IOException {
+        StringBuilder contentBuilder = new StringBuilder();
+        StringBuilder reasoningBuilder = new StringBuilder();
+        JsonObject completedResponse = null;
+        long lastReportMs = System.currentTimeMillis();
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(responseStream, StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (request.isCancelled()) throw new CancellationException();
+                String trimmed = line.trim();
+                if (!trimmed.startsWith("data:")) continue;
+                String data = trimmed.substring(5).trim();
+                if ("[DONE]".equals(data) || data.isEmpty()) continue;
+                try {
+                    JsonObject ev = JsonParser.parseString(data).getAsJsonObject();
+                    String type = ev.has("type") && ev.get("type").isJsonPrimitive() ? ev.get("type").getAsString() : "";
+                    if ("response.output_text.delta".equals(type) && ev.has("delta") && !ev.get("delta").isJsonNull()) {
+                        contentBuilder.append(ev.get("delta").getAsString());
+                    } else if ("response.reasoning_summary_text.delta".equals(type) && ev.has("delta") && !ev.get("delta").isJsonNull()) {
+                        reasoningBuilder.append(ev.get("delta").getAsString());
+                    } else if (("response.completed".equals(type) || "response.incomplete".equals(type))
+                            && ev.has("response") && ev.get("response").isJsonObject()) {
+                        completedResponse = ev.getAsJsonObject("response");
+                    }
+                } catch (Exception ignored) {
+                }
+                long now = System.currentTimeMillis();
+                if (now - lastReportMs >= 2000) {
+                    lastReportMs = now;
+                    if (contentBuilder.length() > 0) {
+                        report(progressCallback, "[STREAM]正在接收输出... 已生成 " + contentBuilder.length() + " 字");
+                    } else if (reasoningBuilder.length() > 0) {
+                        report(progressCallback, "[STREAM]AI 深度思考中... 已思考 " + reasoningBuilder.length() + " 字");
+                    }
+                }
+            }
+        }
+        long elapsedMs = System.currentTimeMillis() - startMs;
+        if (completedResponse != null) {
+            LlmCallResult parsed = parseResponsesJson(completedResponse.toString(), estPromptTokens, elapsedMs, endpoint);
+            if (!parsed.content().isBlank() || contentBuilder.length() == 0) {
+                return parsed;
+            }
+            return new LlmCallResult(contentBuilder.toString(), parsed.promptTokens(), parsed.completionTokens(),
+                    parsed.usageReported(), elapsedMs, parsed.cachedPromptTokens());
+        }
+        String text = contentBuilder.toString();
+        int completionTokens = Math.max(1, (text.length() + reasoningBuilder.length()) / 3);
+        LlmCallResult res = new LlmCallResult(text, estPromptTokens, completionTokens, false, elapsedMs, 0);
+        if (text.isBlank()) {
+            throw new EmptyModelResponseException("", reasoningBuilder.length(), res);
+        }
+        return res;
+    }
+
+    private static LlmCallResult executeChatCompletionsRequest(
+            ConnectionConfig config,
+            String endpoint,
+            String apiKey,
+            String requestConversationId,
+            List<ChatMessage> priorMessages,
+            String userText,
+            @Nullable String screenshotBase64,
+            int estPromptTokens,
+            int effectiveTimeoutSec,
+            boolean includePromptCacheKey,
+            @Nullable Consumer<String> progressCallback,
+            CompletableFuture<?> request,
+            AtomicReference<CompletableFuture<HttpResponse<InputStream>>> httpFutureRef,
+            AtomicReference<InputStream> streamRef
+    ) {
+        JsonObject payload = buildChatCompletionsPayload(
+                config, requestConversationId, priorMessages, userText, screenshotBase64, includePromptCacheKey
+        );
+        if (isActiveReasoningEffort(config.reasoningEffort())) {
+            SmartBuilderDebugLog.logInfo("Using reasoning_effort=" + config.reasoningEffort().trim());
+        }
+        byte[] bodyBytes = payload.toString().getBytes(StandardCharsets.UTF_8);
+        long startMs = System.currentTimeMillis();
+        boolean requestStarted = false;
+        try {
+            SmartBuilderDebugLog.logInfo("Opening streaming HttpClient connection to " + endpoint
+                    + " (payload " + bodyBytes.length + " bytes, timeout " + effectiveTimeoutSec + "s)");
+            HttpResponse<InputStream> response = sendHttpPost(
+                    endpoint, apiKey, requestConversationId, bodyBytes,
+                    "text/event-stream, application/json", effectiveTimeoutSec, request, httpFutureRef
+            );
+            requestStarted = true;
+            InputStream responseStream = response.body();
+            streamRef.set(responseStream);
+            if (request.isCancelled()) throw new CancellationException();
+
+            int status = response.statusCode();
+            SmartBuilderDebugLog.logInfo("Received HTTP status: " + status);
+
+            if (status < 200 || status >= 300) {
+                String errBody;
+                try {
+                    errBody = readAllUtf8(responseStream);
+                } catch (IOException error) {
+                    errBody = error.getMessage() == null ? "Unable to read error response" : error.getMessage();
+                } finally {
+                    streamRef.set(null);
+                }
+                SmartBuilderDebugLog.logSection("HTTP ERROR " + status, errBody);
+                String retryAfter = response.headers().firstValue("Retry-After").orElse(null);
+                throw new HttpFailure(status, retryAfter, errBody);
+            }
+
+            report(progressCallback, "[STREAM]已连接服务器 (HTTP 200)，等待模型输出...");
+
+            StringBuilder contentBuilder = new StringBuilder();
+            StringBuilder reasoningBuilder = new StringBuilder();
+            StringBuilder rawFallback = new StringBuilder();
+            boolean isSse = false;
+            String finishReason = "";
+            boolean usageReported = false;
+            int promptTokens = estPromptTokens;
+            int completionTokens = 0;
+            int cachedPromptTokens = 0;
+            long lastReportMs = System.currentTimeMillis();
+
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(responseStream, StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (request.isCancelled()) throw new CancellationException();
+                    String trimmed = line.trim();
+                    if (trimmed.isEmpty()) continue;
+
+                    if (trimmed.startsWith("data:")) {
+                        isSse = true;
+                        String data = trimmed.substring(5).trim();
+                        if ("[DONE]".equals(data)) break;
+                        try {
+                            JsonObject chunk = JsonParser.parseString(data).getAsJsonObject();
+                            if (chunk.has("usage") && chunk.get("usage").isJsonObject()) {
+                                JsonObject u = chunk.getAsJsonObject("usage");
+                                if (u.has("prompt_tokens") && !u.get("prompt_tokens").isJsonNull()) {
+                                    promptTokens = u.get("prompt_tokens").getAsInt();
+                                    usageReported = true;
+                                }
+                                if (u.has("completion_tokens") && !u.get("completion_tokens").isJsonNull()) {
+                                    completionTokens = u.get("completion_tokens").getAsInt();
+                                    usageReported = true;
+                                }
+                                cachedPromptTokens = Math.max(cachedPromptTokens, parseCachedPromptTokens(u, promptTokens));
+                            }
+                            JsonArray choices = chunk.getAsJsonArray("choices");
+                            if (choices != null && !choices.isEmpty()) {
+                                JsonObject c0 = choices.get(0).getAsJsonObject();
+                                if (c0.has("finish_reason") && !c0.get("finish_reason").isJsonNull()) {
+                                    finishReason = c0.get("finish_reason").getAsString();
+                                }
+                                JsonObject delta = c0.has("delta") && c0.get("delta").isJsonObject()
+                                        ? c0.getAsJsonObject("delta") : null;
+                                if (delta != null) {
+                                    if (delta.has("reasoning_content") && !delta.get("reasoning_content").isJsonNull()) {
+                                        reasoningBuilder.append(delta.get("reasoning_content").getAsString());
+                                    }
+                                    if (delta.has("content") && !delta.get("content").isJsonNull()) {
+                                        contentBuilder.append(delta.get("content").getAsString());
+                                    }
+                                }
+                            }
+                        } catch (Exception ignored) {
+                            // Ignore keep-alive or non-JSON SSE comments
+                        }
+
+                        long now = System.currentTimeMillis();
+                        if (now - lastReportMs >= 2000) {
+                            lastReportMs = now;
+                            if (contentBuilder.length() > 0) {
+                                report(progressCallback, "[STREAM]正在接收输出... 已生成 " + contentBuilder.length() + " 字");
+                            } else if (reasoningBuilder.length() > 0) {
+                                report(progressCallback, "[STREAM]AI 深度思考中... 已思考 " + reasoningBuilder.length() + " 字");
+                            }
+                        }
+                    } else if (!isSse) {
+                        rawFallback.append(line).append("\n");
+                    }
+                }
+            }
+
+            if (reasoningBuilder.length() > 0) {
+                SmartBuilderDebugLog.logSection("AI REASONING TRACE (" + reasoningBuilder.length() + " chars)",
+                        truncate(reasoningBuilder.toString(), 2000));
+            }
+
+            long elapsedMs = System.currentTimeMillis() - startMs;
+            if (isSse) {
+                String finalContent = contentBuilder.toString();
+                if (!usageReported) {
+                    completionTokens = Math.max(1, (finalContent.length() + reasoningBuilder.length()) / 3);
+                }
+                var result = new LlmCallResult(finalContent, promptTokens, completionTokens, usageReported, elapsedMs, cachedPromptTokens);
+                if (finalContent.isBlank()) {
+                    throw new EmptyModelResponseException(finishReason, reasoningBuilder.length(), result);
+                }
+                return result;
+            }
+
+            // Non-streaming JSON fallback
+            String respBody = rawFallback.toString().trim();
+            if (respBody.isEmpty()) {
+                throw new EmptyModelResponseException("", 0,
+                        new LlmCallResult("", promptTokens, 0, false, elapsedMs, 0));
+            }
+            JsonObject body;
+            try {
+                body = JsonParser.parseString(respBody).getAsJsonObject();
+            } catch (Throwable parseErr) {
+                SmartBuilderDebugLog.logSection("NON-JSON HTTP 200 RESPONSE (" + endpoint + ")", truncate(respBody, 600));
+                throw new RuntimeException("API 返回了非 JSON 内容（请检查 API 地址是否为有效的 OpenAI Chat Completions 接口，当前请求: "
+                        + endpoint + "，返回预览: " + truncate(respBody, 120) + "）");
+            }
+            if (body.has("usage") && body.get("usage").isJsonObject()) {
+                JsonObject u = body.getAsJsonObject("usage");
+                if (u.has("prompt_tokens") && !u.get("prompt_tokens").isJsonNull()) {
+                    promptTokens = u.get("prompt_tokens").getAsInt();
+                    usageReported = true;
+                }
+                if (u.has("completion_tokens") && !u.get("completion_tokens").isJsonNull()) {
+                    completionTokens = u.get("completion_tokens").getAsInt();
+                    usageReported = true;
+                }
+                cachedPromptTokens = Math.max(cachedPromptTokens, parseCachedPromptTokens(u, promptTokens));
+            }
+            JsonArray choices = body.getAsJsonArray("choices");
+            if (choices == null && body.has("error")) {
+                throw new RuntimeException("API error: " + truncate(body.get("error").toString(), 240));
+            }
+            JsonObject choice = choices == null || choices.isEmpty() ? new JsonObject() : choices.get(0).getAsJsonObject();
+            JsonObject message = choice.getAsJsonObject("message");
+            String msgContent = message != null && message.has("content") && !message.get("content").isJsonNull()
+                    ? message.get("content").getAsString() : "";
+            if (msgContent.isBlank()) {
+                String reason = choice.has("finish_reason") && !choice.get("finish_reason").isJsonNull()
+                        ? choice.get("finish_reason").getAsString() : "";
+                throw new EmptyModelResponseException(reason, 0,
+                        new LlmCallResult("", promptTokens, completionTokens, usageReported, elapsedMs, cachedPromptTokens));
+            }
+            if (!usageReported) {
+                completionTokens = Math.max(1, msgContent.length() / 3);
+            }
+            return new LlmCallResult(msgContent, promptTokens, completionTokens, usageReported, elapsedMs, cachedPromptTokens);
+        } catch (Throwable t) {
+            if (!request.isCancelled()) SmartBuilderDebugLog.logError("HTTP request failed", t);
+            if (t instanceof IOException io) throw new ConnectionFailure(io, requestStarted || isRequestStarted(io));
+            throw (t instanceof RuntimeException re) ? re : new RuntimeException(t.getMessage(), t);
+        } finally {
+            httpFutureRef.set(null);
+            InputStream remaining = streamRef.getAndSet(null);
+            if (remaining != null) {
+                try {
+                    remaining.close();
+                } catch (IOException ignored) {
+                }
+            }
+        }
     }
 
     private static String readAllUtf8(@Nullable InputStream is) throws Exception {

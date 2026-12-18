@@ -20,6 +20,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -541,8 +542,9 @@ class MasterProjectArchiveTest {
         assertEquals(3, extended.manifest().shots().size());
         assertTrue(extended.manifest().shots().stream().anyMatch(shot -> shot.yaw() == 210f && shot.sceneVersion() == 1));
 
+        var thirdTurn = new java.util.concurrent.atomic.AtomicInteger();
         var third = run(work, archive, extended, projectId, camera, false, "Shorten the hall", input -> {
-            assertTrue(input.contains("The hall is ready"), input);
+            if (thirdTurn.incrementAndGet() == 1) assertTrue(input.contains("The hall is ready"), input);
         }, List.of(
                 """
                 {"action":"revise","step_id":"hall","script":"box(9,2,4,12,2,8,'foundation');"}
@@ -637,6 +639,82 @@ class MasterProjectArchiveTest {
         assertEquals(first.compiledBlocks(), saved.restoreStore().compositeCompiledBlocks(false));
         assertTrue(saved.drafts().isEmpty());
         assertEquals(2, saved.manifest().shots().size());
+    }
+
+    @Test
+    void appendOnlyPrefixStaysByteIdenticalWithinAndAcrossProjectTurns(@TempDir Path work) throws Exception {
+        MasterProjectArchive archive = new MasterProjectArchive(work.resolve("projects"), SITE);
+        String projectId = MasterProjectArchive.newProjectId();
+        var camera = new MockCamera();
+        List<List<OpenAiArchitectClient.ChatMessage>> run1FullTranscripts = new ArrayList<>();
+        List<String> run1Replies = List.of(
+                """
+                {"action":"terrain","min_x":2,"max_x":12,"min_z":2,"max_z":12}
+                """,
+                """
+                {"action":"build","step":{"id":"base","purpose":"foundation"},"script":"box(4,2,4,8,2,8,'foundation');","palette":{"foundation":{"color":"#707478","texture":"stone"}}}
+                """,
+                """
+                {"action":"finish","panorama":false,"summary":"Base ready"}
+                """
+        );
+        var idx1 = new java.util.concurrent.atomic.AtomicInteger();
+        var run1 = new MasterArchitectOrchestrator(BOX, terrain(), (messages, input, image, progress) -> {
+            int turn = idx1.getAndIncrement();
+            List<OpenAiArchitectClient.ChatMessage> full = new ArrayList<>(messages);
+            full.add(new OpenAiArchitectClient.ChatMessage("user", input));
+            run1FullTranscripts.add(full);
+            if (turn == 0) {
+                assertTrue(input.contains("SITE (ground Y, not foot Y):"), input);
+            } else {
+                assertFalse(input.contains("SITE (ground Y, not foot Y):"), "Delta turns should not re-dump static site");
+                // Strict byte-for-byte append-only prefix invariant!
+                List<OpenAiArchitectClient.ChatMessage> prev = run1FullTranscripts.get(turn - 1);
+                assertEquals(prev.size() + 1, messages.size(), "Each turn appends exactly 1 user + 1 assistant");
+                for (int i = 0; i < prev.size(); i++) {
+                    assertEquals(prev.get(i), messages.get(i), "Prefix diverged at index " + i + " on turn " + (turn + 1));
+                }
+                assertEquals(new OpenAiArchitectClient.ChatMessage("assistant", run1Replies.get(turn - 1)),
+                        messages.get(messages.size() - 1));
+            }
+            return CompletableFuture.completedFuture(new OpenAiArchitectClient.LlmCallResult(
+                    run1Replies.get(turn), 2500 + turn * 200, 120, true, 10, turn == 0 ? 0 : 2400 + (turn - 1) * 200));
+        }, camera, options(work, false), null, archive, null, projectId).run("Build a base", null);
+
+        assertTrue(run1.budgetSummary().contains("缓存命中"), run1.budgetSummary());
+        assertEquals(3, run1FullTranscripts.size());
+
+        // Cross-player-turn follow-up on the SAME project must inherit the exact byte-for-byte prefix from Run 1!
+        var savedAfterRun1 = archive.load();
+        assertNotNull(savedAfterRun1);
+        assertFalse(savedAfterRun1.manifest().conversation().isEmpty());
+
+        List<OpenAiArchitectClient.ChatMessage> expectedFollowUpPrefix = new ArrayList<>(run1FullTranscripts.get(2));
+        expectedFollowUpPrefix.add(new OpenAiArchitectClient.ChatMessage("assistant", run1Replies.get(2)));
+
+        var idx2 = new java.util.concurrent.atomic.AtomicInteger();
+        var run2Replies = List.of(
+                """
+                {"action":"build","step":{"id":"wall","purpose":"wall"},"script":"box(4,3,4,8,5,4,'wall');","palette":{"wall":{"color":"#D0C8B8","texture":"stone"}}}
+                """,
+                """
+                {"action":"finish","panorama":false,"summary":"Wall added"}
+                """
+        );
+        new MasterArchitectOrchestrator(BOX, savedAfterRun1.terrain(), (messages, input, image, progress) -> {
+            int turn = idx2.getAndIncrement();
+            if (turn == 0) {
+                assertEquals(expectedFollowUpPrefix, messages, "Follow-up Turn 1 must preserve exact Run 1 prefix for cache hit");
+                assertFalse(input.contains("SITE (ground Y, not foot Y):"), "Restored transcript already has SITE in prefix");
+            }
+            return reply(run2Replies.get(turn));
+        }, camera, options(work, false), null, archive, savedAfterRun1, projectId).run("Add a north wall", null);
+
+        // Undo rewinds persisted conversation back to Run 1's exact transcript!
+        var afterRun2 = archive.load();
+        assertTrue(afterRun2.manifest().conversation().size() > savedAfterRun1.manifest().conversation().size());
+        var undone = archive.loadPrevious(afterRun2.checkpoint());
+        assertEquals(savedAfterRun1.manifest().conversation(), undone.manifest().conversation());
     }
 
     private static TerrainSnapshot terrain() {
