@@ -24,7 +24,6 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
-import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.client.renderer.MultiBufferSource;
@@ -54,7 +53,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-public class PonderPreviewScreen extends Screen {
+public class PonderPreviewScreen extends DraftInputScreen {
 
     private final PonderSessionState session;
     private final SelectionBox outerBox;
@@ -68,7 +67,6 @@ public class PonderPreviewScreen extends Screen {
     private final Map<BlockPos, BlockState> realWorldSnapshot = new HashMap<>();
     private boolean realWorldSnapshotLoaded = false;
     @Nullable private WorldReference displayedReference;
-    private String savedPromptDraft = "";
 
     // Compiled preview blocks (either Whitebox or Painted)
     private Map<BlockPos, BlockState> plannedInnerBlocks = new HashMap<>();
@@ -585,20 +583,9 @@ public class PonderPreviewScreen extends Screen {
         Component promptHint = Component.translatable(session.masterMode
                 ? "screen.smartbuilder.ponder.master_prompt_hint"
                 : "screen.smartbuilder.ponder.prompt_hint");
-        promptInput = addRenderableWidget(new EditBox(
-                this.font,
-                panelX + 6,
-                row1Y - 22,
-                panelW - 12,
-                19,
-                promptHint
-        ));
-        promptInput.setMaxLength(Integer.MAX_VALUE);
+        promptInput = inputBox(promptInput, panelX + 6, row1Y - 22, panelW - 12, 19,
+                promptHint, Integer.MAX_VALUE, "");
         promptInput.setHint(Component.literal(font.plainSubstrByWidth(promptHint.getString(), Math.max(0, promptInput.getWidth() - 10))));
-        if (!savedPromptDraft.isEmpty()) {
-            promptInput.setValue(savedPromptDraft);
-            savedPromptDraft = "";
-        }
 
         // API Settings inputs (compact layout + provider model fetcher + editable combo-boxes)
         int sx = panelX + 8;
@@ -607,16 +594,12 @@ public class PonderPreviewScreen extends Screen {
         int dropBtnW = 20;
         int comboW = Math.max(40, sw - dropBtnW - 2);
 
-        endpointInput = addRenderableWidget(new EditBox(this.font, sx, sy + 10, sw, 16,
-                Component.translatable("screen.smartbuilder.ponder.label_endpoint")));
-        endpointInput.setMaxLength(256);
-        endpointInput.setValue(SmartBuilderConfig.CLIENT.apiEndpoint.get());
+        endpointInput = inputBox(endpointInput, sx, sy + 10, sw, 16,
+                Component.translatable("screen.smartbuilder.ponder.label_endpoint"), 256, SmartBuilderConfig.CLIENT.apiEndpoint.get());
         endpointInput.setHint(Component.translatable("screen.smartbuilder.ponder.hint_endpoint"));
 
-        apiKeyInput = addRenderableWidget(new EditBox(this.font, sx, sy + 40, sw, 16,
-                Component.translatable("screen.smartbuilder.ponder.label_apikey")));
-        apiKeyInput.setMaxLength(256);
-        apiKeyInput.setValue(SmartBuilderConfig.CLIENT.apiKey.get());
+        apiKeyInput = inputBox(apiKeyInput, sx, sy + 40, sw, 16,
+                Component.translatable("screen.smartbuilder.ponder.label_apikey"), 256, SmartBuilderConfig.CLIENT.apiKey.get());
         apiKeyInput.setHint(Component.translatable("screen.smartbuilder.ponder.hint_apikey"));
 
         cachedProviderCatalog = OpenAiArchitectClient.getCachedCatalog(endpointInput.getValue());
@@ -631,10 +614,8 @@ public class PonderPreviewScreen extends Screen {
                 b -> triggerFetchProviderModels(false)
         ).bounds(sx, sy + 60, sw, 17).build());
 
-        modelInput = addRenderableWidget(new EditBox(this.font, sx, sy + 91, comboW, 16,
-                Component.translatable("screen.smartbuilder.ponder.label_model")));
-        modelInput.setMaxLength(128);
-        modelInput.setValue(SmartBuilderConfig.CLIENT.modelName.get());
+        modelInput = inputBox(modelInput, sx, sy + 91, comboW, 16,
+                Component.translatable("screen.smartbuilder.ponder.label_model"), 128, SmartBuilderConfig.CLIENT.modelName.get());
         modelInput.setHint(Component.translatable("screen.smartbuilder.ponder.hint_model"));
         modelInput.setResponder(v -> {
             if (activeDropdown == SettingsDropdown.MODEL) {
@@ -648,10 +629,8 @@ public class PonderPreviewScreen extends Screen {
                 b -> toggleSettingsDropdown(SettingsDropdown.MODEL)
         ).bounds(sx + comboW + 2, sy + 91, dropBtnW, 16).build());
 
-        reasoningInput = addRenderableWidget(new EditBox(this.font, sx, sy + 121, comboW, 16,
-                Component.translatable("screen.smartbuilder.ponder.label_reasoning")));
-        reasoningInput.setMaxLength(64);
-        reasoningInput.setValue(SmartBuilderConfig.CLIENT.reasoningEffort.get());
+        reasoningInput = inputBox(reasoningInput, sx, sy + 121, comboW, 16,
+                Component.translatable("screen.smartbuilder.ponder.label_reasoning"), 64, SmartBuilderConfig.CLIENT.reasoningEffort.get());
         reasoningInput.setHint(Component.translatable("screen.smartbuilder.ponder.hint_reasoning"));
 
         reasoningDropdownButton = addRenderableWidget(Button.builder(
@@ -868,9 +847,6 @@ public class PonderPreviewScreen extends Screen {
     }
 
     private void togglePreviewRender() {
-        if (promptInput != null) {
-            savedPromptDraft = promptInput.getValue();
-        }
         session.previewRenderEnabled = !session.previewRenderEnabled;
         draggingOrbit = false;
         draggingPan = false;

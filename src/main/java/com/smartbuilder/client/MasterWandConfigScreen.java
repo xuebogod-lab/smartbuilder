@@ -11,7 +11,6 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
-import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.InteractionHand;
@@ -23,7 +22,7 @@ import net.minecraft.world.item.ItemStack;
  * Players can freely switch back and forth between Page 1 (Bounds Config) and Page 2 (3D Ponder Preview);
  * switching to Page 2 immediately locks in the bounds and starts 3D Ponder rendering.
  */
-public class MasterWandConfigScreen extends Screen {
+public class MasterWandConfigScreen extends DraftInputScreen {
 
     private static final int PANEL_W = 324;
     private static final int PANEL_H = 204;
@@ -86,19 +85,19 @@ public class MasterWandConfigScreen extends Screen {
         int boxH = 16;
 
         // Row 1: X Axis (+X East, -X West)
-        eastInput = createIntBox(col1X, topPos + 43, boxW, boxH, currentData.eastPosX());
-        westInput = createIntBox(col2X, topPos + 43, boxW, boxH, currentData.westNegX());
+        eastInput = createIntBox(eastInput, col1X, topPos + 43, boxW, boxH, currentData.eastPosX());
+        westInput = createIntBox(westInput, col2X, topPos + 43, boxW, boxH, currentData.westNegX());
 
         // Row 2: Y Axis (+Y Up, -Y Down)
-        upInput = createIntBox(col1X, topPos + 64, boxW, boxH, currentData.upPosY());
-        downInput = createIntBox(col2X, topPos + 64, boxW, boxH, currentData.downNegY());
+        upInput = createIntBox(upInput, col1X, topPos + 64, boxW, boxH, currentData.upPosY());
+        downInput = createIntBox(downInput, col2X, topPos + 64, boxW, boxH, currentData.downNegY());
 
         // Row 3: Z Axis (+Z South, -Z North)
-        southInput = createIntBox(col1X, topPos + 85, boxW, boxH, currentData.southPosZ());
-        northInput = createIntBox(col2X, topPos + 85, boxW, boxH, currentData.northNegZ());
+        southInput = createIntBox(southInput, col1X, topPos + 85, boxW, boxH, currentData.southPosZ());
+        northInput = createIntBox(northInput, col2X, topPos + 85, boxW, boxH, currentData.northNegZ());
 
         // Row 4: Outer Margin + Mode toggles
-        outerMarginInput = createIntBox(leftPos + 104, topPos + 107, 44, boxH, currentData.outerMargin());
+        outerMarginInput = createIntBox(outerMarginInput, leftPos + 104, topPos + 107, 44, boxH, currentData.outerMargin());
 
         dualButton = modeButton("dual", 12, false, false);
         referenceButton = modeButton("reference", 113, false, true);
@@ -129,13 +128,11 @@ public class MasterWandConfigScreen extends Screen {
         ).bounds(leftPos + 140, btnY, 170, 19).build());
     }
 
-    private EditBox createIntBox(int x, int y, int w, int h, int initialValue) {
-        EditBox box = new EditBox(this.font, x, y, w, h, Component.empty());
-        box.setMaxLength(4);
-        box.setValue(Integer.toString(initialValue));
+    private EditBox createIntBox(EditBox previous, int x, int y, int w, int h, int initialValue) {
+        EditBox box = inputBox(previous, x, y, w, h, Component.empty(), 4, Integer.toString(initialValue));
         box.setFilter(s -> s.isEmpty() || s.chars().allMatch(Character::isDigit));
         box.setResponder(s -> errorMessage = "");
-        return addRenderableWidget(box);
+        return box;
     }
 
     private Button modeButton(String key, int offset, boolean solo, boolean reference) {
