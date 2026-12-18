@@ -55,12 +55,7 @@ final class ArchitectWorkshop {
     }
 
     static String find(JsonObject request, Scope scope, Set<Block> acquired) {
-        var shape = BlockShape.valueOf(request.has("shape") ? request.get("shape").getAsString().toUpperCase(Locale.ROOT) : "BLOCK");
-        if (request.has("scope")) scope = Objects.requireNonNull(Scope.parse(request.get("scope").getAsString()), "Invalid scope");
-        String query = request.has("query") ? request.get("query").getAsString().toLowerCase(Locale.ROOT) : "";
-        var matches = ModpackBlockMatcher.buildingMaterials(shape, scope, acquired).stream()
-                .map(ArchitectWorkshop::key).filter(id -> id.contains(query)).sorted().limit(24).toList();
-        return scope + " " + shape + " matches: " + matches;
+        return com.smartbuilder.ai.MaterialCatalog.find(request, scope, acquired);
     }
 
     private static String key(Block block) { return BuiltInRegistries.BLOCK.getKey(block).toString(); }
@@ -98,6 +93,10 @@ final class ArchitectWorkshop {
             String tag = pin.getKey();
             var pe = palette.get(tag);
             Scope selected = pe == null || pe.scope() == null ? scope : pe.scope();
+            if (selected == Scope.ALL_VANILLA && (pe == null || pe.scope() == null)
+                    && pin.getValue().contains(":") && !pin.getValue().startsWith("minecraft:")) {
+                selected = Scope.ALL_MODPACK;
+            }
             for (var shape : shapes.get(tag)) {
                 var pool = pools.computeIfAbsent(new Pool(shape, selected), p -> ModpackBlockMatcher.buildingMaterials(p.shape(), p.scope(), acquired));
                 Block match = pool.stream().filter(b -> key(b).equals(pin.getValue())).findFirst().orElse(null);

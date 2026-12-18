@@ -26,7 +26,14 @@ public class SmartBuilderClient {
         modEventBus.addListener(SmartBuilderClient::registerReloadListeners);
         MinecraftForge.EVENT_BUS.addListener(SelectionRenderer::onRenderLevelStage);
         MinecraftForge.EVENT_BUS.addListener(SmartBuilderClient::onLeftClickEmpty);
-        MinecraftForge.EVENT_BUS.addListener((ClientPlayerNetworkEvent.LoggingOut event) -> PonderSessionState.clearActiveSession());
+        MinecraftForge.EVENT_BUS.addListener((net.minecraftforge.event.TickEvent.ClientTickEvent event) -> {
+            if (event.phase == net.minecraftforge.event.TickEvent.Phase.END) com.smartbuilder.client.ClientMaterialLibrary.tick();
+        });
+        MinecraftForge.EVENT_BUS.addListener((net.minecraftforge.event.TagsUpdatedEvent event) -> com.smartbuilder.client.ClientMaterialLibrary.invalidate());
+        MinecraftForge.EVENT_BUS.addListener((ClientPlayerNetworkEvent.LoggingOut event) -> {
+            com.smartbuilder.client.ClientMaterialLibrary.invalidate();
+            PonderSessionState.clearActiveSession();
+        });
 
         // Enable the "Config" button in Minecraft's Mods menu
         ModLoadingContext.get().registerExtensionPoint(ConfigScreenHandler.ConfigScreenFactory.class, () ->

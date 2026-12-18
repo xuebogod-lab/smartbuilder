@@ -105,7 +105,7 @@ public final class ModpackBlockMatcher {
         }
     }
 
-    private record BlockEntry(
+    record BlockEntry(
             Block block,
             ResourceLocation id,
             String familyKey,
@@ -151,39 +151,65 @@ public final class ModpackBlockMatcher {
 
     private ModpackBlockMatcher() {}
 
+    private static java.util.Iterator<Block> pending;
+
+    public static synchronized void invalidateTags() {
+        initialized = false;
+        pending = null;
+    }
+
     public static synchronized void ensureInitialized() {
-        if (initialized) return;
-        for (BlockShape shape : BlockShape.values()) {
-            BY_SHAPE.put(shape, new ArrayList<>());
-            EXTENDED_BY_SHAPE.put(shape, new ArrayList<>());
-        }
+        advanceIndex(Long.MAX_VALUE);
+    }
 
-        for (Block block : BuiltInRegistries.BLOCK) {
-            ResourceLocation id = BuiltInRegistries.BLOCK.getKey(block);
-            if (id == null) continue;
-
-            BlockState state = block.defaultBlockState();
-            BlockShape shape = detectShape(block, state, id);
-            if (shape == null) continue;
-
-            MapColor mapColor = state.getMapColor(EmptyBlockGetter.INSTANCE, BlockPos.ZERO);
-            int rgb = mapColor != null ? mapColor.col : 0x808080;
-            if (rgb == 0 && !state.is(Blocks.OBSIDIAN) && !id.getPath().contains("black") && !id.getPath().contains("deepslate")) {
-                rgb = 0x555555;
+    // Client ticks warm the index in slices. An early tool call can finish it immediately.
+    static synchronized boolean advanceIndex(long deadline) {
+        if (initialized) return true;
+        if (pending == null) {
+            for (BlockShape shape : BlockShape.values()) {
+                BY_SHAPE.put(shape, new ArrayList<>());
+                EXTENDED_BY_SHAPE.put(shape, new ArrayList<>());
             }
-
-            int r = (rgb >> 16) & 0xFF;
-            int g = (rgb >> 8) & 0xFF;
-            int b = rgb & 0xFF;
-            boolean isVanilla = "minecraft".equals(id.getNamespace());
-            TextureFeel feel = detectTextureFeel(block, state, id);
-            String familyKey = extractMaterialFamily(id);
-
-            var entry = new BlockEntry(block, id, familyKey, isVanilla, r, g, b, shape, feel);
-            index(EXTENDED_BY_SHAPE, entry);
-            if (!isExcludedBlock(block, id)) index(BY_SHAPE, entry);
+            pending = BuiltInRegistries.BLOCK.iterator();
         }
+        while (pending.hasNext()) {
+            Block block = pending.next();
+            try {
+                register(block);
+            } catch (RuntimeException ex) {
+                com.mojang.logging.LogUtils.getLogger().warn("Skipping incompatible material {}", BuiltInRegistries.BLOCK.getKey(block), ex);
+            }
+            if (System.nanoTime() >= deadline) return false;
+        }
+        pending = null;
         initialized = true;
+        return true;
+    }
+
+    private static void register(Block block) {
+        ResourceLocation id = BuiltInRegistries.BLOCK.getKey(block);
+        if (id == null) return;
+
+        BlockState state = block.defaultBlockState();
+        BlockShape shape = detectShape(block, state, id);
+        if (shape == null) return;
+
+        MapColor mapColor = state.getMapColor(EmptyBlockGetter.INSTANCE, BlockPos.ZERO);
+        int rgb = mapColor != null ? mapColor.col : 0x808080;
+        if (rgb == 0 && !state.is(Blocks.OBSIDIAN) && !id.getPath().contains("black") && !id.getPath().contains("deepslate")) {
+            rgb = 0x555555;
+        }
+
+        int r = (rgb >> 16) & 0xFF;
+        int g = (rgb >> 8) & 0xFF;
+        int b = rgb & 0xFF;
+        boolean isVanilla = "minecraft".equals(id.getNamespace());
+        TextureFeel feel = detectTextureFeel(block, state, id);
+        String familyKey = extractMaterialFamily(id);
+
+        var entry = new BlockEntry(block, id, familyKey, isVanilla, r, g, b, shape, feel);
+        index(EXTENDED_BY_SHAPE, entry);
+        if (!isExcludedBlock(block, id)) index(BY_SHAPE, entry);
     }
 
     private static void index(Map<BlockShape, List<BlockEntry>> index, BlockEntry entry) {
@@ -645,14 +671,24 @@ public final class ModpackBlockMatcher {
     /** Exact choices use the same shape and palette filters as automatic matching. */
     public static synchronized List<Block> buildingMaterials(BlockShape shape, Scope scope, Set<Block> acquiredBlocks) {
         ensureInitialized();
-        return materialPool(shape, scope, acquiredBlocks).stream().map(BlockEntry::block)
-                .filter(b -> b.asItem() instanceof net.minecraft.world.item.BlockItem item && item.getBlock() == b)
-                .filter(b -> !b.defaultBlockState().hasBlockEntity() && b.defaultDestroyTime() >= 0)
-                .filter(b -> !b.defaultBlockState().isAir() && !(b instanceof net.minecraft.world.level.block.TntBlock))
-                .toList();
+        return materialPool(shape, scope, acquiredBlocks).stream().filter(ModpackBlockMatcher::canPin)
+                .map(BlockEntry::block).toList();
     }
 
-    private static List<BlockEntry> materialPool(BlockShape shape, Scope scope, Set<Block> acquiredBlocks) {
+    static boolean canPin(BlockEntry entry) {
+        Block b = entry.block();
+        return b.asItem() instanceof BlockItem item && item.getBlock() == b
+                && !b.defaultBlockState().hasBlockEntity() && b.defaultDestroyTime() >= 0
+                && !b.defaultBlockState().isAir() && !(b instanceof net.minecraft.world.level.block.TntBlock);
+    }
+
+    static synchronized List<BlockEntry> catalogEntries(BlockShape shape) {
+        ensureInitialized();
+        return List.copyOf(EXTENDED_BY_SHAPE.get(shape));
+    }
+
+    static synchronized List<BlockEntry> materialPool(BlockShape shape, Scope scope, Set<Block> acquiredBlocks) {
+        ensureInitialized();
         var entries = new ArrayList<BlockEntry>();
         if (scope == Scope.NATURAL || scope == Scope.ACQUIRED) {
             for (BlockEntry entry : EXTENDED_BY_SHAPE.get(shape)) {

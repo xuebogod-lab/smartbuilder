@@ -736,6 +736,8 @@ public final class MasterArchitectOrchestrator {
     private String query(JsonObject action) {
         String tool = text(action, "action", "");
         if (tool.equals("read_file") && text(action, "path", "").endsWith(".png")) return projectFileTool(tool, action);
+        // Acquired blocks and the current resource-pack samples change independently of scene edits.
+        if (tool.equals("find_materials")) return executeQuery(action);
         return memory.query(action, () -> executeQuery(action));
     }
 

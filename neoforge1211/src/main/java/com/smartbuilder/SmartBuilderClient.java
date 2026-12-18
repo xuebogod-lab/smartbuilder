@@ -30,7 +30,14 @@ public class SmartBuilderClient {
         modEventBus.addListener(this::registerReloadListeners);
         NeoForge.EVENT_BUS.addListener(SelectionRenderer::onRenderLevelStage);
         NeoForge.EVENT_BUS.addListener(this::onLeftClickEmpty);
-        NeoForge.EVENT_BUS.addListener((ClientPlayerNetworkEvent.LoggingOut event) -> PonderSessionState.clearActiveSession());
+        NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.client.event.ClientTickEvent.Post event) -> {
+            com.smartbuilder.client.ClientMaterialLibrary.tick();
+        });
+        NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.event.TagsUpdatedEvent event) -> com.smartbuilder.client.ClientMaterialLibrary.invalidate());
+        NeoForge.EVENT_BUS.addListener((ClientPlayerNetworkEvent.LoggingOut event) -> {
+            com.smartbuilder.client.ClientMaterialLibrary.invalidate();
+            PonderSessionState.clearActiveSession();
+        });
 
         // Enable the "Config" button in Minecraft's Mods menu
         modContainer.registerExtensionPoint(IConfigScreenFactory.class, (container, parent) ->
