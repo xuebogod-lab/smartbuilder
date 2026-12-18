@@ -11,6 +11,7 @@ import com.mojang.blaze3d.vertex.VertexSorting;
 import com.mojang.math.Axis;
 import com.smartbuilder.ai.SceneBlockConnections;
 import com.smartbuilder.ai.master.PonderCaptureCoordinator;
+import com.smartbuilder.ai.master.ReviewView;
 import com.smartbuilder.data.SelectionBox;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
@@ -60,7 +61,12 @@ final class PonderReviewRenderer {
             target.setClearColor(0.30f, 0.36f, 0.43f, 1.0f);
             target.clear(Minecraft.ON_OSX);
             target.bindWrite(true);
-            RenderSystem.setProjectionMatrix(new Matrix4f().setOrtho(0, WIDTH, HEIGHT, 0, 1, 65536), VertexSorting.ORTHOGRAPHIC_Z);
+            if (request.view().eye() != null) {
+                RenderSystem.setProjectionMatrix(new Matrix4f().setPerspective((float)Math.toRadians(request.view().fov()),
+                        (float)WIDTH / HEIGHT, 0.045f, 512f), VertexSorting.DISTANCE_TO_ORIGIN);
+            } else {
+                RenderSystem.setProjectionMatrix(new Matrix4f().setOrtho(0, WIDTH, HEIGHT, 0, 1, 65536), VertexSorting.ORTHOGRAPHIC_Z);
+            }
             modelView.identity();
             RenderSystem.applyModelViewMatrix();
             RenderSystem.setShaderFogStart(Float.MAX_VALUE);
@@ -92,13 +98,23 @@ final class PonderReviewRenderer {
         Quaternionf rotation = Axis.XP.rotationDegrees(camera.pitch()).mul(Axis.YP.rotationDegrees(camera.yaw()));
         float scale = fit(frame, camera, rotation);
         var pose = new PoseStack();
-        pose.translate(WIDTH * 0.5f, HEIGHT * 0.5f, -32768);
-        pose.scale(scale, -scale, scale);
-        pose.mulPose(rotation);
-        pose.translate(-camera.focusWorldX(), -camera.focusWorldY(), -camera.focusWorldZ());
+        var view = request.view();
+        var origin = innerBox.min();
+        if (view.eye() != null) {
+            var eye = view.eye();
+            BlockPos center = origin.offset((int)Math.floor(eye.x), (int)Math.floor(eye.y), (int)Math.floor(eye.z));
+            clip = new SelectionBox(center.offset(-48,-40,-48), center.offset(48,40,48));
+            pose.mulPose(view.rotation());
+            pose.translate(-eye.x, -eye.y, -eye.z);
+        } else {
+            pose.translate(WIDTH * 0.5f, HEIGHT * 0.5f, -32768);
+            pose.scale(scale, -scale, scale);
+            pose.mulPose(rotation);
+            pose.translate(origin.getX()-camera.focusWorldX(), origin.getY()-camera.focusWorldY(), origin.getZ()-camera.focusWorldZ());
+        }
 
         var preview = SceneBlockConnections.preview(request.previewInnerBlocks(), innerBox, minecraft.level);
-        var scene = new Scene(innerBox.min(), preview, terrain);
+        var scene = new Scene(origin, preview, terrain, view);
         var dispatcher = minecraft.getBlockRenderer();
         // In Fabulous mode the item-entity render layer can bind a different framebuffer.
         var itemTranslucent = RenderType.itemEntityTranslucentCull(TextureAtlas.LOCATION_BLOCKS);
@@ -113,7 +129,7 @@ final class PonderReviewRenderer {
             }
             if (state.getRenderShape() == RenderShape.INVISIBLE || isBuried(scene, pos, state)) continue;
             pose.pushPose();
-            pose.translate(pos.getX(), pos.getY(), pos.getZ());
+            pose.translate(pos.getX()-origin.getX(), pos.getY()-origin.getY(), pos.getZ()-origin.getZ());
             dispatcher.renderSingleBlock(state, pose, blockBuffers, LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY);
             pose.popPose();
         }
@@ -121,9 +137,9 @@ final class PonderReviewRenderer {
         var surfaceLayer = RenderType.debugStructureQuads();
         VertexConsumer vertices = buffers.getBuffer(surfaceLayer);
         for (FluidSurface surface : fluids) {
-            float x = surface.pos().getX();
-            float y = surface.pos().getY() + surface.height();
-            float z = surface.pos().getZ();
+            float x = surface.pos().getX()-origin.getX();
+            float y = surface.pos().getY()-origin.getY() + surface.height();
+            float z = surface.pos().getZ()-origin.getZ();
             vertices.addVertex(pose.last(), x, y, z).setColor(surface.color());
             vertices.addVertex(pose.last(), x, y, z + 1).setColor(surface.color());
             vertices.addVertex(pose.last(), x + 1, y, z + 1).setColor(surface.color());
@@ -173,8 +189,9 @@ final class PonderReviewRenderer {
 
     private record FluidSurface(BlockPos pos, float height, int color) {}
 
-    private record Scene(BlockPos origin, SceneBlockConnections.Preview preview, Map<BlockPos, BlockState> terrain) {
+    private record Scene(BlockPos origin, SceneBlockConnections.Preview preview, Map<BlockPos, BlockState> terrain, ReviewView view) {
         BlockState stateAt(BlockPos pos) {
+            if (!view.visible(pos, origin)) return Blocks.AIR.defaultBlockState();
             BlockState edited = preview.planned().get(pos.subtract(origin));
             return edited != null ? edited : preview.contextState(pos, terrain.getOrDefault(pos, Blocks.AIR.defaultBlockState()));
         }

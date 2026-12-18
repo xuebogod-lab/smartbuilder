@@ -28,6 +28,118 @@ import java.util.function.BiFunction;
 import static org.junit.jupiter.api.Assertions.*;
 
 class MasterProjectArchiveTest {
+    @Test void furnitureLookupAndPlacementAgree() {
+        var scope = ModpackBlockMatcher.Scope.ALL_VANILLA;
+        for (String name : List.of("crafting_table", "furnace", "chest", "bookshelf", "red_bed", "smoker", "blast_furnace", "anvil")) {
+            var request = new JsonObject();
+            request.addProperty("query", name);
+            for (String shape : List.of("BLOCK", "DECOR")) {
+                request.addProperty("shape", shape);
+                String page = ArchitectWorkshop.find(request, scope, java.util.Set.of());
+                assertTrue(page.contains("decor(x,y,z,'" + name + "','north')"), page);
+            }
+            assertTrue(ArchitectWorkshop.find(request, ModpackBlockMatcher.Scope.ACQUIRED, java.util.Set.of()).contains("total=0"));
+        }
+        assertFalse(ModpackBlockMatcher.buildingMaterials(BlockShape.BLOCK, scope, java.util.Set.of()).contains(Blocks.FURNACE));
+        assertThrows(IllegalArgumentException.class, () -> ModpackBlockMatcher.resolveDecorBlock("painting"));
+        var shop = new ArchitectWorkshop();
+        shop.bindings.put("room", Map.of("decor:furnace", "decor:furnace"));
+        var plan = com.smartbuilder.ai.VoxelScriptEngine.execute("decor(3,1,3,'furnace','west'); bed(8,1,8,'east');", BOX, null);
+        var paint = shop.paint("room", new JsonObject(), plan.voxels(), Map.of(), new java.util.HashMap<>(), scope, java.util.Set.of());
+        assertTrue(paint.pins().isEmpty());
+        assertFalse(paint.report().contains("Unavailable"), paint.report());
+        assertTrue(paint.blocks().get(new BlockPos(3,1,3)).is(Blocks.FURNACE));
+        assertTrue(paint.blocks().get(new BlockPos(9,1,8)).is(Blocks.RED_BED));
+        assertThrows(IllegalArgumentException.class, () -> com.smartbuilder.ai.VoxelScriptEngine.execute("bed(0,1,0,'west');", BOX, null));
+    }
+
+    @Test void compareAndRestoreAcrossTurnsKeepsOtherLayersAndBindings(@TempDir Path work) throws Exception {
+        var archive = new MasterProjectArchive(work.resolve("projects"), SITE);
+        var id = MasterProjectArchive.newProjectId();
+        run(work, archive, null, id, new MockCamera(), false, "Base", x -> {}, "", List.of("""
+            {"action":"build","step":{"id":"hall"},"script":"decor(3,1,4,'furnace','west'); decor(7,1,4,'blue_bed','south'); set(1,1,1,'base');","exact":{"base":"minecraft:obsidian"}}
+            """, """
+            {"action":"build","step":{"id":"gate"},"script":"set(6,2,4,'stone');"}
+            """, "{\"action\":\"finish\"}"));
+        var initial = archive.load();
+        var hall = initial.layers().get("hall");
+        var foot = hall.compiledBlocks().get(new BlockPos(7,1,4));
+        var head = hall.compiledBlocks().get(new BlockPos(7,1,5));
+        assertTrue(foot.is(Blocks.BLUE_BED) && head.is(Blocks.BLUE_BED));
+        assertEquals(Direction.SOUTH, head.getValue(BlockStateProperties.HORIZONTAL_FACING));
+        assertEquals(net.minecraft.world.level.block.state.properties.BedPart.HEAD, head.getValue(BlockStateProperties.BED_PART));
+        assertEquals(net.minecraft.world.level.block.state.properties.BedPart.FOOT, foot.getValue(BlockStateProperties.BED_PART));
+        var spec = initial.manifest().specs().get("hall");
+        var view = new LayeredVoxelStore(initial.terrain()).createReadOnlyUpstreamView("hall");
+        for (String code : List.of("decor(0,1,0,'bed','west');", "decor(7,1,4,'bed','south');set(7,1,5,'stone');")) {
+            assertThrows(IllegalArgumentException.class, () -> RhinoModuleExecutor.execute(code,
+                    spec.withGeometry(MasterPlan.siteBounds(BOX), spec.terrainConstraint()), BOX, view));
+        }
+        run(work, archive, initial, id, new MockCamera(), false, "Remove", x -> {}, "", List.of("""
+            {"action":"revise","step_id":"hall","script":"set(1,1,1,'base');","exact":{"base":"minecraft:stone"}}
+            """, "{\"action\":\"finish\"}"));
+        var second = archive.load();
+        var text = new StringBuilder();
+        run(work, archive, second, id, new MockCamera(), false, "Restore", text::append, "", List.of("""
+            {"action":"versions","step_id":"hall"}
+            """, """
+            {"action":"compare_version","step_id":"hall","version":%d}
+            """.formatted(hall.version()), """
+            {"action":"restore_version","step_id":"hall","version":%d}
+            """.formatted(hall.version()), "{\"action\":\"finish\"}"));
+        assertTrue(text.toString().contains("versions=["), text.toString());
+        assertTrue(text.toString().contains("minecraft:furnace=-1"), text.toString());
+        var restored = archive.load();
+        assertEquals(hall.compiledBlocks(), restored.layers().get("hall").compiledBlocks());
+        assertEquals(hall.script(), restored.layers().get("hall").script());
+        assertEquals(initial.manifest().bindings(), restored.manifest().bindings());
+        assertEquals(initial.layers().get("gate").version(), restored.layers().get("gate").version());
+        assertTrue(restored.layers().get("hall").version() > second.layers().get("hall").version());
+        assertEquals(4, restored.manifest().layerHistory().size());
+    }
+
+    @Test void perspectiveAndCutawayUseLocalCoordinates(@TempDir Path work) throws Exception {
+        var camera = new MockCamera();
+        var feedback = new StringBuilder();
+        var archive = new MasterProjectArchive(work, SITE);
+        var result = run(work, archive, null, MasterProjectArchive.newProjectId(), camera,
+                true, "Room", feedback::append, "", List.of("""
+                {"action":"view","clip_above_y":4}
+                """, """
+                {"action":"build","step":{"id":"room"},"script":"set(4,3,5,'stone');","capture":false}
+                """, """
+                {"action":"view","position":[2,4,6],"look_at":[4,4,6],"include_terrain":false,"clip_above_y":5,"clip_min_x":2}
+                """, """
+                {"action":"finish","panorama":false,"partial":true,"remaining":"roof"}
+                """));
+        assertTrue(feedback.toString().contains("original world"));
+        assertTrue(result.pendingModulesWithReasons().containsValue("roof"));
+        assertTrue(result.summary().contains("部分完成"));
+        var prior = archive.load();
+        var finished = run(work, archive, prior, prior.projectId(), new MockCamera(), false, "Add roof", x -> {}, "", List.of("""
+                {"action":"build","step":{"id":"roof"},"script":"set(4,4,5,'stone');"}
+                """, "{\"action\":\"finish\"}"));
+        assertTrue(finished.pendingModulesWithReasons().isEmpty());
+        var view = camera.lastView;
+        assertFalse(view.terrain());
+        assertTrue(view.visible(ORIGIN.offset(2,5,4), ORIGIN));
+        assertFalse(view.visible(ORIGIN.offset(2,6,4), ORIGIN));
+        assertFalse(view.visible(ORIGIN.offset(1,5,4), ORIGIN));
+        assertEquals(-1, view.rotation().transform(new org.joml.Vector3f(1,0,0)).z, 0.001);
+        for (String invalid : List.of("{'position':[1,1,1]}", "{'clip_min_x':3,'clip_max_x':1}", "{'fov':180}"))
+            assertThrows(IllegalArgumentException.class, () -> ReviewView.parse(JsonParser.parseString(invalid).getAsJsonObject()));
+    }
+
+    @Test void onlyIdenticalMaterialResultsAreAbbreviated() {
+        var memory = new DirectorMemory();
+        var query = new JsonObject();
+        assertEquals("A", memory.materials(query,"A"));
+        assertTrue(memory.materials(query,"A").contains("refresh:true"));
+        assertEquals("B",memory.materials(query,"B"));
+        query.addProperty("refresh", true);
+        assertEquals("B",memory.materials(query,"B"));
+    }
+
     @Test void legacyUndoFindsPreviousTranscriptWithoutUsingTimestamps(@TempDir Path work) throws Exception {
         var archive = new MasterProjectArchive(work, SITE);
         var id = MasterProjectArchive.newProjectId();
@@ -641,6 +753,16 @@ class MasterProjectArchiveTest {
 
     private static final class MockCamera implements PonderCaptureCoordinator.CaptureGateway {
         private SelectionBox lastFocus;
+        private ReviewView lastView;
+
+        @Override
+        public CompletableFuture<PonderCaptureCoordinator.CaptureResult> captureView(String task, String step, int version,
+                PonderCaptureCoordinator.CameraPreset preset, SelectionBox focus, BlockPos anchor, String facing,
+                boolean terrain, Map<BlockPos, BlockState> blocks, Float yaw, Float pitch, Float zoom, ReviewView view) {
+            lastView = view;
+            assertEquals(view.terrain(), terrain);
+            return captureWithOverrides(task, step, version, preset, focus, anchor, facing, terrain, blocks, yaw, pitch, zoom);
+        }
 
         @Override
         public CompletableFuture<PonderCaptureCoordinator.CaptureResult> capture(String task, String step, int version,

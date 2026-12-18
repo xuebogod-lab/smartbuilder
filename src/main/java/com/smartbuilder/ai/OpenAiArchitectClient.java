@@ -114,8 +114,14 @@ public class OpenAiArchitectClient {
             String script,
             VoxelScriptEngine.ScriptResult scriptResult,
             @Nullable Map<String, BlueprintDslCompiler.PaletteEntry> optionalPalette,
-            @Nullable Map<net.minecraft.core.BlockPos, net.minecraft.world.level.block.state.BlockState> compiledBlocks
+            @Nullable Map<net.minecraft.core.BlockPos, net.minecraft.world.level.block.state.BlockState> compiledBlocks,
+            boolean partial
     ) {
+        public ShapePlan(String title, String summary, String script, VoxelScriptEngine.ScriptResult scriptResult,
+                         @Nullable Map<String, BlueprintDslCompiler.PaletteEntry> optionalPalette,
+                         @Nullable Map<net.minecraft.core.BlockPos, net.minecraft.world.level.block.state.BlockState> compiledBlocks) {
+            this(title, summary, script, scriptResult, optionalPalette, compiledBlocks, false);
+        }
         public ShapePlan(
                 String title,
                 String summary,

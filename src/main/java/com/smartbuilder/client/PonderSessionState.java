@@ -11,6 +11,7 @@ import com.smartbuilder.ai.WorldContextExtractor;
 import com.smartbuilder.ai.master.MasterProjectArchive;
 import com.smartbuilder.ai.master.WorldReference;
 import com.smartbuilder.ai.master.PonderCaptureCoordinator;
+import com.smartbuilder.ai.master.ReviewView;
 import com.smartbuilder.data.SelectionBox;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
@@ -385,18 +386,18 @@ public class PonderSessionState {
                         @Nullable BlockPos worldTargetAnchor, String anchorFacing,
                         boolean includeSurroundingTerrain, Map<BlockPos, BlockState> previewInnerBlocks
                 ) {
-                    return captureWithOverrides(taskId, moduleId, candidateVersion, preset, worldFocusBox,
+                    return captureView(taskId, moduleId, candidateVersion, preset, worldFocusBox,
                             worldTargetAnchor, anchorFacing, includeSurroundingTerrain, previewInnerBlocks,
-                            null, null, null);
+                            null, null, null, ReviewView.DEFAULT);
                 }
 
                 @Override
-                public CompletableFuture<PonderCaptureCoordinator.CaptureResult> captureWithOverrides(
+                public CompletableFuture<PonderCaptureCoordinator.CaptureResult> captureView(
                         String taskId, String moduleId, int candidateVersion,
                         PonderCaptureCoordinator.CameraPreset preset, SelectionBox worldFocusBox,
                         @Nullable BlockPos worldTargetAnchor, String anchorFacing,
                         boolean includeSurroundingTerrain, Map<BlockPos, BlockState> previewInnerBlocks,
-                        @Nullable Float customYaw, @Nullable Float customPitch, @Nullable Float customZoom
+                        @Nullable Float customYaw, @Nullable Float customPitch, @Nullable Float customZoom, ReviewView view
                 ) {
                     CompletableFuture<PonderCaptureCoordinator.CaptureResult> fut = new CompletableFuture<>();
                     Minecraft.getInstance().execute(() -> {
@@ -418,7 +419,7 @@ public class PonderSessionState {
                         pendingAgentCapture = new PonderCaptureCoordinator.CaptureRequest(
                                 taskId, moduleId, candidateVersion, preset, worldFocusBox,
                                 worldTargetAnchor, anchorFacing, includeSurroundingTerrain,
-                                previewInnerBlocks, customYaw, customPitch, customZoom, fut
+                                previewInnerBlocks, customYaw, customPitch, customZoom, view, fut
                         );
                     });
                     return fut;
@@ -620,7 +621,12 @@ public class PonderSessionState {
     }
 
     private void announceShapePlan(OpenAiArchitectClient.ShapePlan plan) {
-        chatLog.add(Component.literal("[" + currentTitle + "] " + plan.summary()).withStyle(ChatFormatting.GREEN));
+        boolean partial = masterMode && plan.partial();
+        chatLog.add(Component.literal("[" + currentTitle + "] " + plan.summary()).withStyle(partial ? ChatFormatting.YELLOW : ChatFormatting.GREEN));
+        if (partial) {
+            notifyGameChat("大师建筑「" + plan.title() + "」部分完成，已保留现有成果。请在预览中查看未完成项并继续修改。", ChatFormatting.YELLOW);
+            return;
+        }
         if (whiteboxMode) {
             chatLog.add(Component.translatable("screen.smartbuilder.ponder.whitebox_ready",
                     plan.scriptResult().usedTags().size(), plan.scriptResult().voxels().size())

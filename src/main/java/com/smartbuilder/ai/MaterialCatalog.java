@@ -118,7 +118,12 @@ public final class MaterialCatalog {
     public static String find(JsonObject request, Scope inherited, Set<Block> acquired) {
         Scope scope = inherited == Scope.ALL_VANILLA ? Scope.ALL_MODPACK : inherited;
         if (request.has("scope")) scope = Objects.requireNonNull(Scope.parse(request.get("scope").getAsString()), "Invalid scope");
-        BlockShape shape = BlockShape.valueOf(field(request, "shape", "block").toUpperCase(Locale.ROOT));
+        String requested = field(request, "shape", "block");
+        String term = field(request, "query", "");
+        if (requested.equals("bed") || requested.equals("decor") || requested.equals("furniture")) {
+            return furniture(request, scope, acquired, requested.equals("bed") && term.isBlank() ? "bed" : term);
+        }
+        BlockShape shape = BlockShape.valueOf(requested.toUpperCase(Locale.ROOT));
         Scan scan = current;
         List<Row> rows = new ArrayList<>();
         for (var e : ModpackBlockMatcher.materialPool(shape, scope, acquired)) {
@@ -131,7 +136,35 @@ public final class MaterialCatalog {
             }
             rows.add(row);
         }
-        return scope + " " + shape + " matches: " + search(rows, request) + (scan.done ? "" : " (sampling; ~ estimated)");
+        String matches = search(rows, request);
+        if (shape == BlockShape.BLOCK && !term.isBlank() && !request.has("group_by") && !request.has("family")
+                && !request.has("texture") && !request.has("color") && !request.has("tag") && !request.has("offset")) {
+            String extra = furniture(request, scope, acquired, term);
+            if (!extra.contains("total=0")) matches += "\n" + extra;
+            else if (term.contains("painting")) matches += " Painting is an entity; use a wall mosaic of blocks.";
+        }
+        return scope + " " + shape + " matches: " + matches + (scan.done ? "" : " (sampling; ~ estimated)");
+    }
+
+    private static String furniture(JsonObject request, Scope scope, Set<Block> acquired, String query) {
+        String key = query.toLowerCase(Locale.ROOT).replaceFirst("^decor:", "").replaceFirst("^minecraft:", "").replace(' ', '_');
+        if (key.equals("workbench")) key = "crafting_table";
+        List<String> hits = new ArrayList<>();
+        String mod = field(request, "mod", "");
+        boolean bedsOnly = field(request, "shape", "").equals("bed");
+        for (var entry : ModpackBlockMatcher.FURNITURE.entrySet()) {
+            if (bedsOnly && !entry.getKey().endsWith("_bed")) continue;
+            var block = entry.getValue();
+            if ((!mod.isEmpty() && !mod.equals("minecraft")) || scope == Scope.NATURAL || scope == Scope.ACQUIRED && !acquired.contains(block)) continue;
+            String name = block.getName().getString();
+            if (!entry.getKey().contains(key) && !name.toLowerCase(Locale.ROOT).contains(query)) continue;
+            hits.add("minecraft:" + entry.getKey() + " " + name + " decor(x,y,z,'" + entry.getKey() + "','north')");
+        }
+        int start = request.has("offset") ? Math.max(0, Math.min(hits.size(), request.get("offset").getAsInt())) : 0;
+        int end = Math.min(hits.size(), start + (request.has("limit") ? Math.min(24, Math.max(1, request.get("limit").getAsInt())) : 12));
+        return scope + " DECOR matches: total=" + hits.size() + (end < hits.size() ? " next_offset=" + end : "")
+                + (key.contains("painting") ? " Painting entities unsupported; build a block mosaic." : "")
+                + (bedsOnly || key.contains("bed") ? " Foot at x,y,z; head one block toward facing." : "") + "\n" + String.join("\n", hits.subList(start,end));
     }
 
     static String search(List<Row> rows, JsonObject request) {

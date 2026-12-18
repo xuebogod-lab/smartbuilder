@@ -64,6 +64,7 @@ public final class PonderCaptureCoordinator {
             @Nullable Float customYaw,
             @Nullable Float customPitch,
             @Nullable Float customZoom,
+            ReviewView view,
             CompletableFuture<CaptureResult> future
     ) {}
 
@@ -115,6 +116,13 @@ public final class PonderCaptureCoordinator {
         ) {
             return capture(taskId, moduleId, candidateVersion, preset, worldFocusBox,
                     worldTargetAnchor, anchorFacing, includeSurroundingTerrain, previewInnerBlocks);
+        }
+
+        default CompletableFuture<CaptureResult> captureView(String taskId, String moduleId, int candidateVersion,
+                CameraPreset preset, SelectionBox box, @Nullable BlockPos anchor, String facing, boolean terrain,
+                Map<BlockPos, BlockState> blocks, @Nullable Float yaw, @Nullable Float pitch, @Nullable Float zoom,
+                ReviewView view) {
+            return captureWithOverrides(taskId, moduleId, candidateVersion, preset, box, anchor, facing, terrain, blocks, yaw, pitch, zoom);
         }
 
         default void publishLivePreview(

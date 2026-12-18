@@ -604,6 +604,11 @@ public final class ModpackBlockMatcher {
 
         BlockState state = candidates.get(idx).defaultBlockState();
 
+        if (state.hasProperty(BlockStateProperties.BED_PART)) {
+            state = state.setValue(BlockStateProperties.BED_PART, tv.topHalf()
+                    ? net.minecraft.world.level.block.state.properties.BedPart.HEAD
+                    : net.minecraft.world.level.block.state.properties.BedPart.FOOT);
+        }
         if (tv.axis() != null && state.hasProperty(RotatedPillarBlock.AXIS)) {
             state = state.setValue(RotatedPillarBlock.AXIS, tv.axis());
         }
@@ -766,49 +771,47 @@ public final class ModpackBlockMatcher {
         };
     }
 
-    public static boolean isKnownDecorKind(String name) {
-        if (name == null || name.isBlank()) return false;
-        return switch (name.trim().toLowerCase(Locale.ROOT)) {
-            case "campfire", "soul_campfire", "stonecutter", "composter", "barrel", "chest",
-                    "crafting_table", "workbench", "furnace", "smoker", "blast_furnace",
-                    "bookshelf", "anvil", "grindstone", "smithing_table", "loom",
-                    "cartography_table", "lectern", "cauldron", "brewing_stand",
-                    "hay_bale", "hay_block", "jukebox", "enchanting_table", "bell", "scaffolding" -> true;
-            default -> false;
+    // Explicit furniture is separate from auto-paint candidates. Never expose arbitrary block entities.
+    static final Map<String, Block> FURNITURE = furniture();
+
+    private static Map<String, Block> furniture() {
+        Map<String, Block> result = new java.util.TreeMap<>();
+        for (Block block : List.of(Blocks.CAMPFIRE, Blocks.SOUL_CAMPFIRE, Blocks.STONECUTTER, Blocks.COMPOSTER,
+                Blocks.BARREL, Blocks.CHEST, Blocks.CRAFTING_TABLE, Blocks.FURNACE, Blocks.SMOKER, Blocks.BLAST_FURNACE,
+                Blocks.BOOKSHELF, Blocks.ANVIL, Blocks.GRINDSTONE, Blocks.SMITHING_TABLE, Blocks.LOOM,
+                Blocks.CARTOGRAPHY_TABLE, Blocks.LECTERN, Blocks.CAULDRON, Blocks.BREWING_STAND, Blocks.HAY_BLOCK,
+                Blocks.JUKEBOX, Blocks.ENCHANTING_TABLE, Blocks.BELL, Blocks.SCAFFOLDING, Blocks.ENDER_CHEST,
+                Blocks.FLETCHING_TABLE, Blocks.NOTE_BLOCK, Blocks.LODESTONE, Blocks.FLOWER_POT,
+                Blocks.CHISELED_BOOKSHELF)) {
+            result.put(BuiltInRegistries.BLOCK.getKey(block).getPath(), block);
+        }
+        for (var color : net.minecraft.world.item.DyeColor.values()) {
+            String name = color.getName() + "_bed";
+            result.put(name, BuiltInRegistries.BLOCK.get(ResourceLocation.parse("minecraft:" + name)));
+        }
+        return java.util.Collections.unmodifiableMap(result);
+    }
+
+    public static String decorName(String raw) {
+        String kind = raw.trim().toLowerCase(Locale.ROOT).replaceFirst("^decor:", "").replaceFirst("^minecraft:", "");
+        return switch (kind) {
+            case "workbench", "crafting table" -> "crafting_table";
+            case "fire" -> "campfire";
+            case "bed" -> "red_bed";
+            case "hay", "hay_bale" -> "hay_block";
+            default -> kind;
         };
     }
 
+    public static boolean isKnownDecorKind(String name) {
+        return name != null && FURNITURE.containsKey(decorName(name));
+    }
+
     public static Block resolveDecorBlock(String partTag) {
-        String kind = partTag != null && partTag.startsWith("decor:")
-                ? partTag.substring("decor:".length()).trim().toLowerCase(Locale.ROOT)
-                : (partTag == null ? "" : partTag.trim().toLowerCase(Locale.ROOT));
-        return switch (kind) {
-            case "campfire", "fire" -> Blocks.CAMPFIRE;
-            case "soul_campfire" -> Blocks.SOUL_CAMPFIRE;
-            case "stonecutter" -> Blocks.STONECUTTER;
-            case "composter" -> Blocks.COMPOSTER;
-            case "barrel" -> Blocks.BARREL;
-            case "chest" -> Blocks.CHEST;
-            case "crafting_table", "workbench" -> Blocks.CRAFTING_TABLE;
-            case "furnace" -> Blocks.FURNACE;
-            case "smoker" -> Blocks.SMOKER;
-            case "blast_furnace" -> Blocks.BLAST_FURNACE;
-            case "bookshelf" -> Blocks.BOOKSHELF;
-            case "anvil" -> Blocks.ANVIL;
-            case "grindstone" -> Blocks.GRINDSTONE;
-            case "smithing_table" -> Blocks.SMITHING_TABLE;
-            case "loom" -> Blocks.LOOM;
-            case "cartography_table" -> Blocks.CARTOGRAPHY_TABLE;
-            case "lectern" -> Blocks.LECTERN;
-            case "cauldron" -> Blocks.CAULDRON;
-            case "brewing_stand" -> Blocks.BREWING_STAND;
-            case "hay_bale", "hay_block", "hay" -> Blocks.HAY_BLOCK;
-            case "jukebox" -> Blocks.JUKEBOX;
-            case "enchanting_table" -> Blocks.ENCHANTING_TABLE;
-            case "bell" -> Blocks.BELL;
-            case "scaffolding" -> Blocks.SCAFFOLDING;
-            default -> Blocks.BARREL;
-        };
+        Block block = FURNITURE.get(decorName(partTag));
+        if (block == null) throw new IllegalArgumentException("Unsupported decor " + partTag
+                + ". Query find_materials shape DECOR. Painting entities are unsupported; use a block mosaic instead.");
+        return block;
     }
 
     public static int[] parseHexRgb(String hex) {

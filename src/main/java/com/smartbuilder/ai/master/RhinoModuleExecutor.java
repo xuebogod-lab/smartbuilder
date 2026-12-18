@@ -1,5 +1,6 @@
 package com.smartbuilder.ai.master;
 
+import com.smartbuilder.ai.ModpackBlockMatcher;
 import com.smartbuilder.ai.VoxelScriptEngine.BlockShape;
 import com.smartbuilder.ai.VoxelScriptEngine.TaggedVoxel;
 import com.smartbuilder.data.SelectionBox;
@@ -111,6 +112,7 @@ public final class RhinoModuleExecutor {
             Context.exit();
         }
 
+        com.smartbuilder.ai.VoxelScriptEngine.validateBeds(canvas.voxels);
         return new ModuleExecResult(
                 canvas.voxels,
                 canvas.usedTags,
@@ -642,7 +644,14 @@ public final class RhinoModuleExecutor {
         JsFn decorFn = a -> {
             String kind = toStr(a, 3, "barrel").trim().toLowerCase(Locale.ROOT);
             Direction d = a.length > 4 ? parseDir(toStr(a, 4, "north")) : Direction.NORTH;
-            c.put(toInt(a, 0), toInt(a, 1), toInt(a, 2), BlockShape.DECOR, "decor:" + kind, d != null ? d : Direction.NORTH, null, false, false);
+            kind = ModpackBlockMatcher.decorName(kind);
+            ModpackBlockMatcher.resolveDecorBlock(kind);
+            if (d == null || !d.getAxis().isHorizontal()) d = Direction.NORTH;
+            int x = toInt(a, 0), y = toInt(a, 1), z = toInt(a, 2);
+            c.put(x, y, z, BlockShape.DECOR, "decor:" + kind, d, null, false, false);
+            if (kind.endsWith("_bed")) {
+                c.put(x + d.getStepX(), y, z + d.getStepZ(), BlockShape.DECOR, "decor:" + kind, d, null, true, false);
+            }
             return 0;
         };
         def(scope, "decor", decorFn); def(scope, "furniture", decorFn);

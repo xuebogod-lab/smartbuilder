@@ -83,6 +83,7 @@ public final class VoxelScriptEngine {
             stmt.exec(env);
         }
 
+        validateBeds(env.voxels);
         return new ScriptResult(
                 env.voxels,
                 env.usedTags,
@@ -91,6 +92,20 @@ public final class VoxelScriptEngine {
                 env.unknownFunctions,
                 parser.warnings
         );
+    }
+
+    public static void validateBeds(Map<BlockPos, TaggedVoxel> voxels) {
+        // A clipped or overwritten bed half cannot survive a world update.
+        for (var entry : voxels.entrySet()) {
+            var v = entry.getValue();
+            if (v.shape() != BlockShape.DECOR || !v.partTag().endsWith("_bed")) continue;
+            var other = voxels.get(entry.getKey().relative(v.topHalf() ? v.facing().getOpposite() : v.facing()));
+            if (other == null || other.shape() != BlockShape.DECOR || !v.partTag().equals(other.partTag())
+                    || v.facing() != other.facing() || v.topHalf() == other.topHalf()) {
+                throw new IllegalArgumentException("Bed clipped or overwritten at " + entry.getKey().toShortString()
+                        + ". Leave both foot and head clear; head is one block in facing direction.");
+            }
+        }
     }
 
     // ==================== Runtime Environment ====================
@@ -185,6 +200,16 @@ public final class VoxelScriptEngine {
             voxels.put(new BlockPos(x, y, z), new TaggedVoxel(shape, cleanTag, facing, axis, topHalf, openOrHanging));
             usedTags.add(cleanTag);
             tagShapes.computeIfAbsent(cleanTag, k -> new LinkedHashSet<>()).add(shape);
+        }
+
+        void putDecor(int x, int y, int z, String kind, Direction dir) {
+            kind = ModpackBlockMatcher.decorName(kind);
+            ModpackBlockMatcher.resolveDecorBlock(kind);
+            if (dir == null || !dir.getAxis().isHorizontal()) dir = Direction.NORTH;
+            putVoxel(x, y, z, BlockShape.DECOR, "decor:" + kind, dir, null, false, false);
+            if (kind.endsWith("_bed")) {
+                putVoxel(x + dir.getStepX(), y, z + dir.getStepZ(), BlockShape.DECOR, "decor:" + kind, dir, null, true, false);
+            }
         }
 
         Object callFunction(String name, List<Object> args) {
@@ -307,7 +332,7 @@ public final class VoxelScriptEngine {
                     int x = toInt(args, 0), y = toInt(args, 1), z = toInt(args, 2);
                     String kind = toStr(args, 3, "barrel").trim().toLowerCase(Locale.ROOT);
                     Direction dir = args.size() > 4 ? parseDirection(toStr(args, 4, "north")) : Direction.NORTH;
-                    putVoxel(x, y, z, BlockShape.DECOR, "decor:" + kind, dir != null ? dir : Direction.NORTH, null, false, false);
+                    putDecor(x, y, z, kind, dir);
                     return 0.0;
                 }
                 case "box", "fill" -> {
@@ -386,8 +411,7 @@ public final class VoxelScriptEngine {
                     if (ModpackBlockMatcher.isKnownDecorKind(name)) {
                         int x = toInt(args, 0), y = toInt(args, 1), z = toInt(args, 2);
                         Direction dir = args.size() > 3 ? parseDirection(toStr(args, 3, "north")) : Direction.NORTH;
-                        putVoxel(x, y, z, BlockShape.DECOR, "decor:" + name.toLowerCase(Locale.ROOT),
-                                dir != null ? dir : Direction.NORTH, null, false, false);
+                        putDecor(x, y, z, name, dir);
                         return 0.0;
                     }
                     UserFunction fn = userFunctions.get(name);

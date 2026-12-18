@@ -150,7 +150,8 @@ public final class MasterArchitectAgent {
                     runResult.combinedScript(),
                     runResult.compositeVoxels(),
                     runResult.sharedPalette(),
-                    runResult.compiledBlocks()
+                    runResult.compiledBlocks(),
+                    runResult.stoppedByBudgetOrTimeout() || !runResult.pendingModulesWithReasons().isEmpty()
             );
         }, AGENT_EXECUTOR);
 

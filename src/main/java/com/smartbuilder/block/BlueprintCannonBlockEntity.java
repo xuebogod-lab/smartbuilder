@@ -314,6 +314,12 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
         return targetStates.computeIfAbsent(change.blockState(), BlockStateUtil::parseOrAir);
     }
 
+    private final BlueprintBeds beds = new BlueprintBeds();
+
+    private BlueprintBeds.Mate bedMate(BlueprintData bp, BlockPos pos, BlockState target) {
+        return beds.mate(bp, pos, target, i -> targetState(bp.changes().get(i)));
+    }
+
     private void printNext(Level level, BlueprintData bp) {
         // Bound the work when a large stretch of the blueprint already matches the world.
         for (int skipped = 0; currentIndex < bp.changes().size() && skipped < SCAN_BATCH; skipped++) {
@@ -336,6 +342,21 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
                 pauseAt(STATUS_PROTECTED, Items.AIR);
                 return;
             }
+            // Place both bed halves together, charging one item whichever appears first.
+            var mate = bedMate(bp, targetPos, target);
+            BlockState mateBefore = null;
+            if (mate != null) {
+                if (!level.isInWorldBounds(mate.pos()) || !level.getWorldBorder().isWithinBounds(mate.pos()) || !level.hasChunkAt(mate.pos())) {
+                    pauseAt(STATUS_BLOCKED, Items.AIR);
+                    return;
+                }
+                mateBefore = level.getBlockState(mate.pos());
+                if (mateBefore == mate.state()) mate = null;
+                else if (mateBefore.hasBlockEntity()) {
+                    pauseAt(STATUS_PROTECTED, Items.AIR);
+                    return;
+                }
+            }
             Item needed = target.getBlock().asItem();
             CannonSupply.Extraction material = null;
             if (!target.isAir() && needed != Items.AIR) {
@@ -346,7 +367,14 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
                 }
             }
 
-            if (!level.setBlock(targetPos, target, Block.UPDATE_ALL)) {
+            int flags = mate == null ? Block.UPDATE_ALL : Block.UPDATE_CLIENTS | Block.UPDATE_KNOWN_SHAPE;
+            if (!level.setBlock(targetPos, target, flags)) {
+                if (material != null) material.refund(level, worldPosition);
+                pauseAt(STATUS_BLOCKED, Items.AIR);
+                return;
+            }
+            if (mate != null && !level.setBlock(mate.pos(), mate.state(), Block.UPDATE_ALL)) {
+                level.setBlock(targetPos, before, flags | Block.UPDATE_SUPPRESS_DROPS);
                 if (material != null) material.refund(level, worldPosition);
                 pauseAt(STATUS_BLOCKED, Items.AIR);
                 return;
@@ -355,6 +383,10 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
                 undoLog.clear();
                 newPrint = false;
                 undoSkipped = 0;
+            }
+            if (mate != null) {
+                level.updateNeighborsAt(targetPos, target.getBlock());
+                undoLog.record(mate.pos(), mateBefore, level.getBlockState(mate.pos()), blockEntityTag(level, mate.pos()));
             }
             undoLog.record(targetPos, before, level.getBlockState(targetPos), blockEntityTag(level, targetPos));
             if (material != null) {
@@ -433,7 +465,10 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
             boolean matches = change.matches(current, data) || (connected && current.is(expected.getBlock())
                     && data == null && Block.updateFromNeighbourShapes(expected, level, pos) == current);
             if (matches) {
-                if (current != change.before() && !level.setBlock(pos, change.before(), Block.UPDATE_ALL | Block.UPDATE_SUPPRESS_DROPS)) {
+                // The other bed half has its own undo entry and its own original terrain.
+                int flags = block instanceof net.minecraft.world.level.block.BedBlock
+                        ? Block.UPDATE_CLIENTS | Block.UPDATE_KNOWN_SHAPE : Block.UPDATE_ALL;
+                if (current != change.before() && !level.setBlock(pos, change.before(), flags | Block.UPDATE_SUPPRESS_DROPS)) {
                     undoSkipped++;
                 }
             } else if (current != change.before() || data != null) {
@@ -495,6 +530,9 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
                 } else {
                     scanUnloaded = true;
                 }
+                var mate = bedMate(bp, pos, target);
+                if (mate != null && mate.index() >= currentIndex && mate.index() < scanIndex
+                        && (!level.hasChunkAt(mate.pos()) || level.getBlockState(mate.pos()) != mate.state())) continue;
                 scannedNeeds.merge(item, 1, Integer::sum);
             }
             if (scanIndex >= bp.changes().size()) {

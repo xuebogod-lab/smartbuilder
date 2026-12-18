@@ -69,6 +69,21 @@ final class DirectorMemory {
                 + (quietTurns >= 3 ? "。已连续查询 " + quietTurns + " 轮，尚未施工。" : "。");
     }
 
+    // Results can change while inventory or resource sampling changes. Compare fresh results,
+    // keeping only the most recent pages instead of repeatedly sending identical material tables.
+    private final LinkedHashMap<JsonObject,String> materialPages = new LinkedHashMap<>(16, .75f, true);
+
+    String materials(JsonObject request, String result) {
+        JsonObject key = request.deepCopy();
+        key.remove("plan");
+        key.remove("refresh");
+        String previous = materialPages.put(key, result);
+        if (materialPages.size() > 24) materialPages.remove(materialPages.keySet().iterator().next());
+        if (!result.equals(previous) || request.has("refresh") && request.get("refresh").getAsBoolean()) return result;
+        reused++;
+        return "Same material results (refresh:true for full list): " + clip(result, 230);
+    }
+
     String query(JsonObject request, Supplier<String> execute) {
         JsonObject key = request.deepCopy();
         key.remove("plan");
@@ -91,7 +106,7 @@ final class DirectorMemory {
     String context(String receipt) {
         StringBuilder out = new StringBuilder();
         if (!errors.isEmpty()) out.append("\nUNRESOLVED EDITS (latest working scene preserved): ").append(errors);
-        if (quietTurns >= 3) out.append("\n").append(quietTurns).append(" consecutive inspection turns. Use existing evidence to submit a concrete edit now or finish. Query again only for a missing fact; batch all missing facts together.");
+        if (quietTurns >= 3) out.append("\n").append(quietTurns).append(" consecutive inspection turns. Related reads can be batched.");
         if (reads.isEmpty()) return out.toString();
         out.append("\nWORKING SET (unchanged until edits; refresh:true for an omitted page):\n");
         int available = Math.max(450, (quietTurns >= 4 ? 1250 : 2400) - cost(receipt));

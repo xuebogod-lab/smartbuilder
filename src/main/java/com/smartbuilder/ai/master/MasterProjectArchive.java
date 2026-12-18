@@ -59,7 +59,14 @@ public final class MasterProjectArchive {
 
     public record Site(String worldId, String dimension, SelectionBox outer, SelectionBox inner, boolean solo) {}
     public record Turn(String request, String acceptedSummary) {}
-    record LayerRef(String artifactId, String stepId, int version) {}
+    record LayerRef(String artifactId, String stepId, int version, List<String> imports, Map<String,String> pins,
+                    String support, MasterPlan.ModuleSpec spec, boolean draft) {
+        LayerRef(String artifactId, String stepId, int version) { this(artifactId, stepId, version, null, null, null, null, false); }
+        LayerRef withSource(List<String> uses, Map<String,String> bindings, String support, MasterPlan.ModuleSpec spec) {
+            return new LayerRef(artifactId, stepId, version, List.copyOf(uses), Map.copyOf(bindings), support, spec, false);
+        }
+        LayerRef asDraft() { return new LayerRef(artifactId, stepId, version, null, null, null, null, true); }
+    }
     record DraftRef(LayerRef layer, MasterPlan.ModuleSpec spec, String supportMode) {}
     record Shot(String id, String stepId, int stepVersion, int sceneVersion,
                 PonderCaptureCoordinator.CameraPreset preset, float yaw, float pitch, float zoom) {}
@@ -292,7 +299,7 @@ public final class MasterProjectArchive {
         return ref;
     }
 
-    private LayeredVoxelStore.ModuleLayer loadLayer(String projectId, LayerRef ref) throws IOException {
+    LayeredVoxelStore.ModuleLayer loadLayer(String projectId, LayerRef ref) throws IOException {
         try (var in = new InputStreamReader(new GZIPInputStream(Files.newInputStream(layerPath(projectId, ref))), StandardCharsets.UTF_8)) {
             LayerData data = GSON.fromJson(in, LayerData.class);
             List<BlockState> states = data.states().stream().map(MasterProjectArchive::decodeState).toList();

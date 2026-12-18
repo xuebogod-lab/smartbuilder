@@ -79,9 +79,11 @@ final class ArchitectWorkshop {
         var shapes = new LinkedHashMap<String, Set<BlockShape>>();
         for (var v : voxels.values()) {
             shapes.computeIfAbsent(v.partTag(), ignored -> EnumSet.noneOf(BlockShape.class)).add(v.shape());
-            if (v.partTag().contains(":")) pins.putIfAbsent(v.partTag(), v.partTag());
+            if (v.shape() != BlockShape.DECOR && v.partTag().contains(":")) pins.putIfAbsent(v.partTag(), v.partTag());
         }
         pins.keySet().retainAll(shapes.keySet());
+        // Old archives may contain synthetic decor:... pins from automatic tag detection.
+        pins.entrySet().removeIf(e -> e.getKey().startsWith("decor:") && e.getKey().equals(e.getValue()));
         if (!retain.isEmpty() && Collections.disjoint(changedTags, shapes.keySet())) {
             throw new IllegalArgumentException("No matching paint tags. Available: " + shapes.keySet());
         }
@@ -98,6 +100,28 @@ final class ArchitectWorkshop {
                 selected = Scope.ALL_MODPACK;
             }
             for (var shape : shapes.get(tag)) {
+                if (shape == BlockShape.DECOR) {
+                    Block nativeBlock = ModpackBlockMatcher.resolveDecorBlock(tag);
+                    if (ModpackBlockMatcher.isKnownDecorKind(pin.getValue())) {
+                        Block replacement = ModpackBlockMatcher.resolveDecorBlock(pin.getValue());
+                        if ((replacement instanceof net.minecraft.world.level.block.BedBlock) == (nativeBlock instanceof net.minecraft.world.level.block.BedBlock)
+                                && selected != Scope.NATURAL && (selected != Scope.ACQUIRED || acquired.contains(replacement))) {
+                            chosen.put(tag + "/" + shape, replacement);
+                            continue;
+                        }
+                    }
+                    notes.add("Ignored incompatible pin " + pin.getValue() + "; native furniture retained for " + tag);
+                    continue;
+                }
+                if (shape == BlockShape.BLOCK && ModpackBlockMatcher.isKnownDecorKind(pin.getValue())) {
+                    var block = ModpackBlockMatcher.resolveDecorBlock(pin.getValue());
+                    if (block instanceof net.minecraft.world.level.block.BedBlock) {
+                        notes.add("Bed needs two cells; use decor(x,y,z,'" + ModpackBlockMatcher.decorName(pin.getValue()) + "','north') instead of set");
+                    } else if (selected != Scope.NATURAL && (selected != Scope.ACQUIRED || acquired.contains(block))) {
+                        chosen.put(tag + "/" + shape, block);
+                        continue;
+                    }
+                }
                 var pool = pools.computeIfAbsent(new Pool(shape, selected), p -> ModpackBlockMatcher.buildingMaterials(p.shape(), p.scope(), acquired));
                 Block match = pool.stream().filter(b -> key(b).equals(pin.getValue())).findFirst().orElse(null);
                 if (match == null) {
@@ -131,6 +155,16 @@ final class ArchitectWorkshop {
     }
 
     String changes(LayeredVoxelStore.ModuleLayer before, LayeredVoxelStore.ModuleLayer after) {
+        var history = recentPaint.computeIfAbsent(after.moduleId(), ignored -> new ArrayDeque<>());
+        if (before != null && history.isEmpty()) history.add(before.materialFingerprint());
+        boolean repeated = history.contains(after.materialFingerprint());
+        history.addLast(after.materialFingerprint());
+        if (history.size() > 5) history.removeFirst();
+        return difference(before, after)
+                + (repeated ? ". Repeated block result. Versions can be compared or restored." : "");
+    }
+
+    static String difference(LayeredVoxelStore.ModuleLayer before, LayeredVoxelStore.ModuleLayer after) {
         var old = before == null ? Map.<BlockPos, BlockState>of() : before.compiledBlocks();
         var now = after.compiledBlocks();
         int added = 0, changed = 0, removed = 0;
@@ -139,12 +173,13 @@ final class ArchitectWorkshop {
             else if (old.get(e.getKey()) != e.getValue()) changed++;
         }
         for (var p : old.keySet()) if (!now.containsKey(p)) removed++;
-        var history = recentPaint.computeIfAbsent(after.moduleId(), ignored -> new ArrayDeque<>());
-        if (before != null && history.isEmpty()) history.add(before.materialFingerprint());
-        boolean repeated = history.contains(after.materialFingerprint());
-        history.addLast(after.materialFingerprint());
-        if (history.size() > 5) history.removeFirst();
+        Map<String,Integer> counts = new TreeMap<>();
+        for (var state : old.values()) counts.merge(key(state.getBlock()), -1, Integer::sum);
+        for (var state : now.values()) counts.merge(key(state.getBlock()), 1, Integer::sum);
+        counts.values().removeIf(count -> count == 0);
         return "Layer edits: +" + added + " changed=" + changed + " removed=" + removed
-                + (repeated ? ". Repeated block result. Skip further color retries; continue the design." : "");
+                + " block count delta=" + counts.entrySet().stream()
+                .sorted(Comparator.comparing(e -> !ModpackBlockMatcher.isKnownDecorKind(e.getKey())))
+                .limit(32).toList() + (counts.size() > 32 ? " (first 32 types)" : "");
     }
 }
