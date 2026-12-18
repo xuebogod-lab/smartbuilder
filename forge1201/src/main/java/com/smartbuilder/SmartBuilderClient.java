@@ -30,6 +30,9 @@ public class SmartBuilderClient {
         MinecraftForge.EVENT_BUS.addListener((net.minecraftforge.event.TickEvent.ClientTickEvent event) -> {
             if (event.phase == net.minecraftforge.event.TickEvent.Phase.END) com.smartbuilder.client.ClientMaterialLibrary.tick();
         });
+        MinecraftForge.EVENT_BUS.addListener((net.minecraftforge.event.TickEvent.RenderTickEvent event) -> {
+            if (event.phase == net.minecraftforge.event.TickEvent.Phase.END) PonderSessionState.processActivePendingCapture();
+        });
         MinecraftForge.EVENT_BUS.addListener((net.minecraftforge.event.TagsUpdatedEvent event) -> com.smartbuilder.client.ClientMaterialLibrary.invalidate());
         MinecraftForge.EVENT_BUS.addListener((ClientPlayerNetworkEvent.LoggingOut event) -> {
             com.smartbuilder.client.ClientMaterialLibrary.invalidate();

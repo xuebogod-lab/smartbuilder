@@ -84,4 +84,20 @@ class BlueprintTransferTest {
             assertEquals(original, BlueprintData.CODEC.parse(NbtOps.INSTANCE,buf.readNbt()).result().orElseThrow());
         } finally { buf.release(); }
     }
+
+    @Test void largeCompressedEditPayloadSlicesAndRejectsOversizedDecompression() throws Exception {
+        byte[] raw = new byte[120_000];
+        new Random(99).nextBytes(raw);
+        byte[] compressed = BlueprintTransfer.gzip(raw);
+        byte[] assembled = null;
+        var slices = parts(compressed);
+        assertTrue(slices.size() > 1, "Large incompressible payload should split across multiple 24KB slices");
+        for (var slice : slices) {
+            assertTrue(slice.bytes().length <= BlueprintTransfer.PART);
+            assembled = uploads.receive(player, slice, 1);
+        }
+        assertArrayEquals(compressed, assembled);
+        assertArrayEquals(raw, BlueprintTransfer.gunzip(assembled, 256_000));
+        assertThrows(java.io.IOException.class, () -> BlueprintTransfer.gunzip(compressed, 50_000));
+    }
 }

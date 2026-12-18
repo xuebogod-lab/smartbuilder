@@ -27,6 +27,7 @@ import net.minecraftforge.network.NetworkRegistry;
 import net.minecraftforge.network.PacketDistributor;
 import net.minecraftforge.network.simple.SimpleChannel;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -34,10 +35,13 @@ import java.util.function.BiConsumer;
 import java.util.function.Function;
 
 public final class ForgeNetwork {
-    private static final String VERSION = "2";
+    private static final String VERSION = "3";
+    private static final int MAX_EDIT_DECOMPRESSED_BYTES = 2 * 1024 * 1024;
     private static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
             new ResourceLocation("smartbuilder", "main"), () -> VERSION, VERSION::equals, VERSION::equals);
     private static final BlueprintTransfer UPLOADS = new BlueprintTransfer();
+    private static final BlueprintTransfer EDIT_UPLOADS = new BlueprintTransfer();
+    private record EditSlice(Slice slice) {}
     private ForgeNetwork() {}
 
     public record Context(Player player) {
@@ -80,19 +84,31 @@ public final class ForgeNetwork {
                 b -> new CannonProjectilePayload(b.readBlockPos(), b.readBlockPos()), CannonProjectilePayload::handleOnClient);
         register(5, CannonSupplyPayload.class, NetworkDirection.PLAY_TO_CLIENT,
                 ForgeNetwork::writeReport, ForgeNetwork::readReport, CannonSupplyPayload::handleOnClient);
-        register(6, SaveBlueprintEditPayload.class, NetworkDirection.PLAY_TO_SERVER,
-                ForgeNetwork::writeBlueprintEdits, ForgeNetwork::readBlueprintEdits, SaveBlueprintEditPayload::handleOnServer);
+        register(6, EditSlice.class, NetworkDirection.PLAY_TO_SERVER,
+                (p, b) -> b.writeUUID(p.slice().id()).writeVarInt(p.slice().size()).writeVarInt(p.slice().offset()).writeByteArray(p.slice().bytes()),
+                b -> new EditSlice(new Slice(b.readUUID(), b.readVarInt(), b.readVarInt(), b.readByteArray(BlueprintTransfer.PART))),
+                ForgeNetwork::receiveEdit);
         register(7, EditorTableActionPayload.class, NetworkDirection.PLAY_TO_SERVER,
                 (p, b) -> b.writeBlockPos(p.pos()).writeVarInt(p.containerId()).writeVarInt(p.action()),
                 b -> new EditorTableActionPayload(b.readBlockPos(), b.readVarInt(), b.readVarInt()),
                 EditorTableActionPayload::handleOnServer);
         MinecraftForge.EVENT_BUS.addListener((TickEvent.ServerTickEvent event) -> {
-            if (event.phase == TickEvent.Phase.END && event.getServer().getTickCount() % 100 == 0) UPLOADS.expire(System.nanoTime());
+            if (event.phase == TickEvent.Phase.END && event.getServer().getTickCount() % 100 == 0) {
+                long now = System.nanoTime();
+                UPLOADS.expire(now);
+                EDIT_UPLOADS.expire(now);
+            }
         });
         MinecraftForge.EVENT_BUS.addListener((PlayerEvent.PlayerLoggedOutEvent event) -> {
-            if (event.getEntity() instanceof ServerPlayer player) UPLOADS.cancel(player.getUUID());
+            if (event.getEntity() instanceof ServerPlayer player) {
+                UPLOADS.cancel(player.getUUID());
+                EDIT_UPLOADS.cancel(player.getUUID());
+            }
         });
-        MinecraftForge.EVENT_BUS.addListener((ServerStoppedEvent event) -> UPLOADS.clear());
+        MinecraftForge.EVENT_BUS.addListener((ServerStoppedEvent event) -> {
+            UPLOADS.clear();
+            EDIT_UPLOADS.clear();
+        });
     }
 
     private static void writeBlueprintEdits(SaveBlueprintEditPayload p, FriendlyByteBuf b) {
@@ -159,6 +175,52 @@ public final class ForgeNetwork {
     }
 
     public static void sendToServer(Object payload) { CHANNEL.sendToServer(payload); }
+
+    public static void sendToServer(SaveBlueprintEditPayload payload) {
+        byte[] compressed = encodeCompressedBlueprintEdits(payload);
+        BlueprintTransfer.send(compressed, slice -> CHANNEL.sendToServer(new EditSlice(slice)));
+    }
+
+    static byte[] encodeCompressedBlueprintEdits(SaveBlueprintEditPayload payload) {
+        var buf = new FriendlyByteBuf(Unpooled.buffer());
+        try {
+            writeBlueprintEdits(payload, buf);
+            byte[] raw = new byte[buf.readableBytes()];
+            buf.readBytes(raw);
+            return BlueprintTransfer.gzip(raw);
+        } catch (IOException e) {
+            throw new IllegalStateException("Failed to compress blueprint edit payload", e);
+        } finally {
+            buf.release();
+        }
+    }
+
+    static SaveBlueprintEditPayload decodeCompressedBlueprintEdits(byte[] compressed) throws IOException {
+        byte[] raw = BlueprintTransfer.gunzip(compressed, MAX_EDIT_DECOMPRESSED_BYTES);
+        var buf = new FriendlyByteBuf(Unpooled.wrappedBuffer(raw));
+        try {
+            SaveBlueprintEditPayload payload = readBlueprintEdits(buf);
+            if (buf.isReadable()) {
+                throw new IOException("Trailing bytes in blueprint edit payload");
+            }
+            return payload;
+        } finally {
+            buf.release();
+        }
+    }
+
+    private static void receiveEdit(EditSlice part, Context context) {
+        byte[] bytes = EDIT_UPLOADS.receive(context.player().getUUID(), part.slice(), System.nanoTime());
+        if (bytes == null) return;
+        SaveBlueprintEditPayload payload;
+        try {
+            payload = decodeCompressedBlueprintEdits(bytes);
+        } catch (IOException | RuntimeException invalid) {
+            SmartBuilderMod.LOGGER.warn("Invalid blueprint edit upload from {}", context.player().getUUID());
+            return;
+        }
+        SaveBlueprintEditPayload.handleOnServer(payload, context);
+    }
 
     public static void sendToServer(CreateBlueprintPayload payload) {
         var buf = new FriendlyByteBuf(Unpooled.buffer());

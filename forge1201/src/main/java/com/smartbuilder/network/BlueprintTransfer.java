@@ -1,11 +1,16 @@
 package com.smartbuilder.network;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.GZIPOutputStream;
 
 /** One ordered upload per player. Accessed only on the server thread. */
 final class BlueprintTransfer {
@@ -48,5 +53,30 @@ final class BlueprintTransfer {
         p.last = now;
         pending.put(player, p);
         return null;
+    }
+
+    static byte[] gzip(byte[] raw) throws IOException {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        try (GZIPOutputStream gzip = new GZIPOutputStream(baos)) {
+            gzip.write(raw);
+        }
+        return baos.toByteArray();
+    }
+
+    static byte[] gunzip(byte[] compressed, int maxBytes) throws IOException {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        try (GZIPInputStream gzip = new GZIPInputStream(new ByteArrayInputStream(compressed))) {
+            byte[] chunk = new byte[4096];
+            int total = 0;
+            int read;
+            while ((read = gzip.read(chunk)) != -1) {
+                total += read;
+                if (total > maxBytes) {
+                    throw new IOException("Compressed payload exceeded decompressed limit: " + maxBytes);
+                }
+                baos.write(chunk, 0, read);
+            }
+        }
+        return baos.toByteArray();
     }
 }

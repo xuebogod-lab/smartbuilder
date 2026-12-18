@@ -1,5 +1,6 @@
 package com.smartbuilder.block;
 
+import com.mojang.serialization.Codec;
 import com.smartbuilder.SmartBuilderMod;
 import com.smartbuilder.data.BlueprintData;
 import com.smartbuilder.data.BlueprintMaterialEditor;
@@ -36,8 +37,10 @@ public class BlueprintEditorTableBlockEntity extends BlockEntity implements Menu
     public static final int TOTAL_SLOTS = 1;
     public static final int DATA_COUNT = 2;
     public static final int MAX_UNDO_HISTORY = 8;
+    private static final Codec<Map<String, MaterialSlotRule>> RULES_CODEC =
+            Codec.unboundedMap(Codec.STRING, MaterialSlotRule.CODEC);
 
-    private final Deque<BlueprintData> undoHistory = new ArrayDeque<>();
+    private final Deque<Map<String, MaterialSlotRule>> undoHistory = new ArrayDeque<>();
     private int editRevision = 0;
     private boolean internalSlotWrite = false;
 
@@ -124,7 +127,7 @@ public class BlueprintEditorTableBlockEntity extends BlockEntity implements Menu
         if (undoHistory.size() >= MAX_UNDO_HISTORY) {
             undoHistory.removeLast();
         }
-        undoHistory.push(current);
+        undoHistory.push(current.materialRules());
 
         writeBlueprintInternal(updated);
         return true;
@@ -135,8 +138,9 @@ public class BlueprintEditorTableBlockEntity extends BlockEntity implements Menu
         if (stack.isEmpty() || !(stack.getItem() instanceof BlueprintItem) || undoHistory.isEmpty()) {
             return false;
         }
-        BlueprintData previous = undoHistory.pop();
-        writeBlueprintInternal(previous);
+        Map<String, MaterialSlotRule> previousRules = undoHistory.pop();
+        BlueprintData current = BlueprintItem.getBlueprint(stack);
+        writeBlueprintInternal(current.withMaterialRules(previousRules));
         return true;
     }
 
@@ -167,13 +171,13 @@ public class BlueprintEditorTableBlockEntity extends BlockEntity implements Menu
         tag.putInt("EditRevision", editRevision);
         if (!undoHistory.isEmpty()) {
             ListTag list = new ListTag();
-            for (BlueprintData snapshot : undoHistory) {
-                BlueprintData.CODEC.encodeStart(NbtOps.INSTANCE, snapshot)
+            for (Map<String, MaterialSlotRule> rulesSnapshot : undoHistory) {
+                RULES_CODEC.encodeStart(NbtOps.INSTANCE, rulesSnapshot)
                         .result()
                         .ifPresent(list::add);
             }
             if (!list.isEmpty()) {
-                tag.put("UndoHistory", list);
+                tag.put("UndoRuleHistory", list);
             }
         }
     }
@@ -191,12 +195,22 @@ public class BlueprintEditorTableBlockEntity extends BlockEntity implements Menu
         }
         editRevision = tag.getInt("EditRevision");
         undoHistory.clear();
-        if (tag.contains("UndoHistory", Tag.TAG_LIST)) {
+        if (tag.contains("UndoRuleHistory", Tag.TAG_LIST)) {
+            ListTag list = tag.getList("UndoRuleHistory", Tag.TAG_COMPOUND);
+            int limit = Math.min(list.size(), MAX_UNDO_HISTORY);
+            for (int i = 0; i < limit; i++) {
+                RULES_CODEC.parse(NbtOps.INSTANCE, list.getCompound(i))
+                        .result()
+                        .map(BlueprintMaterialEditor::sanitizeRules)
+                        .ifPresent(undoHistory::addLast);
+            }
+        } else if (tag.contains("UndoHistory", Tag.TAG_LIST)) {
             ListTag list = tag.getList("UndoHistory", Tag.TAG_COMPOUND);
             int limit = Math.min(list.size(), MAX_UNDO_HISTORY);
             for (int i = 0; i < limit; i++) {
                 BlueprintData.CODEC.parse(NbtOps.INSTANCE, list.getCompound(i))
                         .result()
+                        .map(BlueprintData::materialRules)
                         .ifPresent(undoHistory::addLast);
             }
         }

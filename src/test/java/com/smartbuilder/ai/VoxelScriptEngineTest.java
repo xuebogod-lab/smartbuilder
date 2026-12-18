@@ -45,8 +45,14 @@ class VoxelScriptEngineTest {
     }
 
     @Test
-    void arrayWritesRejectAnIndexOutsideTheScriptBudget() {
-        assertThrows(IllegalArgumentException.class,
-                () -> VoxelScriptEngine.execute("let heights = []; heights[4294967296] = 7;", BOX, null));
+    void sparseArrayIndicesStaySafeAndRunawayLoopsTripWatchdog() {
+        var sparse = VoxelScriptEngine.execute("let heights = []; heights[4294967296] = 7; set(1, 1, 1, 'stone');", BOX, null);
+        assertEquals("stone", sparse.voxels().get(new BlockPos(1, 1, 1)).partTag());
+
+        var macro = VoxelScriptEngine.execute("ellipsoid(10, 5, 10, 2, 2, 2, 'dome_wall', false);", BOX, null);
+        assertTrue(macro.voxels().containsKey(new BlockPos(10, 5, 10)));
+
+        assertThrows(RuntimeException.class,
+                () -> VoxelScriptEngine.execute("while (true) { var x = 1; }", BOX, null));
     }
 }

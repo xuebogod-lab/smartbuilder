@@ -1,10 +1,7 @@
 package com.smartbuilder.block;
 
-import com.mojang.blaze3d.platform.Lighting;
-import com.mojang.blaze3d.systems.RenderSystem;
-import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
-import com.mojang.math.Axis;
+import com.smartbuilder.client.MiniSceneViewportRenderer;
 import com.smartbuilder.data.BlueprintData;
 import com.smartbuilder.data.BlueprintMaterialEditor;
 import com.smartbuilder.data.BlueprintMaterialEditor.MaterialSlotSummary;
@@ -14,18 +11,14 @@ import com.smartbuilder.item.BlueprintItem;
 import com.smartbuilder.network.EditorTableActionPayload;
 import com.smartbuilder.network.SaveBlueprintEditPayload;
 import com.smartbuilder.platform.PlatformBridge;
-import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.renderer.LevelRenderer;
-import net.minecraft.client.renderer.LightTexture;
-import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.Rect2i;
 import net.minecraft.client.renderer.RenderType;
-import net.minecraft.client.renderer.block.BlockRenderDispatcher;
-import net.minecraft.client.renderer.texture.OverlayTexture;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
@@ -36,12 +29,12 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import org.jetbrains.annotations.Nullable;
-import org.joml.Vector3f;
 import org.lwjgl.glfw.GLFW;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -50,8 +43,6 @@ import java.util.Map;
 public class BlueprintEditorTableScreen extends AbstractContainerScreen<BlueprintEditorTableMenu> {
 
     public record MaterialDropZone(String originalBlockId, Rect2i area) {}
-
-    private record RenderVoxel(int dx, int dy, int dz, BlockState state) {}
 
     private record CardHit(int row, int col, int index, MaterialSlotSummary slot, Rect2i rect) {}
 
@@ -86,7 +77,9 @@ public class BlueprintEditorTableScreen extends AbstractContainerScreen<Blueprin
     private final Deque<Map<String, MaterialSlotRule>> localRedo = new ArrayDeque<>();
     private List<MaterialSlotSummary> allSlots = List.of();
     private List<MaterialSlotSummary> filteredSlots = List.of();
-    private List<RenderVoxel> renderVoxels = List.of();
+    private Map<BlockPos, BlockState> previewGrid = Map.of();
+    private List<MiniSceneViewportRenderer.VoxelEntry> renderVoxels = List.of();
+    private int totalPreviewBlocks = 0;
 
     // Scroll, search & feedback
     private String searchQuery = "";
@@ -347,15 +340,24 @@ public class BlueprintEditorTableScreen extends AbstractContainerScreen<Blueprin
         panX = 0.0f;
         panY = 0.0f;
         layerSliceMaxY = Math.max(0, baseBlueprint.sizeY() - 1);
+        rebuildVisibleVoxels();
     }
 
     private void adjustLayerSlice(int delta) {
         int maxY = Math.max(0, baseBlueprint.sizeY() - 1);
-        layerSliceMaxY = Mth.clamp(layerSliceMaxY + delta, 0, maxY);
+        int next = Mth.clamp(layerSliceMaxY + delta, 0, maxY);
+        if (next != layerSliceMaxY) {
+            layerSliceMaxY = next;
+            rebuildVisibleVoxels();
+        }
     }
 
     private void setFullLayerSlice() {
-        layerSliceMaxY = Math.max(0, baseBlueprint.sizeY() - 1);
+        int full = Math.max(0, baseBlueprint.sizeY() - 1);
+        if (layerSliceMaxY != full) {
+            layerSliceMaxY = full;
+            rebuildVisibleVoxels();
+        }
     }
 
     private void syncBlueprintFromSlot(boolean force) {
@@ -394,15 +396,21 @@ public class BlueprintEditorTableScreen extends AbstractContainerScreen<Blueprin
 
         var plan = BlueprintMaterialEditor.compilePlan(baseBlueprint, workingRules);
         List<BlueprintData.BlockChange> changes = baseBlueprint.changes();
-        List<RenderVoxel> voxels = new ArrayList<>(changes.size());
+        Map<BlockPos, BlockState> grid = new HashMap<>(changes.size());
         for (int i = 0; i < changes.size(); i++) {
             BlockState state = plan.resolvePreviewState(i);
             if (state != null && !state.isAir()) {
                 BlueprintData.BlockChange c = changes.get(i);
-                voxels.add(new RenderVoxel(c.dx(), c.dy(), c.dz(), state));
+                grid.put(new BlockPos(c.dx(), c.dy(), c.dz()), state);
             }
         }
-        renderVoxels = voxels;
+        previewGrid = grid;
+        totalPreviewBlocks = grid.size();
+        rebuildVisibleVoxels();
+    }
+
+    private void rebuildVisibleVoxels() {
+        renderVoxels = MiniSceneViewportRenderer.cullOccluded(previewGrid, layerSliceMaxY);
     }
 
     private void rebuildFilteredSlots() {
@@ -1146,70 +1154,30 @@ public class BlueprintEditorTableScreen extends AbstractContainerScreen<Blueprin
         if (baseBlueprint.changes().isEmpty()) {
             return;
         }
-        graphics.enableScissor(vpX + 1, vpY + 1, vpX + vpW - 1, vpY + vpH - 1);
-
         int sx = Math.max(1, baseBlueprint.sizeX());
         int sy = Math.max(1, baseBlueprint.sizeY());
         int sz = Math.max(1, baseBlueprint.sizeZ());
-        double centerX = sx * 0.5;
-        double centerY = sy * 0.5;
-        double centerZ = sz * 0.5;
         int longestSide = Math.max(sx, Math.max(sy, sz));
         float baseScale = Math.max(1, Math.min(vpW, vpH - 18)) * 0.55f / longestSide;
         float scale = baseScale * camZoom;
 
-        float diagonal = new Vector3f(sx + 8, sy + 8, sz + 8).length();
-        float depthCompensation = Math.min(1.0f, 600.0f / Math.max(1.0f, diagonal * scale));
-
-        PoseStack poseStack = graphics.pose();
-        poseStack.pushPose();
-        poseStack.translate(vpX + vpW * 0.5f + panX, vpY + vpH * 0.53f + panY, 450.0f);
-        poseStack.last().pose().scale(1.0f, 1.0f, depthCompensation);
-        poseStack.scale(scale, -scale, scale);
-        poseStack.mulPose(Axis.XP.rotationDegrees(camPitch));
-        poseStack.mulPose(Axis.YP.rotationDegrees(camYaw));
-        poseStack.translate(-centerX, -centerY, -centerZ);
-
-        RenderSystem.enableDepthTest();
-        Lighting.setupFor3DItems();
-
-        MultiBufferSource.BufferSource bufferSource = Minecraft.getInstance().renderBuffers().bufferSource();
-        BlockRenderDispatcher dispatcher = Minecraft.getInstance().getBlockRenderer();
-
-        for (RenderVoxel voxel : renderVoxels) {
-            if (voxel.dy() > layerSliceMaxY) {
-                continue;
-            }
-            poseStack.pushPose();
-            poseStack.translate(voxel.dx(), voxel.dy(), voxel.dz());
-            dispatcher.renderSingleBlock(
-                    voxel.state(),
-                    poseStack,
-                    bufferSource,
-                    LightTexture.FULL_BRIGHT,
-                    OverlayTexture.NO_OVERLAY
-            );
-            poseStack.popPose();
-        }
-        bufferSource.endBatch();
-
-        VertexConsumer lineConsumer = bufferSource.getBuffer(RenderType.lines());
-        AABB box = new AABB(0, 0, 0, sx, sy, sz).inflate(0.01);
-        LevelRenderer.renderLineBox(poseStack, lineConsumer, box, 0.35f, 0.85f, 1.0f, 0.75f);
-
-        float axLen = Math.max(2.0f, Math.min(6.0f, longestSide * 0.35f));
-        PoseStack.Pose last = poseStack.last();
-        lineConsumer.addVertex(last, 0, 0, 0).setColor(1.0f, 0.25f, 0.25f, 1.0f).setNormal(last, 1, 0, 0);
-        lineConsumer.addVertex(last, axLen, 0, 0).setColor(1.0f, 0.25f, 0.25f, 1.0f).setNormal(last, 1, 0, 0);
-        lineConsumer.addVertex(last, 0, 0, 0).setColor(1.0f, 0.9f, 0.25f, 1.0f).setNormal(last, 0, 1, 0);
-        lineConsumer.addVertex(last, 0, axLen, 0).setColor(1.0f, 0.9f, 0.25f, 1.0f).setNormal(last, 0, 1, 0);
-        lineConsumer.addVertex(last, 0, 0, 0).setColor(0.3f, 0.6f, 1.0f, 1.0f).setNormal(last, 0, 0, 1);
-        lineConsumer.addVertex(last, 0, 0, axLen).setColor(0.3f, 0.6f, 1.0f, 1.0f).setNormal(last, 0, 0, 1);
-        bufferSource.endBatch();
-
-        Lighting.setupForFlatItems();
-        poseStack.popPose();
-        graphics.disableScissor();
+        MiniSceneViewportRenderer.render(
+                graphics,
+                vpX + 1, vpY + 1, vpX + vpW - 1, vpY + vpH - 1,
+                vpX + vpW * 0.5f + panX, vpY + vpH * 0.53f + panY,
+                sx * 0.5, sy * 0.5, sz * 0.5,
+                sx, sy, sz,
+                8,
+                camYaw, camPitch, scale,
+                renderVoxels,
+                (poseStack, bufferSource) -> {
+                    VertexConsumer lineConsumer = bufferSource.getBuffer(RenderType.lines());
+                    AABB box = new AABB(0, 0, 0, sx, sy, sz).inflate(0.01);
+                    LevelRenderer.renderLineBox(poseStack, lineConsumer, box, 0.35f, 0.85f, 1.0f, 0.75f);
+                    float axLen = Math.max(2.0f, Math.min(6.0f, longestSide * 0.35f));
+                    MiniSceneViewportRenderer.drawCompassAxes(poseStack, lineConsumer, 0, 0, 0, axLen);
+                }
+        );
     }
 
     @Override
@@ -1235,7 +1203,7 @@ public class BlueprintEditorTableScreen extends AbstractContainerScreen<Blueprin
         graphics.drawString(font, font.plainSubstrByWidth(baseBlueprint.title(), maxW), infoX, 26, 0xFFE6F1FF, false);
         Component summary = Component.translatable(LANG + "bp_summary",
                 baseBlueprint.sizeX(), baseBlueprint.sizeY(), baseBlueprint.sizeZ(),
-                renderVoxels.size(), allSlots.size());
+                totalPreviewBlocks, allSlots.size());
         graphics.drawString(font, font.plainSubstrByWidth(summary.getString(), maxW), infoX, 39, 0xFF9ED5FF, false);
 
         if (hasUnsavedChanges()) {
@@ -1259,7 +1227,7 @@ public class BlueprintEditorTableScreen extends AbstractContainerScreen<Blueprin
         graphics.drawString(font, font.plainSubstrByWidth(baseBlueprint.title(), titleMaxW), vpX + 1, edY + 8, 0xFFE6F1FF, false);
 
         // Compact translucent stats strip inside top of 3D viewport
-        String stats = Component.translatable(LANG + "layer_stats", renderVoxels.size(),
+        String stats = Component.translatable(LANG + "layer_stats", totalPreviewBlocks,
                 layerSliceMaxY + 1, Math.max(1, baseBlueprint.sizeY())).getString();
         graphics.fill(vpX + 1, vpY + 1, vpX + vpW - 1, vpY + 13, 0x990B1018);
         graphics.drawString(font, font.plainSubstrByWidth(stats, vpW - 8), vpX + 4, vpY + 3, 0xFF9ED5FF, false);

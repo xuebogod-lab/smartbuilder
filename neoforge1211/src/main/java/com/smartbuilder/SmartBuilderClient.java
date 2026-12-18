@@ -34,6 +34,9 @@ public class SmartBuilderClient {
         NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.client.event.ClientTickEvent.Post event) -> {
             com.smartbuilder.client.ClientMaterialLibrary.tick();
         });
+        NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.client.event.RenderFrameEvent.Post event) -> {
+            PonderSessionState.processActivePendingCapture();
+        });
         NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.event.TagsUpdatedEvent event) -> com.smartbuilder.client.ClientMaterialLibrary.invalidate());
         NeoForge.EVENT_BUS.addListener((ClientPlayerNetworkEvent.LoggingOut event) -> {
             com.smartbuilder.client.ClientMaterialLibrary.invalidate();

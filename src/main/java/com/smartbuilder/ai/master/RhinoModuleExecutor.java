@@ -1,11 +1,15 @@
 package com.smartbuilder.ai.master;
 
 import com.smartbuilder.ai.ModpackBlockMatcher;
+import com.smartbuilder.ai.VoxelScriptEngine;
 import com.smartbuilder.ai.VoxelScriptEngine.BlockShape;
 import com.smartbuilder.ai.VoxelScriptEngine.TaggedVoxel;
+import com.smartbuilder.ai.WorldContextExtractor;
 import com.smartbuilder.data.SelectionBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.state.BlockState;
 import org.jetbrains.annotations.Nullable;
 import org.mozilla.javascript.BaseFunction;
 import org.mozilla.javascript.ClassShutter;
@@ -68,10 +72,55 @@ public final class RhinoModuleExecutor {
         return execute(jsCode, module, innerBox, siteView, null);
     }
 
+    /**
+     * Executes a standalone Standard Mode VoxelScript inside the same sandboxed Rhino engine,
+     * giving Standard Mode full ES6 support and all ArchLib procedural macros without maintaining
+     * a separate hand-written JS interpreter.
+     */
+    public static VoxelScriptEngine.ScriptResult executeStandard(
+            String jsCode,
+            SelectionBox innerBox,
+            @Nullable Level level
+    ) {
+        MasterPlan.ModuleBounds bounds = MasterPlan.siteBounds(innerBox);
+        ModuleCanvas canvas = new ModuleCanvas(bounds, innerBox, null, level);
+        runInSandbox(jsCode, "standard_voxel.js", bounds, innerBox, canvas, null);
+        VoxelScriptEngine.validateBeds(canvas.voxels);
+        return new VoxelScriptEngine.ScriptResult(
+                canvas.voxels,
+                canvas.usedTags,
+                canvas.tagShapes,
+                canvas.outOfInnerBoxCount,
+                Set.of(),
+                List.of()
+        );
+    }
+
     static ModuleExecResult execute(String jsCode, MasterPlan.ModuleSpec module, SelectionBox innerBox,
                                     LayeredVoxelStore.LayeredSiteView siteView, @Nullable WorldReference world) {
-        ModuleCanvas canvas = new ModuleCanvas(module.bounds(), innerBox, siteView);
+        ModuleCanvas canvas = new ModuleCanvas(module.bounds(), innerBox, siteView, null);
+        runInSandbox(jsCode, "module_" + module.id() + ".js", module.bounds(), innerBox, canvas, world);
+        VoxelScriptEngine.validateBeds(canvas.voxels);
+        return new ModuleExecResult(
+                canvas.voxels,
+                canvas.usedTags,
+                canvas.tagShapes,
+                canvas.declaredAnchors,
+                canvas.outOfInnerBoxCount,
+                canvas.outOfModuleBoundsCount,
+                canvas.sampleOutOfBounds,
+                canvas.voxels.isEmpty() ? canvas.emptyReason() : ""
+        );
+    }
 
+    private static void runInSandbox(
+            String jsCode,
+            String sourceName,
+            MasterPlan.ModuleBounds bounds,
+            SelectionBox innerBox,
+            ModuleCanvas canvas,
+            @Nullable WorldReference world
+    ) {
         SandboxContext cx = (SandboxContext) CONTEXT_FACTORY.enterContext();
         try {
             cx.setInterpretedMode(true);
@@ -89,19 +138,19 @@ public final class RhinoModuleExecutor {
             ScriptableObject.putProperty(scope, "SX", innerBox.sizeX());
             ScriptableObject.putProperty(scope, "SY", innerBox.sizeY());
             ScriptableObject.putProperty(scope, "SZ", innerBox.sizeZ());
-            ScriptableObject.putProperty(scope, "MIN_X", module.bounds().minX());
-            ScriptableObject.putProperty(scope, "MAX_X", module.bounds().maxX());
-            ScriptableObject.putProperty(scope, "MIN_Y", module.bounds().minY());
-            ScriptableObject.putProperty(scope, "MAX_Y", module.bounds().maxY());
-            ScriptableObject.putProperty(scope, "MIN_Z", module.bounds().minZ());
-            ScriptableObject.putProperty(scope, "MAX_Z", module.bounds().maxZ());
+            ScriptableObject.putProperty(scope, "MIN_X", bounds.minX());
+            ScriptableObject.putProperty(scope, "MAX_X", bounds.maxX());
+            ScriptableObject.putProperty(scope, "MIN_Y", bounds.minY());
+            ScriptableObject.putProperty(scope, "MAX_Y", bounds.maxY());
+            ScriptableObject.putProperty(scope, "MIN_Z", bounds.minZ());
+            ScriptableObject.putProperty(scope, "MAX_Z", bounds.maxZ());
             ScriptableObject.putProperty(scope, "PI", Math.PI);
 
             registerApi(scope, canvas, cx);
             if (world != null) registerWorld(scope, world);
 
             String prepared = preprocessJsForRhino(jsCode);
-            cx.evaluateString(scope, prepared, "module_" + module.id() + ".js", 1, null);
+            cx.evaluateString(scope, prepared, sourceName, 1, null);
             cx.checkDeadline();
         } catch (ScriptLimitException error) {
             throw new ScriptLimitException(error.getMessage() + " Unique positions staged: " + canvas.voxels.size()
@@ -111,18 +160,6 @@ public final class RhinoModuleExecutor {
         } finally {
             Context.exit();
         }
-
-        com.smartbuilder.ai.VoxelScriptEngine.validateBeds(canvas.voxels);
-        return new ModuleExecResult(
-                canvas.voxels,
-                canvas.usedTags,
-                canvas.tagShapes,
-                canvas.declaredAnchors,
-                canvas.outOfInnerBoxCount,
-                canvas.outOfModuleBoundsCount,
-                canvas.sampleOutOfBounds,
-                canvas.voxels.isEmpty() ? canvas.emptyReason() : ""
-        );
     }
 
     // ==================== Sandbox & Preprocessor ====================
@@ -270,7 +307,10 @@ public final class RhinoModuleExecutor {
     private static final class ModuleCanvas {
         final MasterPlan.ModuleBounds moduleBounds;
         final SelectionBox innerBox;
-        final LayeredVoxelStore.LayeredSiteView siteView;
+        @Nullable final LayeredVoxelStore.LayeredSiteView siteView;
+        @Nullable final Level standardLevel;
+        final Map<Long, Integer> standardGroundCache = new HashMap<>();
+        final Map<Long, Boolean> standardWaterCache = new HashMap<>();
         final Map<BlockPos, TaggedVoxel> voxels = new HashMap<>();
         final Set<String> usedTags = new LinkedHashSet<>();
         final Map<String, Set<BlockShape>> tagShapes = new HashMap<>();
@@ -297,10 +337,61 @@ public final class RhinoModuleExecutor {
             return reason;
         }
 
-        ModuleCanvas(MasterPlan.ModuleBounds moduleBounds, SelectionBox innerBox, LayeredVoxelStore.LayeredSiteView siteView) {
+        ModuleCanvas(MasterPlan.ModuleBounds moduleBounds, SelectionBox innerBox,
+                     @Nullable LayeredVoxelStore.LayeredSiteView siteView, @Nullable Level standardLevel) {
             this.moduleBounds = moduleBounds;
             this.innerBox = innerBox;
             this.siteView = siteView;
+            this.standardLevel = standardLevel;
+        }
+
+        int groundY(int x, int z) {
+            if (siteView != null) return siteView.effectiveGroundY(x, z);
+            if (standardLevel == null) return 0;
+            long key = (((long) x) << 32) | (z & 0xFFFFFFFFL);
+            return standardGroundCache.computeIfAbsent(key, k -> {
+                int wx = innerBox.min().getX() + x;
+                int wz = innerBox.min().getZ() + z;
+                int wy = WorldContextExtractor.findSolidGroundWorldY(
+                        standardLevel, wx, wz, innerBox.min().getY() - 8, innerBox.max().getY());
+                return Math.max(0, wy - innerBox.min().getY());
+            });
+        }
+
+        int origGroundY(int x, int z) {
+            if (siteView != null) {
+                int g = siteView.originalGroundY(x, z);
+                return g == TerrainSnapshot.NO_KNOWN_SUPPORT ? -1 : g;
+            }
+            return groundY(x, z);
+        }
+
+        boolean hasSupport(int x, int z) {
+            return siteView != null ? siteView.hasKnownSupport(x, z) : true;
+        }
+
+        boolean isWater(int x, int z) {
+            if (siteView != null) return siteView.isWater(x, z);
+            if (standardLevel == null) return false;
+            long key = (((long) x) << 32) | (z & 0xFFFFFFFFL);
+            return standardWaterCache.computeIfAbsent(key, k -> {
+                int wx = innerBox.min().getX() + x;
+                int wz = innerBox.min().getZ() + z;
+                for (int wy = innerBox.max().getY(); wy >= innerBox.min().getY(); wy--) {
+                    BlockState s = standardLevel.getBlockState(new BlockPos(wx, wy, wz));
+                    if (!s.getFluidState().isEmpty()) return true;
+                    if (!WorldContextExtractor.isVegetationOrNonGround(s)) return false;
+                }
+                return false;
+            });
+        }
+
+        @Nullable TaggedVoxel acceptedVoxelAt(BlockPos pos) {
+            return siteView == null ? null : siteView.upstreamVoxels().get(pos);
+        }
+
+        @Nullable MasterPlan.AnchorSpec upstreamAnchor(String name) {
+            return siteView == null ? null : siteView.getAnchor(name);
         }
 
         void put(int x, int y, int z, BlockShape shape, String tag,
@@ -343,7 +434,7 @@ public final class RhinoModuleExecutor {
             String cleanTag = cleanTag(tag);
             BlockShape shape = "air".equals(cleanTag) ? BlockShape.AIR : BlockShape.BLOCK;
             TaggedVoxel voxel = new TaggedVoxel(shape, cleanTag, null, null, false, false);
-            Map<BlockPos, TaggedVoxel> upstream = siteView.upstreamVoxels();
+            Map<BlockPos, TaggedVoxel> upstream = siteView == null ? Map.of() : siteView.upstreamVoxels();
             boolean wrote = false;
             for (int y = low; y <= high; y++) {
                 if ((y - low) % 256 == 0) cx.checkDeadline();
@@ -508,18 +599,15 @@ public final class RhinoModuleExecutor {
 
     private static void registerApi(ScriptableObject scope, ModuleCanvas c, SandboxContext cx) {
         // ---- Upstream Read-Only Site & Anchor Queries ----
-        def(scope, "groundY", a -> c.siteView.effectiveGroundY(toInt(a, 0), toInt(a, 1)));
-        def(scope, "origGroundY", a -> {
-            int g = c.siteView.originalGroundY(toInt(a, 0), toInt(a, 1));
-            return g == TerrainSnapshot.NO_KNOWN_SUPPORT ? -1 : g;
-        });
-        def(scope, "hasSupport", a -> c.siteView.hasKnownSupport(toInt(a, 0), toInt(a, 1)) ? 1 : 0);
-        def(scope, "isWater", a -> c.siteView.isWater(toInt(a, 0), toInt(a, 1)) ? 1 : 0);
+        def(scope, "groundY", a -> c.groundY(toInt(a, 0), toInt(a, 1)));
+        def(scope, "origGroundY", a -> c.origGroundY(toInt(a, 0), toInt(a, 1)));
+        def(scope, "hasSupport", a -> c.hasSupport(toInt(a, 0), toInt(a, 1)) ? 1 : 0);
+        def(scope, "isWater", a -> c.isWater(toInt(a, 0), toInt(a, 1)) ? 1 : 0);
 
         def(scope, "acceptedAt", a -> {
             BlockPos pos = new BlockPos(toInt(a, 0), toInt(a, 1), toInt(a, 2));
             c.acceptedQueries++;
-            TaggedVoxel voxel = c.siteView.upstreamVoxels().get(pos);
+            TaggedVoxel voxel = c.acceptedVoxelAt(pos);
             if (voxel == null) return null;
             c.acceptedHits++;
             NativeObject block = new NativeObject();
@@ -534,7 +622,7 @@ public final class RhinoModuleExecutor {
 
         def(scope, "anchor", a -> {
             String name = toStr(a, 0, "");
-            MasterPlan.AnchorSpec spec = c.siteView.getAnchor(name);
+            MasterPlan.AnchorSpec spec = c.upstreamAnchor(name);
             if (spec == null) spec = c.declaredAnchors.get(name);
             if (spec == null) return null;
             NativeObject obj = new NativeObject();
@@ -588,7 +676,7 @@ public final class RhinoModuleExecutor {
             int x = toInt(a, 0), startY = toInt(a, 1), z = toInt(a, 2);
             String tag = toStr(a, 3, "foundation");
             BlockShape sh = (tag.contains("frame") || tag.contains("pillar") || tag.contains("stilt") || tag.contains("log")) ? BlockShape.PILLAR : BlockShape.BLOCK;
-            int gY = c.siteView.effectiveGroundY(x, z);
+            int gY = c.groundY(x, z);
             for (int y = startY; y >= Math.max(c.moduleBounds.minY(), gY); y--) {
                 c.put(x, y, z, sh, tag, null, Direction.Axis.Y, false, false);
             }
@@ -644,19 +732,21 @@ public final class RhinoModuleExecutor {
         JsFn decorFn = a -> {
             String kind = toStr(a, 3, "barrel").trim().toLowerCase(Locale.ROOT);
             Direction d = a.length > 4 ? parseDir(toStr(a, 4, "north")) : Direction.NORTH;
-            kind = ModpackBlockMatcher.decorName(kind);
-            ModpackBlockMatcher.resolveDecorBlock(kind);
-            if (d == null || !d.getAxis().isHorizontal()) d = Direction.NORTH;
-            int x = toInt(a, 0), y = toInt(a, 1), z = toInt(a, 2);
-            c.put(x, y, z, BlockShape.DECOR, "decor:" + kind, d, null, false, false);
-            if (kind.endsWith("_bed")) {
-                c.put(x + d.getStepX(), y, z + d.getStepZ(), BlockShape.DECOR, "decor:" + kind, d, null, true, false);
-            }
+            putDecor(c, toInt(a, 0), toInt(a, 1), toInt(a, 2), kind, d);
             return 0;
         };
         def(scope, "decor", decorFn); def(scope, "furniture", decorFn);
         def(scope, "water", a -> { c.put(toInt(a, 0), toInt(a, 1), toInt(a, 2), BlockShape.WATER, "water", null, null, false, false); return 0; });
         def(scope, "glow", a -> { c.put(toInt(a, 0), toInt(a, 1), toInt(a, 2), BlockShape.GLOW, toStr(a, 3, "glow_accent"), null, null, false, false); return 0; });
+        for (String alias : ModpackBlockMatcher.knownDecorAliases()) {
+            if (ScriptableObject.hasProperty(scope, alias)) continue;
+            final String decorKind = alias;
+            def(scope, alias, a -> {
+                Direction d = a.length > 3 ? parseDir(toStr(a, 3, "north")) : Direction.NORTH;
+                putDecor(c, toInt(a, 0), toInt(a, 1), toInt(a, 2), decorKind, d);
+                return 0;
+            });
+        }
 
         // ---- Math & Smooth Noise ----
         def(scope, "sin", a -> Math.sin(toNum(a, 0)));
@@ -912,6 +1002,16 @@ public final class RhinoModuleExecutor {
             }
             return 0;
         });
+    }
+
+    private static void putDecor(ModuleCanvas c, int x, int y, int z, String rawKind, @Nullable Direction d) {
+        String kind = ModpackBlockMatcher.decorName(rawKind);
+        ModpackBlockMatcher.resolveDecorBlock(kind);
+        Direction dir = (d == null || !d.getAxis().isHorizontal()) ? Direction.NORTH : d;
+        c.put(x, y, z, BlockShape.DECOR, "decor:" + kind, dir, null, false, false);
+        if (kind.endsWith("_bed")) {
+            c.put(x + dir.getStepX(), y, z + dir.getStepZ(), BlockShape.DECOR, "decor:" + kind, dir, null, true, false);
+        }
     }
 
     // ==================== Math & Conversion Helpers ====================

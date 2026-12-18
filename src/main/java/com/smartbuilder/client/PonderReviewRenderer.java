@@ -49,13 +49,12 @@ final class PonderReviewRenderer {
     static String capture(PonderCaptureCoordinator.CaptureRequest request, PonderCaptureCoordinator.CameraPose camera,
                           SelectionBox innerBox, Map<BlockPos, BlockState> terrain) throws IOException {
         Minecraft minecraft = Minecraft.getInstance();
-        var modelView = RenderSystem.getModelViewStack();
         var projection = new Matrix4f(RenderSystem.getProjectionMatrix());
         var sorting = RenderSystem.getVertexSorting();
         float fogStart = RenderSystem.getShaderFogStart();
         float fogEnd = RenderSystem.getShaderFogEnd();
         TextureTarget target = null;
-        modelView.pushMatrix();
+        ClientRenderCompat.pushModelView();
         try (ByteBufferBuilder buffer = new ByteBufferBuilder(1 << 20)) {
             target = new TextureTarget(WIDTH, HEIGHT, true, Minecraft.ON_OSX);
             target.setClearColor(0.30f, 0.36f, 0.43f, 1.0f);
@@ -67,7 +66,7 @@ final class PonderReviewRenderer {
             } else {
                 RenderSystem.setProjectionMatrix(new Matrix4f().setOrtho(0, WIDTH, HEIGHT, 0, 1, 65536), VertexSorting.ORTHOGRAPHIC_Z);
             }
-            modelView.identity();
+            ClientRenderCompat.setModelViewIdentity();
             RenderSystem.applyModelViewMatrix();
             RenderSystem.setShaderFogStart(Float.MAX_VALUE);
             RenderSystem.setShaderFogEnd(Float.MAX_VALUE);
@@ -80,7 +79,7 @@ final class PonderReviewRenderer {
         } finally {
             if (target != null) target.destroyBuffers();
             minecraft.getMainRenderTarget().bindWrite(true);
-            modelView.popMatrix();
+            ClientRenderCompat.popModelView();
             RenderSystem.applyModelViewMatrix();
             RenderSystem.setProjectionMatrix(projection, sorting);
             RenderSystem.setShaderFogStart(fogStart);
@@ -134,16 +133,18 @@ final class PonderReviewRenderer {
             pose.popPose();
         }
         buffers.endBatch();
-        var surfaceLayer = RenderType.debugStructureQuads();
+        var surfaceLayer = ClientRenderCompat.debugQuadsRenderType();
         VertexConsumer vertices = buffers.getBuffer(surfaceLayer);
+        PoseStack.Pose lastPose = pose.last();
         for (FluidSurface surface : fluids) {
             float x = surface.pos().getX()-origin.getX();
             float y = surface.pos().getY()-origin.getY() + surface.height();
             float z = surface.pos().getZ()-origin.getZ();
-            vertices.addVertex(pose.last(), x, y, z).setColor(surface.color());
-            vertices.addVertex(pose.last(), x, y, z + 1).setColor(surface.color());
-            vertices.addVertex(pose.last(), x + 1, y, z + 1).setColor(surface.color());
-            vertices.addVertex(pose.last(), x + 1, y, z).setColor(surface.color());
+            int color = surface.color();
+            ClientRenderCompat.addColorVertex(vertices, lastPose, x, y, z, color);
+            ClientRenderCompat.addColorVertex(vertices, lastPose, x, y, z + 1, color);
+            ClientRenderCompat.addColorVertex(vertices, lastPose, x + 1, y, z + 1, color);
+            ClientRenderCompat.addColorVertex(vertices, lastPose, x + 1, y, z, color);
         }
         buffers.endBatch();
     }

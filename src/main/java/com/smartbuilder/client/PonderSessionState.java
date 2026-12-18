@@ -27,6 +27,7 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.storage.LevelResource;
 import net.neoforged.fml.loading.FMLPaths;
 import org.jetbrains.annotations.Nullable;
@@ -91,6 +92,9 @@ public class PonderSessionState {
     Map<BlockPos, BlockState> acceptedBlocksForDraftPreview;
     @Nullable
     public volatile PonderCaptureCoordinator.CaptureRequest pendingAgentCapture = null;
+    private final Map<BlockPos, BlockState> realWorldSnapshot = new HashMap<>();
+    private boolean realWorldSnapshotLoaded = false;
+    @Nullable private WorldReference displayedReference = null;
     @Nullable
     private MasterArchitectAgent.ActiveTask activeMasterTask = null;
     @Nullable
@@ -146,7 +150,7 @@ public class PonderSessionState {
         this.projectArchive = masterMode ? createProjectArchive(level, outerBox, innerBox, soloMode, worldReference) : null;
         this.showOuterContext = !soloMode;
         this.layerSliceMaxY = outerBox.max().getY();
-        if (!soloMode && level != null) {
+        if (!soloMode && !masterMode && level != null) {
             this.extractedContext = WorldContextExtractor.extract(level, outerBox, innerBox);
         } else {
             this.extractedContext = new WorldContextExtractor.ExtractedContext("{}", 0, 0, 0, false);
@@ -283,6 +287,118 @@ public class PonderSessionState {
         SmartBuilderDebugLog.logInfo("Ponder session cleared on world disconnect.");
     }
 
+    public boolean isRealWorldSnapshotLoaded() {
+        return realWorldSnapshotLoaded;
+    }
+
+    public Map<BlockPos, BlockState> getCachedRealWorldSnapshot() {
+        return realWorldSnapshot;
+    }
+
+    public Map<BlockPos, BlockState> ensureRealWorldSnapshot(@Nullable Level level) {
+        if (referenceSnapshot != null && referenceSnapshot != displayedReference) {
+            displayedReference = referenceSnapshot;
+            realWorldSnapshot.clear();
+            int ox = innerBox.min().getX(), oy = innerBox.min().getY(), oz = innerBox.min().getZ();
+            BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+            for (int x = outerBox.min().getX(); x <= outerBox.max().getX(); x++) {
+                for (int y = outerBox.min().getY(); y <= outerBox.max().getY(); y++) {
+                    for (int z = outerBox.min().getZ(); z <= outerBox.max().getZ(); z++) {
+                        BlockState state = displayedReference.at(x - ox, y - oy, z - oz);
+                        if (state != null && !state.isAir()) {
+                            realWorldSnapshot.put(cursor.set(x, y, z).immutable(), state);
+                        }
+                    }
+                }
+            }
+            realWorldSnapshotLoaded = true;
+            return realWorldSnapshot;
+        }
+        if (realWorldSnapshotLoaded || level == null) {
+            return realWorldSnapshot;
+        }
+        captureWorldChunked(level);
+        realWorldSnapshotLoaded = true;
+        return realWorldSnapshot;
+    }
+
+    private void captureWorldChunked(Level level) {
+        realWorldSnapshot.clear();
+        int minX = outerBox.min().getX(), maxX = outerBox.max().getX();
+        int minY = outerBox.min().getY(), maxY = outerBox.max().getY();
+        int minZ = outerBox.min().getZ(), maxZ = outerBox.max().getZ();
+        int cx0 = minX >> 4, cz0 = minZ >> 4;
+        int cxCount = (maxX >> 4) - cx0 + 1;
+        int czCount = (maxZ >> 4) - cz0 + 1;
+        LevelChunk[][] chunks = new LevelChunk[cxCount][czCount];
+        var source = level.getChunkSource();
+        for (int cx = 0; cx < cxCount; cx++) {
+            for (int cz = 0; cz < czCount; cz++) {
+                chunks[cx][cz] = source.getChunkNow(cx0 + cx, cz0 + cz);
+            }
+        }
+        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        for (int cx = 0; cx < cxCount; cx++) {
+            int xStart = Math.max(minX, (cx0 + cx) << 4);
+            int xEnd = Math.min(maxX, xStart + 15 - (xStart & 15));
+            for (int cz = 0; cz < czCount; cz++) {
+                LevelChunk chunk = chunks[cx][cz];
+                if (chunk == null) continue;
+                int zStart = Math.max(minZ, (cz0 + cz) << 4);
+                int zEnd = Math.min(maxZ, zStart + 15 - (zStart & 15));
+                for (int x = xStart; x <= xEnd; x++) {
+                    for (int z = zStart; z <= zEnd; z++) {
+                        for (int y = minY; y <= maxY; y++) {
+                            cursor.set(x, y, z);
+                            if (!level.isInWorldBounds(cursor)) continue;
+                            BlockState state = chunk.getBlockState(cursor);
+                            if (!state.isAir()) {
+                                realWorldSnapshot.put(cursor.immutable(), state);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    public static void processActivePendingCapture() {
+        PonderSessionState session = activeSession;
+        if (session != null && session.pendingAgentCapture != null) {
+            session.processPendingAgentCapture();
+        }
+    }
+
+    public void processPendingAgentCapture() {
+        var request = pendingAgentCapture;
+        if (request == null) return;
+        pendingAgentCapture = null;
+        if (request.future().isDone()) return;
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.level == null || mc.level != sessionLevel) {
+            request.future().complete(new PonderCaptureCoordinator.CaptureResult(
+                    request.moduleId(), request.candidateVersion(), request.preset(),
+                    45f, 28f, 1f, null, "世界已切换，无法截图"));
+            return;
+        }
+        var camera = PonderCaptureCoordinator.computePose(request.preset(), request.worldFocusBox(),
+                request.worldTargetAnchor(), request.anchorFacing(),
+                request.customYaw(), request.customPitch(), request.customZoom());
+        String image = null;
+        String failure = null;
+        try {
+            Map<BlockPos, BlockState> terrain = request.includeSurroundingTerrain()
+                    ? ensureRealWorldSnapshot(mc.level) : Map.of();
+            image = PonderReviewRenderer.capture(request, camera, innerBox, terrain);
+        } catch (Exception error) {
+            SmartBuilderDebugLog.logError("Ponder review render failed", error);
+            failure = "Ponder 高清截图失败：" + error.getMessage();
+        }
+        request.future().complete(new PonderCaptureCoordinator.CaptureResult(
+                request.moduleId(), request.candidateVersion(), request.preset(),
+                camera.yaw(), camera.pitch(), camera.zoom(), image, failure));
+    }
+
     public void setUiRefreshListener(@Nullable Runnable listener) {
         this.uiRefreshListener = listener;
     }
@@ -405,11 +521,6 @@ public class PonderSessionState {
                         if (!taskId.equals(activeMasterTaskId) || Minecraft.getInstance().level != sessionLevel) {
                             fut.complete(new PonderCaptureCoordinator.CaptureResult(
                                     moduleId, candidateVersion, preset, 45f, 28f, 1f, null, "任务已过期/取消"));
-                            return;
-                        }
-                        if (!(Minecraft.getInstance().screen instanceof PonderPreviewScreen screen) || !screen.usesSession(PonderSessionState.this)) {
-                            fut.complete(new PonderCaptureCoordinator.CaptureResult(
-                                    moduleId, candidateVersion, preset, 45f, 28f, 1f, null, "Ponder 窗口未打开"));
                             return;
                         }
                         String camTag = preset.name()

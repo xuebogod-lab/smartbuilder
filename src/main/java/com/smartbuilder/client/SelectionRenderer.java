@@ -106,8 +106,9 @@ public final class SelectionRenderer {
                                  float r, float g, float b) {
         float dx = x2 - x1, dy = y2 - y1, dz = z2 - z1;
         float len = (float) Math.max(1e-4, Math.sqrt(dx * dx + dy * dy + dz * dz));
-        vc.addVertex(pose, x1, y1, z1).setColor(r, g, b, 0.95f).setNormal(pose, dx / len, dy / len, dz / len);
-        vc.addVertex(pose, x2, y2, z2).setColor(r, g, b, 0.95f).setNormal(pose, dx / len, dy / len, dz / len);
+        float nx = dx / len, ny = dy / len, nz = dz / len;
+        ClientRenderCompat.addLineVertex(vc, pose, x1, y1, z1, r, g, b, 0.95f, nx, ny, nz);
+        ClientRenderCompat.addLineVertex(vc, pose, x2, y2, z2, r, g, b, 0.95f, nx, ny, nz);
     }
 
     private static void renderWandSelection(RenderLevelStageEvent event, WandSelectionData data) {
@@ -161,9 +162,10 @@ public final class SelectionRenderer {
         poseStack.pushPose();
         poseStack.translate(-cam.x, -cam.y, -cam.z);
 
-        VertexConsumer quads = bufferSource.getBuffer(RenderType.debugStructureQuads());
+        RenderType quadType = ClientRenderCompat.debugQuadsRenderType();
+        VertexConsumer quads = bufferSource.getBuffer(quadType);
         renderTranslucentWalls(poseStack, quads, wallAabb, r, g, b, wallAlpha, capAlpha);
-        bufferSource.endBatch(RenderType.debugStructureQuads());
+        bufferSource.endBatch(quadType);
 
         VertexConsumer lines = bufferSource.getBuffer(RenderType.lines());
         LevelRenderer.renderLineBox(poseStack, lines, lineAabb, r, g, b, lineAlpha);
@@ -213,10 +215,10 @@ public final class SelectionRenderer {
             float x4, float y4, float z4,
             float r, float g, float b, float a
     ) {
-        vc.addVertex(pose, x1, y1, z1).setColor(r, g, b, a);
-        vc.addVertex(pose, x2, y2, z2).setColor(r, g, b, a);
-        vc.addVertex(pose, x3, y3, z3).setColor(r, g, b, a);
-        vc.addVertex(pose, x4, y4, z4).setColor(r, g, b, a);
+        ClientRenderCompat.addColorVertex(vc, pose, x1, y1, z1, r, g, b, a);
+        ClientRenderCompat.addColorVertex(vc, pose, x2, y2, z2, r, g, b, a);
+        ClientRenderCompat.addColorVertex(vc, pose, x3, y3, z3, r, g, b, a);
+        ClientRenderCompat.addColorVertex(vc, pose, x4, y4, z4, r, g, b, a);
     }
 
     private static void renderBox(RenderLevelStageEvent event, SelectionBox box, float r, float g, float b, float a) {

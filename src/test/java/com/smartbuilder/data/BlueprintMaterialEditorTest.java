@@ -145,4 +145,24 @@ class BlueprintMaterialEditorTest {
         assertEquals(SlotMode.RANDOM, clean.get("minecraft:gold_block").mode());
         assertEquals(List.of("minecraft:oak_planks", "minecraft:spruce_planks"), clean.get("minecraft:gold_block").candidates());
     }
+
+    @Test
+    void miniSceneOcclusionCullingHidesInteriorButRevealsSlicedTopLayer() {
+        Map<BlockPos, BlockState> cube = new java.util.HashMap<>();
+        BlockState stone = Blocks.STONE.defaultBlockState();
+        for (int x = 0; x < 3; x++) {
+            for (int y = 0; y < 3; y++) {
+                for (int z = 0; z < 3; z++) {
+                    cube.put(new BlockPos(x, y, z), stone);
+                }
+            }
+        }
+        var fullVisible = com.smartbuilder.client.MiniSceneViewportRenderer.cullOccluded(cube, 2);
+        assertEquals(26, fullVisible.size(), "Center block (1,1,1) of 3x3x3 solid cube should be occluded");
+        assertTrue(fullVisible.stream().noneMatch(v -> v.x() == 1 && v.y() == 1 && v.z() == 1));
+
+        var slicedVisible = com.smartbuilder.client.MiniSceneViewportRenderer.cullOccluded(cube, 1);
+        assertEquals(18, slicedVisible.size(), "Slicing at y=1 must expose center block (1,1,1) top face");
+        assertTrue(slicedVisible.stream().anyMatch(v -> v.x() == 1 && v.y() == 1 && v.z() == 1));
+    }
 }

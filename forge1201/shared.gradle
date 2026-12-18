@@ -33,13 +33,9 @@ def adapt = tasks.register('prepareSharedJava', Sync) {
                     .replace('protected void loadAdditional(', 'public void load(').replace('super.loadAdditional(tag, registries)', 'super.load(tag)')
                     .replace('double scrollX, double scrollY','double scrollY').replace('mouseY, scrollX, scrollY','mouseY, scrollY')
                     .replace('renderBackground(GuiGraphics graphics, int mouseX, int mouseY, float partialTick)', 'renderBackground(GuiGraphics graphics)')
-                    .replace('this.renderBlurredBackground(partialTick);', 'super.renderBackground(graphics);').replace('moveCursorToStart(false)', 'moveCursorToStart()')
-                    .replace('Picker.this.height - top - 32, top, 20', 'Picker.this.height, top, Picker.this.height - 32, 20').replace('list.getY()', 'list.topEdge()')
-                    .replace('private final int rowWidth;', 'int topEdge() { return y0; } private final int rowWidth;')
-                    .replace('debugStructureQuads()', 'debugQuads()').replace('ByteBufferBuilder','BufferBuilder')
+                    .replace('this.renderBlurredBackground(partialTick);', 'super.renderBackground(graphics);')
+                    .replace('ByteBufferBuilder','BufferBuilder')
                     .replace('try (BufferBuilder buffer = new BufferBuilder(1 << 20)) {','try { BufferBuilder buffer = new BufferBuilder(1 << 20);')
-                    .replace('modelView.pushMatrix()', 'modelView.pushPose()').replace('modelView.popMatrix()', 'modelView.popPose()').replace('modelView.identity()', 'modelView.setIdentity()')
-                if (s.contains('.addVertex(')) s = s.replaceAll(/\.addVertex\((pose\.last\(\)|pose|last), /, '.vertex($1.pose(), ').replace('.setColor(','.color(').replaceAll(/\.setNormal\((pose|last), /, '.normal($1.normal(), ').replace(');', ').endVertex();')
                 return s
             }
         }

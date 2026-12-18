@@ -1,21 +1,15 @@
 package com.smartbuilder.client;
 
-import com.mojang.blaze3d.platform.Lighting;
-import com.mojang.blaze3d.systems.RenderSystem;
-import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
-import com.mojang.math.Axis;
 import com.smartbuilder.ai.BlueprintDslCompiler;
 import com.smartbuilder.ai.SceneBlockConnections;
 import com.smartbuilder.ai.LitematicExporter;
 import com.smartbuilder.ai.ModpackBlockMatcher;
 import com.smartbuilder.ai.OpenAiArchitectClient;
 import com.smartbuilder.ai.SmartBuilderDebugLog;
-import com.smartbuilder.ai.master.PonderCaptureCoordinator;
 import com.smartbuilder.config.SmartBuilderConfig;
 import com.smartbuilder.data.BlueprintData;
 import com.smartbuilder.data.MasterWandData;
-import com.smartbuilder.ai.master.WorldReference;
 import com.smartbuilder.data.SelectionBox;
 import com.smartbuilder.item.MasterBuilderWandItem;
 import com.smartbuilder.network.CreateBlueprintPayload;
@@ -25,13 +19,8 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.renderer.LevelRenderer;
-import net.minecraft.client.renderer.LightTexture;
-import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderType;
-import net.minecraft.client.renderer.block.BlockRenderDispatcher;
-import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.FormattedCharSequence;
 import net.minecraft.world.InteractionHand;
@@ -41,7 +30,6 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import com.smartbuilder.platform.PlatformBridge;
 import org.jetbrains.annotations.Nullable;
-import org.joml.Vector3f;
 import org.lwjgl.glfw.GLFW;
 
 import java.util.ArrayList;
@@ -63,17 +51,11 @@ public class PonderPreviewScreen extends DraftInputScreen {
     @Nullable
     private final MasterWandData masterWandData;
 
-    // Live real world snapshot (lazily captured when 3D rendering is enabled)
-    private final Map<BlockPos, BlockState> realWorldSnapshot = new HashMap<>();
-    private boolean realWorldSnapshotLoaded = false;
-    @Nullable private WorldReference displayedReference;
-
     // Compiled preview blocks (either Whitebox or Painted)
     private Map<BlockPos, BlockState> plannedInnerBlocks = new HashMap<>();
 
     // Cached surface blocks for 60 FPS Ponder viewport
-    private record RenderBlock(int wx, int wy, int wz, BlockState state, boolean isInner, boolean isDiff) {}
-    private final List<RenderBlock> cachedRenderBlocks = new ArrayList<>();
+    private final List<MiniSceneViewportRenderer.VoxelEntry> cachedRenderBlocks = new ArrayList<>();
     private int currentDiffCount = 0;
 
     // Mouse drag state
@@ -159,9 +141,6 @@ public class PonderPreviewScreen extends DraftInputScreen {
         Level level = Minecraft.getInstance().level;
         this.session = PonderSessionState.getOrCreate(outerBox, innerBox, soloMode, masterMode,
                 masterMode && masterWandData != null && masterWandData.worldReference(), level);
-        if (session.previewRenderEnabled) {
-            ensureRealWorldSnapshot();
-        }
         rebuildPreviewBlocksFromSession();
     }
 
@@ -171,40 +150,6 @@ public class PonderPreviewScreen extends DraftInputScreen {
 
     private boolean isMasterTabbed() {
         return masterWandHand != null && masterWandData != null;
-    }
-
-    private void ensureRealWorldSnapshot() {
-        if (session.referenceSnapshot != null && session.referenceSnapshot != displayedReference) {
-            displayedReference = session.referenceSnapshot;
-            realWorldSnapshot.clear();
-            for (BlockPos p : BlockPos.betweenClosed(outerBox.min(), outerBox.max())) {
-                var state = displayedReference.at(p.getX()-innerBox.min().getX(), p.getY()-innerBox.min().getY(),
-                        p.getZ()-innerBox.min().getZ());
-                if (state != null && !state.isAir()) realWorldSnapshot.put(p.immutable(), state);
-            }
-            realWorldSnapshotLoaded = true;
-        }
-        if (realWorldSnapshotLoaded) return;
-        Level level = Minecraft.getInstance().level;
-        if (level != null) {
-            snapshotRealWorld(level);
-            realWorldSnapshotLoaded = true;
-        }
-    }
-
-    private void snapshotRealWorld(Level level) {
-        realWorldSnapshot.clear();
-        for (int x = outerBox.min().getX(); x <= outerBox.max().getX(); x++) {
-            for (int y = outerBox.min().getY(); y <= outerBox.max().getY(); y++) {
-                for (int z = outerBox.min().getZ(); z <= outerBox.max().getZ(); z++) {
-                    BlockPos pos = new BlockPos(x, y, z);
-                    BlockState state = level.getBlockState(pos);
-                    if (!state.isAir()) {
-                        realWorldSnapshot.put(pos, state);
-                    }
-                }
-            }
-        }
     }
 
     private void rebuildPreviewBlocksFromSession() {
@@ -234,12 +179,14 @@ public class PonderPreviewScreen extends DraftInputScreen {
 
         // Low-load Chat Focus Mode: skip heavy outer-box scan & 3D occlusion mesh entirely!
         if (!session.previewRenderEnabled) {
+            Map<BlockPos, BlockState> cachedWorld = session.isRealWorldSnapshotLoaded()
+                    ? session.getCachedRealWorldSnapshot() : null;
             for (Map.Entry<BlockPos, BlockState> entry : previewBlocks.entrySet()) {
                 BlockPos local = entry.getKey();
                 BlockPos worldPos = innerBox.min().offset(local.getX(), local.getY(), local.getZ());
                 BlockState planned = entry.getValue();
-                BlockState real = realWorldSnapshotLoaded
-                        ? realWorldSnapshot.get(worldPos)
+                BlockState real = cachedWorld != null
+                        ? cachedWorld.get(worldPos)
                         : (level != null ? level.getBlockState(worldPos) : null);
                 boolean isDifferent = (real == null || real.isAir())
                         ? !planned.isAir()
@@ -252,15 +199,15 @@ public class PonderPreviewScreen extends DraftInputScreen {
             return;
         }
 
-        ensureRealWorldSnapshot();
-        Map<BlockPos, BlockState> combined = new HashMap<>(realWorldSnapshot);
+        Map<BlockPos, BlockState> worldSnapshot = session.ensureRealWorldSnapshot(level);
+        Map<BlockPos, BlockState> combined = new HashMap<>(worldSnapshot);
         Map<BlockPos, Boolean> diffFlags = new HashMap<>();
 
         for (Map.Entry<BlockPos, BlockState> entry : previewBlocks.entrySet()) {
             BlockPos local = entry.getKey();
             BlockPos worldPos = innerBox.min().offset(local.getX(), local.getY(), local.getZ());
             BlockState planned = entry.getValue();
-            BlockState real = realWorldSnapshot.get(worldPos);
+            BlockState real = worldSnapshot.get(worldPos);
             boolean isDifferent = (real == null ? !planned.isAir() : !planned.equals(real));
             if (isDifferent) {
                 currentDiffCount++;
@@ -273,6 +220,7 @@ public class PonderPreviewScreen extends DraftInputScreen {
             }
         }
 
+        BlockPos.MutableBlockPos neighborCursor = new BlockPos.MutableBlockPos();
         for (Map.Entry<BlockPos, BlockState> entry : combined.entrySet()) {
             BlockPos pos = entry.getKey();
             BlockState state = entry.getValue();
@@ -285,11 +233,11 @@ public class PonderPreviewScreen extends DraftInputScreen {
             if (session.diffOnlyMode && !isDiff) continue;
             if (pos.getY() > session.layerSliceMaxY) continue;
 
-            if (!isDiff && isCompletelyOccluded(pos, combined)) {
+            if (!isDiff && MiniSceneViewportRenderer.isOccluded(pos, state, combined, session.layerSliceMaxY, neighborCursor)) {
                 continue;
             }
             if (!isDiff) state = preview.contextState(pos, state);
-            cachedRenderBlocks.add(new RenderBlock(pos.getX(), pos.getY(), pos.getZ(), state, isInner, isDiff));
+            cachedRenderBlocks.add(new MiniSceneViewportRenderer.VoxelEntry(pos.getX(), pos.getY(), pos.getZ(), state));
         }
 
         updateActionButtonsActive();
@@ -322,20 +270,6 @@ public class PonderPreviewScreen extends DraftInputScreen {
         if (captureButton != null) {
             captureButton.active = !busy;
         }
-    }
-
-    private boolean isCompletelyOccluded(BlockPos pos, Map<BlockPos, BlockState> map) {
-        for (Direction dir : Direction.values()) {
-            BlockPos n = pos.relative(dir);
-            if (n.getY() > session.layerSliceMaxY) {
-                return false;
-            }
-            BlockState neighbor = map.get(n);
-            if (neighbor == null || !neighbor.canOcclude()) {
-                return false;
-            }
-        }
-        return true;
     }
 
     @Override
@@ -1027,7 +961,7 @@ public class PonderPreviewScreen extends DraftInputScreen {
                     String chosen = items.get(idx);
                     if (activeDropdown == SettingsDropdown.MODEL) {
                         modelInput.setValue(chosen);
-                        modelInput.moveCursorToStart(false);
+                        ClientRenderCompat.moveCursorToStart(modelInput);
                         // Notify if the chosen model exposes provider-specific reasoning efforts
                         if (cachedProviderCatalog != null) {
                             OpenAiArchitectClient.ProviderModelInfo info = cachedProviderCatalog.findModel(chosen);
@@ -1215,31 +1149,10 @@ public class PonderPreviewScreen extends DraftInputScreen {
             renderSettingsDropdownOverlay(graphics, mouseX, mouseY);
         }
 
-        var request = session.pendingAgentCapture;
-        if (request != null) {
-            session.pendingAgentCapture = null;
-            if (!request.future().isDone()) {
-                graphics.flush();
-                captureForReview(request);
-            }
+        if (session.pendingAgentCapture != null) {
+            graphics.flush();
+            session.processPendingAgentCapture();
         }
-    }
-
-    private void captureForReview(PonderCaptureCoordinator.CaptureRequest request) {
-        var camera = PonderCaptureCoordinator.computePose(request.preset(), request.worldFocusBox(), request.worldTargetAnchor(),
-                request.anchorFacing(), request.customYaw(), request.customPitch(), request.customZoom());
-        String image = null;
-        String failure = null;
-        try {
-            if (request.includeSurroundingTerrain()) ensureRealWorldSnapshot();
-            image = PonderReviewRenderer.capture(request, camera, innerBox,
-                    request.includeSurroundingTerrain() ? realWorldSnapshot : Map.of());
-        } catch (Exception error) {
-            SmartBuilderDebugLog.logError("Ponder review render failed", error);
-            failure = "Ponder 高清截图失败：" + error.getMessage();
-        }
-        request.future().complete(new PonderCaptureCoordinator.CaptureResult(request.moduleId(), request.candidateVersion(),
-                request.preset(), camera.yaw(), camera.pitch(), camera.zoom(), image, failure));
     }
 
     private void renderSettingsLabels(GuiGraphics graphics) {
@@ -1402,101 +1315,60 @@ public class PonderPreviewScreen extends DraftInputScreen {
     }
 
     private void renderPonder3DScene(GuiGraphics graphics) {
-        graphics.enableScissor(vpX + 1, vpY + 22, vpX + vpW - 1, vpY + vpH - 46);
-
         SelectionBox focusBox = session.showOuterContext ? outerBox : innerBox;
         double centerX = (focusBox.min().getX() + focusBox.max().getX() + 1) * 0.5;
         double centerY = (focusBox.min().getY() + focusBox.max().getY() + 1) * 0.5;
         double centerZ = (focusBox.min().getZ() + focusBox.max().getZ() + 1) * 0.5;
         float maxDim = Math.max(1, Math.max(focusBox.sizeX(), Math.max(focusBox.sizeY(), focusBox.sizeZ())));
-        float yaw = session.camYaw;
-        float pitch = session.camPitch;
         float scale = basePreviewScale(focusBox) * session.camZoom;
-        // Keep depth ordering inside the viewport's GUI layers at high zoom. Only compress camera-space Z.
-        float diagonal = new Vector3f(focusBox.sizeX() + 16, focusBox.sizeY() + 16, focusBox.sizeZ() + 16).length();
-        float depthCompensation = Math.min(1.0f, 600.0f / (diagonal * scale));
 
-        PoseStack poseStack = graphics.pose();
-        poseStack.pushPose();
-        poseStack.translate(viewportCenterX() + session.panX, viewportCenterY() + session.panY, 450.0f);
-        poseStack.last().pose().scale(1.0f, 1.0f, depthCompensation);
-        poseStack.scale(scale, -scale, scale);
-        poseStack.mulPose(Axis.XP.rotationDegrees(pitch));
-        poseStack.mulPose(Axis.YP.rotationDegrees(yaw));
-        poseStack.translate(-centerX, -centerY, -centerZ);
+        MiniSceneViewportRenderer.render(
+                graphics,
+                vpX + 1, vpY + 22, vpX + vpW - 1, vpY + vpH - 46,
+                viewportCenterX() + session.panX, viewportCenterY() + session.panY,
+                centerX, centerY, centerZ,
+                focusBox.sizeX(), focusBox.sizeY(), focusBox.sizeZ(),
+                16,
+                session.camYaw, session.camPitch, scale,
+                cachedRenderBlocks,
+                (poseStack, bufferSource) -> {
+                    AABB innerAabb = new AABB(
+                            innerBox.min().getX(), innerBox.min().getY(), innerBox.min().getZ(),
+                            innerBox.max().getX() + 1, innerBox.max().getY() + 1, innerBox.max().getZ() + 1
+                    ).inflate(0.01);
 
-        RenderSystem.enableDepthTest();
-        Lighting.setupFor3DItems();
+                    float ir = session.masterMode ? 1.0f : 0.25f;
+                    float ig = session.masterMode ? 0.82f : 1.0f;
+                    float ib = session.masterMode ? 0.18f : 0.35f;
 
-        MultiBufferSource.BufferSource bufferSource = Minecraft.getInstance().renderBuffers().bufferSource();
-        BlockRenderDispatcher dispatcher = Minecraft.getInstance().getBlockRenderer();
+                    RenderType quadType = ClientRenderCompat.debugQuadsRenderType();
+                    VertexConsumer wallQuads = bufferSource.getBuffer(quadType);
+                    SelectionRenderer.renderTranslucentWalls(poseStack, wallQuads, innerAabb, ir, ig, ib, 0.11f, 0.05f);
+                    bufferSource.endBatch(quadType);
 
-        for (RenderBlock rb : cachedRenderBlocks) {
-            poseStack.pushPose();
-            poseStack.translate(rb.wx(), rb.wy(), rb.wz());
-            dispatcher.renderSingleBlock(
-                    rb.state(),
-                    poseStack,
-                    bufferSource,
-                    LightTexture.FULL_BRIGHT,
-                    OverlayTexture.NO_OVERLAY
-            );
-            poseStack.popPose();
-        }
-        // Flush opaque/cutout blocks first so translucent inner boundary walls depth-sort accurately
-        bufferSource.endBatch();
+                    VertexConsumer lineConsumer = bufferSource.getBuffer(RenderType.lines());
+                    if (session.showOuterContext) {
+                        AABB outerAabb = new AABB(
+                                outerBox.min().getX(), outerBox.min().getY(), outerBox.min().getZ(),
+                                outerBox.max().getX() + 1, outerBox.max().getY() + 1, outerBox.max().getZ() + 1
+                        );
+                        if (session.masterMode) {
+                            LevelRenderer.renderLineBox(poseStack, lineConsumer, outerAabb, 0.85f, 0.35f, 1.0f, 0.55f);
+                        } else {
+                            LevelRenderer.renderLineBox(poseStack, lineConsumer, outerAabb, 0.2f, 0.85f, 1.0f, 0.55f);
+                        }
+                    }
 
-        // Draw the selection overlays in the interactive viewport.
-        AABB innerAabb = new AABB(
-                innerBox.min().getX(), innerBox.min().getY(), innerBox.min().getZ(),
-                innerBox.max().getX() + 1, innerBox.max().getY() + 1, innerBox.max().getZ() + 1
-        ).inflate(0.01);
+                    LevelRenderer.renderLineBox(poseStack, lineConsumer, innerAabb, ir, ig, ib, 0.95f);
 
-        float ir = session.masterMode ? 1.0f : 0.25f;
-        float ig = session.masterMode ? 0.82f : 1.0f;
-        float ib = session.masterMode ? 0.18f : 0.35f;
-
-        VertexConsumer wallQuads = bufferSource.getBuffer(RenderType.debugStructureQuads());
-        SelectionRenderer.renderTranslucentWalls(poseStack, wallQuads, innerAabb, ir, ig, ib, 0.11f, 0.05f);
-        bufferSource.endBatch(RenderType.debugStructureQuads());
-
-        // Draw outer (cyan/purple) and inner (gold/green) wireframes + RGB orientation axes at inner origin
-        VertexConsumer lineConsumer = bufferSource.getBuffer(RenderType.lines());
-        if (session.showOuterContext) {
-            AABB outerAabb = new AABB(
-                    outerBox.min().getX(), outerBox.min().getY(), outerBox.min().getZ(),
-                    outerBox.max().getX() + 1, outerBox.max().getY() + 1, outerBox.max().getZ() + 1
-            );
-            if (session.masterMode) {
-                LevelRenderer.renderLineBox(poseStack, lineConsumer, outerAabb, 0.85f, 0.35f, 1.0f, 0.55f);
-            } else {
-                LevelRenderer.renderLineBox(poseStack, lineConsumer, outerAabb, 0.2f, 0.85f, 1.0f, 0.55f);
-            }
-        }
-
-        LevelRenderer.renderLineBox(poseStack, lineConsumer, innerAabb, ir, ig, ib, 0.95f);
-
-        // X (Red = East), Y (Yellow = Up), Z (Blue = South) compass guide lines at inner origin
-        float ox = innerBox.min().getX();
-        float oy = innerBox.min().getY();
-        float oz = innerBox.min().getZ();
-        float axLen = Math.max(3.0f, Math.min(8.0f, maxDim * 0.4f));
-        PoseStack.Pose last = poseStack.last();
-        // +X Red (East)
-        lineConsumer.addVertex(last, ox, oy, oz).setColor(1.0f, 0.2f, 0.2f, 1.0f).setNormal(last, 1, 0, 0);
-        lineConsumer.addVertex(last, ox + axLen, oy, oz).setColor(1.0f, 0.2f, 0.2f, 1.0f).setNormal(last, 1, 0, 0);
-        // +Y Yellow (Up)
-        lineConsumer.addVertex(last, ox, oy, oz).setColor(1.0f, 0.9f, 0.2f, 1.0f).setNormal(last, 0, 1, 0);
-        lineConsumer.addVertex(last, ox, oy + axLen, oz).setColor(1.0f, 0.9f, 0.2f, 1.0f).setNormal(last, 0, 1, 0);
-        // +Z Blue (South)
-        lineConsumer.addVertex(last, ox, oy, oz).setColor(0.25f, 0.55f, 1.0f, 1.0f).setNormal(last, 0, 0, 1);
-        lineConsumer.addVertex(last, ox, oy, oz + axLen).setColor(0.25f, 0.55f, 1.0f, 1.0f).setNormal(last, 0, 0, 1);
-
-        bufferSource.endBatch();
-
-        Lighting.setupForFlatItems();
-        poseStack.popPose();
-        graphics.disableScissor();
+                    float axLen = Math.max(3.0f, Math.min(8.0f, maxDim * 0.4f));
+                    MiniSceneViewportRenderer.drawCompassAxes(
+                            poseStack, lineConsumer,
+                            innerBox.min().getX(), innerBox.min().getY(), innerBox.min().getZ(),
+                            axLen
+                    );
+                }
+        );
     }
 
     @Override

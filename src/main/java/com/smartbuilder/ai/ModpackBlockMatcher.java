@@ -807,6 +807,16 @@ public final class ModpackBlockMatcher {
         return name != null && FURNITURE.containsKey(decorName(name));
     }
 
+    public static Set<String> knownDecorAliases() {
+        Set<String> aliases = new java.util.LinkedHashSet<>(FURNITURE.keySet());
+        aliases.add("bed");
+        aliases.add("workbench");
+        aliases.add("fire");
+        aliases.add("hay");
+        aliases.add("hay_bale");
+        return java.util.Collections.unmodifiableSet(aliases);
+    }
+
     public static Block resolveDecorBlock(String partTag) {
         Block block = FURNITURE.get(decorName(partTag));
         if (block == null) throw new IllegalArgumentException("Unsupported decor " + partTag

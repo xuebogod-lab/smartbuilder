@@ -302,15 +302,27 @@ public final class AiProviderConfigScreen extends Screen {
             graphics.drawCenteredString(font, title, width / 2, 12, 0xFFFFFFFF);
             if (list.children().isEmpty()) {
                 graphics.drawCenteredString(font, Component.translatable(PREFIX + "no_matches"),
-                        width / 2, (height + list.getY() - 32) / 2, 0xFFCCCCCC);
+                        width / 2, (height + list.topEdge() - 32) / 2, 0xFFCCCCCC);
             }
         }
 
         private final class ChoiceList extends ObjectSelectionList<ChoiceList.Row> {
             private final int rowWidth;
 
+            int topEdge() {
+// @neo
+                return getY();
+// @forge
+//|                return y0;
+// @end
+            }
+
             ChoiceList(int rowWidth, int top) {
+// @neo
                 super(Picker.this.minecraft, Picker.this.width, Picker.this.height - top - 32, top, 20);
+// @forge
+//|                super(Picker.this.minecraft, Picker.this.width, Picker.this.height, top, Picker.this.height - 32, 20);
+// @end
                 this.rowWidth = rowWidth;
             }
 
