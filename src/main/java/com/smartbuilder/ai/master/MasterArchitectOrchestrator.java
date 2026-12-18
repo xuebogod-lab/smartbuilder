@@ -104,6 +104,7 @@ public final class MasterArchitectOrchestrator {
     private final String taskId;
     private final SelectionBox innerBox;
     private final TerrainSnapshot terrain;
+    @Nullable private final WorldReference world;
     private final LlmGateway llm;
     private final PonderCaptureCoordinator.CaptureGateway captureGateway;
     private final Options options;
@@ -164,6 +165,16 @@ public final class MasterArchitectOrchestrator {
             PonderCaptureCoordinator.CaptureGateway captureGateway, Options options, @Nullable Consumer<String> progress,
             @Nullable MasterProjectArchive archive, @Nullable MasterProjectArchive.Snapshot prior, String projectId
     ) {
+        this(innerBox, terrain, llm, captureGateway, options, progress, archive, prior, projectId, null);
+    }
+
+    public MasterArchitectOrchestrator(
+            SelectionBox innerBox, TerrainSnapshot terrain, LlmGateway llm,
+            PonderCaptureCoordinator.CaptureGateway captureGateway, Options options, @Nullable Consumer<String> progress,
+            @Nullable MasterProjectArchive archive, @Nullable MasterProjectArchive.Snapshot prior, String projectId,
+            @Nullable WorldReference world
+    ) {
+        this.world = world;
         this.taskId = "ma-" + UUID.randomUUID().toString().substring(0, 8);
         this.innerBox = innerBox;
         this.terrain = terrain;
@@ -175,7 +186,7 @@ public final class MasterArchitectOrchestrator {
         this.checkpoint = prior;
         this.turnStart = prior == null ? null : prior.checkpoint();
         this.projectId = prior == null ? projectId : prior.projectId();
-        this.store = prior == null ? new LayeredVoxelStore(terrain) : prior.restoreStore();
+        this.store = prior == null ? new LayeredVoxelStore(terrain) : prior.restoreStore(terrain);
         this.currentPlan = new MasterPlan(0, "大师建筑", "", "", Map.of(), List.of());
         if (prior != null) {
             var saved = prior.manifest();
@@ -230,6 +241,17 @@ public final class MasterArchitectOrchestrator {
                 : "Restored the project. Continue any unfinished draft using its existing step ID.";
         referenceImage = initialScreenshotBase64 == null || initialScreenshotBase64.isBlank() ? null : initialScreenshotBase64;
         nextImage = referenceImage;
+        if (world != null) {
+            siteSummary += world.summary();
+            if (referenceImage == null && options.enableVisualReview()) {
+                report("[世界参考] 正在查看原有场景…");
+                var original = requestCaptureWithTimeout("original", sceneVersion,
+                        PonderCaptureCoordinator.CameraPreset.OBLIQUE_OVERVIEW, world.outer(), null, "south",
+                        true, Map.of(), null, null, null);
+                if (original.isSuccess()) nextImage = PonderUpload.encode(original.pngBase64(), false);
+                else receipt += " Original view unavailable. Use world queries for the site.";
+            }
+        }
         String systemPrompt = buildDecisionPrompt();
         if (!acceptedOrder.isEmpty() && acceptedOrder.size() <= 5 && drafts.isEmpty()
                 && acceptedOrder.stream().mapToInt(id -> store.getAcceptedLayer(id).script().length()).sum() <= 6000) {
@@ -246,7 +268,8 @@ public final class MasterArchitectOrchestrator {
             String context = "TASK ID: " + taskId + "\nPROJECT CONVERSATION: " + projectId
                     + "\nORIGINAL BRIEF:\n" + abbreviated(originalBrief, 3500)
                     + "\nACCEPTED PREVIOUS TURNS:\n" + AgentWorkspace.json(recentTurnExcerpts())
-                    + (turn == 1 && nextImage != null ? "\nAttached image: player reference, not an automatic site capture." : "")
+                    + (turn == 1 && nextImage != null ? (referenceImage == null ? "\nAttached image: original world, no project edits."
+                            : "\nAttached image: player reference, not an automatic site capture.") : "")
                     + "\nPLAYER REQUEST (current turn):\n" + userPrompt + "\nSITE (ground Y, not foot Y):\n" + siteSummary
                     + "\nCURRENT PLAN:\n" + AgentWorkspace.json(currentPlan) + "\nLAYOUT NOTES: " + layoutNotes
                     + "\nACCEPTED SCENE (version " + sceneVersion + "):\n" + sceneReceipt()
@@ -287,7 +310,7 @@ public final class MasterArchitectOrchestrator {
                 }
                 String tool = text(action, "action", "");
                 if (!Set.of("build", "revise", "repaint", "review", "terrain", "inspect", "view", "list_files", "read_file", "finish",
-                        "write_library", "read_script", "find_materials", "survey", "batch", "edit_scene", "projection", "reference").contains(tool)) {
+                        "write_library", "read_script", "find_materials", "survey", "world", "batch", "edit_scene", "projection", "reference").contains(tool)) {
                     throw new IllegalArgumentException("Unknown tool: " + tool);
                 }
                 if (action.has("plan")) {
@@ -307,7 +330,7 @@ public final class MasterArchitectOrchestrator {
                     if (options.enableVisualReview() && !acceptedOrder.isEmpty() && panoramaAttemptedVersion != sceneVersion
                             && budget.getRemainingApiCalls() > 0 && !Boolean.FALSE.equals(booleanValue(action, "panorama"))) {
                         panoramaAttemptedVersion = sceneVersion;
-                        receipt = captureScene("", PonderCaptureCoordinator.CameraPreset.FULL_PANORAMA, null, null, null, null, true);
+                        receipt = captureScene("", PonderCaptureCoordinator.CameraPreset.FULL_PANORAMA, null, null, null, null, true, false);
                         panoramaCaptured = nextImage != null;
                         receipt += " Review the current composite for seams, circulation, scale and terrain integration, then choose a targeted repair or finish again.";
                     } else {
@@ -524,6 +547,7 @@ public final class MasterArchitectOrchestrator {
                     feedback += "\nSaved; optional capture unavailable: " + e.getMessage();
                 }
             }
+            if (world != null) feedback += world.changes(layer.compiledBlocks()).note();
             return "Accepted " + id + " v" + layer.version() + ", blocks=" + layer.voxels().size() + "\n" + feedback
                     + ", measured anchors=" + AgentWorkspace.json(layer.measuredAnchors())
                     + ", review=" + moduleReviews.getOrDefault(id, "review status unavailable");
@@ -568,7 +592,7 @@ public final class MasterArchitectOrchestrator {
             var upstream = scene.createReadOnlyUpstreamView(id);
             String executable = workshop.executable(script, uses);
             try {
-                var exec = RhinoModuleExecutor.execute(executable, spec.withGeometry(MasterPlan.siteBounds(innerBox), spec.terrainConstraint()), innerBox, upstream);
+                var exec = RhinoModuleExecutor.execute(executable, spec.withGeometry(MasterPlan.siteBounds(innerBox), spec.terrainConstraint()), innerBox, upstream, world);
                 if (exec.voxels().isEmpty()) throw new IllegalArgumentException(exec.emptyReason());
                 voxels = exec.voxels();
                 anchors = collectAnchors(spec, exec, upstream);
@@ -664,6 +688,7 @@ public final class MasterArchitectOrchestrator {
         for (var edit : edits.values()) {
             String id = edit.layer().moduleId();
             feedback.append(abbreviated(commitEdit(edit), 950)).append('\n');
+            if (world != null) feedback.append(world.changes(edit.layer().compiledBlocks()).note());
             pendingReasons.remove(id);
             memory.changed(id);
         }
@@ -697,6 +722,7 @@ public final class MasterArchitectOrchestrator {
             case "list_files" -> "列出项目文件";
             case "read_file" -> "读取文件 " + abbreviated(text(request, "path", ""), 48);
             case "terrain" -> "踏勘地形";
+            case "world" -> "读取世界方块与剖面";
             case "survey" -> "检查建筑高度与净空";
             case "inspect" -> "检查「" + actionStepId(request) + "」";
             case "find_materials" -> "查询材料 " + text(request, "query", "");
@@ -721,7 +747,11 @@ public final class MasterArchitectOrchestrator {
             case "list_files", "read_file" -> projectFileTool(tool, action);
             case "read_script" -> source(actionStepId(action), action).readPage(action);
             case "find_materials" -> ArchitectWorkshop.find(action, options.paletteScope(), options.acquiredBlocks().get());
-            case "survey" -> SiteSurvey.describe(action, innerBox, terrain, store.compositeCompiledBlocks(false));
+            case "world" -> {
+                if (world == null) throw new IllegalArgumentException("World reference mode is off");
+                yield world.query(action);
+            }
+            case "survey" -> SiteSurvey.describe(action, innerBox, terrain, store.compositeCompiledBlocks(false), world);
             default -> throw new IllegalArgumentException("Not a read-only tool: " + tool);
         };
     }
@@ -1007,7 +1037,8 @@ public final class MasterArchitectOrchestrator {
                 var camera = element.getAsJsonObject();
                 String caption = captureScene(text(camera, "step_id", actionStepId(action)),
                         PonderCaptureCoordinator.CameraPreset.parse(text(camera, "camera_preset", "")),
-                        parseOptionalFloat(camera, "yaw"), parseOptionalFloat(camera, "pitch"), parseOptionalFloat(camera, "zoom"), parseCameraFocus(camera), false);
+                        parseOptionalFloat(camera, "yaw"), parseOptionalFloat(camera, "pitch"), parseOptionalFloat(camera, "zoom"), parseCameraFocus(camera), false,
+                        Boolean.TRUE.equals(booleanValue(camera, "original")));
                 if (nextImage != null) {
                     if (frames.isEmpty()) firstOverview = nextOverview;
                     frames.add(nextImage);
@@ -1057,19 +1088,22 @@ public final class MasterArchitectOrchestrator {
 
     private String captureScene(String id, PonderCaptureCoordinator.CameraPreset preset,
                                 @Nullable Float yaw, @Nullable Float pitch, @Nullable Float zoom,
-                                @Nullable CameraFocus focus, boolean finalReview) {
+                                @Nullable CameraFocus focus, boolean finalReview, boolean original) {
+        if (original && world == null) throw new IllegalArgumentException("Original view requires world reference mode");
+        if (original) id = "";
         var draft = finalReview ? null : drafts.get(id);
         var layer = draft == null ? store.getAcceptedLayer(id) : draft.layer();
         if (!id.isBlank() && layer == null) throw new IllegalArgumentException("Unknown step: " + id);
-        if (layer == null && acceptedOrder.isEmpty()) throw new IllegalArgumentException("Name a draft to photograph before any construction is accepted.");
-        String key = (finalReview ? "finish-view/" : "view/") + id + "/" + preset + "/" + yaw + "/" + pitch + "/" + zoom + "/" + focus;
+        if (world == null && layer == null && acceptedOrder.isEmpty()) throw new IllegalArgumentException("Name a draft to photograph before any construction is accepted.");
+        String key = (original ? "original/" : finalReview ? "finish-view/" : "view/") + id + "/" + preset + "/" + yaw + "/" + pitch + "/" + zoom + "/" + focus;
         if (observations.contains(key)) return "This view was already requested for the current scene. Change the angle or decide the next action.";
         store.setActiveCandidate(draft == null ? null : draft.layer());
-        var blocks = store.compositeCompiledBlocks(draft != null);
+        Map<BlockPos, BlockState> blocks = original ? Map.of() : store.compositeCompiledBlocks(draft != null);
         store.setActiveCandidate(null);
         var spec = draft == null ? acceptedSpecs.get(id) : draft.spec();
-        var cap = requestCaptureWithTimeout(layer == null ? "panorama" : id, layer == null ? sceneVersion : layer.version(), preset,
-                focus != null ? focusWorldBox(focus) : layer == null ? computeCompositeWorldBox(blocks) : computeRealizedWorldBox(spec, layer.voxels()),
+        var cap = requestCaptureWithTimeout(original ? "original" : layer == null ? "panorama" : id, layer == null ? sceneVersion : layer.version(), preset,
+                focus != null ? focusWorldBox(focus) : world != null && layer == null && (original || blocks.isEmpty())
+                        ? world.outer() : layer == null ? computeCompositeWorldBox(blocks) : computeRealizedWorldBox(spec, layer.voxels()),
                 focus != null || layer == null ? null : findPrimaryAnchorWorldPos(spec, layer.measuredAnchors()),
                 layer == null ? "south" : findPrimaryAnchorFacing(spec, layer.measuredAnchors()),
                 true, blocks, yaw, pitch, zoom);
@@ -1082,10 +1116,10 @@ public final class MasterArchitectOrchestrator {
             default -> false;
         };
         var archived = archiveView(cap);
-        if (archived != null && !saveShotIndex()) {
+        if (archived != null && checkpoint != null && !saveShotIndex()) {
             return "Attached the new Ponder view. It could not be archived.";
         }
-        return "Attached Ponder view of " + (draft == null ? "accepted scene v" + sceneVersion : "unaccepted draft v" + layer.version())
+        return "Attached Ponder view of " + (original ? "original world" : draft == null ? "accepted scene v" + sceneVersion : "unaccepted draft v" + layer.version())
                 + " target=" + id + " preset=" + cap.preset()
                 + (archived == null ? "" : " file=captures/" + archived.id() + ".png")
                 + " actual yaw=" + cap.actualYaw() + " pitch=" + cap.actualPitch() + " zoom=" + cap.actualZoom();
@@ -1241,7 +1275,7 @@ public final class MasterArchitectOrchestrator {
                     if (!editingDraft) workspace.write(nextScript, currentScript);
 
                     try {
-                        currentExec = RhinoModuleExecutor.execute(currentScript, siteScript, innerBox, siteView);
+                        currentExec = RhinoModuleExecutor.execute(currentScript, siteScript, innerBox, siteView, world);
                         if (currentExec.voxels().isEmpty()) throw new IllegalArgumentException(currentExec.emptyReason());
                         anchors = collectAnchors(mod, currentExec, siteView);
                     } catch (RuntimeException jsErr) {
@@ -1837,6 +1871,11 @@ public final class MasterArchitectOrchestrator {
 
     private SelectionBox focusWorldBox(CameraFocus focus) {
         BlockPos pos = focus.localCenter();
+        if (world != null && world.local().contains(pos)) {
+            BlockPos center = innerBox.min().offset(pos);
+            int r = focus.radius();
+            return new SelectionBox(center.offset(-r,-r,-r), center.offset(r,r,r));
+        }
         BlockPos center = innerBox.min().offset(net.minecraft.util.Mth.clamp(pos.getX(), 0, innerBox.sizeX() - 1),
                 net.minecraft.util.Mth.clamp(pos.getY(), 0, innerBox.sizeY() - 1), net.minecraft.util.Mth.clamp(pos.getZ(), 0, innerBox.sizeZ() - 1));
         int radius = focus.radius();
@@ -1896,7 +1935,7 @@ public final class MasterArchitectOrchestrator {
         LayeredVoxelStore accepted = store;
         int acceptedVersion = sceneVersion;
         if (archive != null && (checkpoint == null || checkpoint.checkpoint().sceneVersion() != sceneVersion)) {
-            accepted = checkpoint == null ? new LayeredVoxelStore(terrain) : checkpoint.restoreStore();
+            accepted = checkpoint == null ? new LayeredVoxelStore(terrain) : checkpoint.restoreStore(terrain);
             acceptedVersion = checkpoint == null ? 0 : checkpoint.checkpoint().sceneVersion();
         }
         VoxelScriptEngine.ScriptResult compositeVoxels = accepted.toCompositeScriptResult(false);
@@ -1996,10 +2035,28 @@ public final class MasterArchitectOrchestrator {
                 """.formatted(MasterArchitectSkill.planningTools()) + drawingApi();
     }
 
+    private String worldTools() {
+        return world == null ? "" : """
+                WORLD REFERENCE: Design around the actual 3D site, matching existing shapes, openings and paths.
+                Preserve existing blocks unless the player asks to change them. Only emit your changes. A heightmap
+                can mistake roofs for ground. The original world is frozen at this player turn, before project edits.
+                Reads can reach the outer bounds including negative coordinates. Write only in the inner box.
+                - {"action":"world","x":0,"y":1,"z":0} gives block ID and properties. Also works in batch.
+                - world with min_x,min_y,min_z,max_x,max_y,max_z instead gives XYZ slices (<=2048 cells and <=64
+                  per axis, larger boxes return counts). Set one min=max for a section. ? is unknown, never assume air.
+                - view works before building. Set original:true per camera to see only the original world. Otherwise
+                  see project over world. Use TOP_DOWN or focus on local features. survey includes world headroom.
+                - JS world.getBlock(x,y,z) returns original ID string, world.getState(x,y,z) property object with
+                  string values, both null when unknown. world.isAir/isSolid/isFluid(x,y,z) return booleans, all
+                  false when unknown. world.getTopY(x,z) highest known nonair Y incl. fluids or null. For additions
+                  use world.isAir and check acceptedAt separately. Use these directly instead of repeated queries.
+                """;
+    }
+
     private String drawingApi() {
         return """
                 Shared coordinates: SX=%d SY=%d SZ=%d. JavaScript runs in a clean Rhino sandbox per execution.
-                """.formatted(innerBox.sizeX(), innerBox.sizeY(), innerBox.sizeZ()) + RHINO_API;
+                """.formatted(innerBox.sizeX(), innerBox.sizeY(), innerBox.sizeZ()) + worldTools() + RHINO_API;
     }
 
     private static String scriptFilename(String stepId, int version) {
@@ -2064,7 +2121,7 @@ public final class MasterArchitectOrchestrator {
                 All steps share these coordinates. Place only the blocks needed for the architect's current instructions.
                 Read earlier work to align additions. Revise a step to change the blocks it contributed.
                 """.formatted(mod.id(), mod.name(), mod.bounds().minX(), mod.bounds().maxX(), mod.bounds().minY(),
-                        mod.bounds().maxY(), mod.bounds().minZ(), mod.bounds().maxZ()) + RHINO_API
+                        mod.bounds().maxY(), mod.bounds().minZ(), mod.bounds().maxZ()) + worldTools() + RHINO_API
                 + "\nOutput ONLY executable JavaScript wrapped in ```js ... ```.";
     }
 

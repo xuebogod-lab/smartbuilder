@@ -58,6 +58,9 @@ class BlueprintTransferTest {
         var wand = MasterWandData.DEFAULT.withCenter(new BlockPos(-5, 110, 99));
         var tag = MasterWandData.CODEC.encodeStart(NbtOps.INSTANCE, wand).result().orElseThrow();
         assertEquals(wand, MasterWandData.CODEC.parse(NbtOps.INSTANCE, tag).result().orElseThrow());
+        var reference = wand.withConfig(2,3,4,5,6,7,8,false,true,true);
+        var referenceTag = MasterWandData.CODEC.encodeStart(NbtOps.INSTANCE, reference).result().orElseThrow();
+        assertEquals(reference, MasterWandData.CODEC.parse(NbtOps.INSTANCE, referenceTag).result().orElseThrow());
         var normal = WandSelectionData.EMPTY.withToggledSoloMode();
         var selection = WandSelectionData.CODEC.encodeStart(NbtOps.INSTANCE, normal).result().orElseThrow();
         assertEquals(normal, WandSelectionData.CODEC.parse(NbtOps.INSTANCE, selection).result().orElseThrow());

@@ -64,6 +64,11 @@ public final class RhinoModuleExecutor {
             SelectionBox innerBox,
             LayeredVoxelStore.LayeredSiteView siteView
     ) {
+        return execute(jsCode, module, innerBox, siteView, null);
+    }
+
+    static ModuleExecResult execute(String jsCode, MasterPlan.ModuleSpec module, SelectionBox innerBox,
+                                    LayeredVoxelStore.LayeredSiteView siteView, @Nullable WorldReference world) {
         ModuleCanvas canvas = new ModuleCanvas(module.bounds(), innerBox, siteView);
 
         SandboxContext cx = (SandboxContext) CONTEXT_FACTORY.enterContext();
@@ -92,6 +97,7 @@ public final class RhinoModuleExecutor {
             ScriptableObject.putProperty(scope, "PI", Math.PI);
 
             registerApi(scope, canvas, cx);
+            if (world != null) registerWorld(scope, world);
 
             String prepared = preprocessJsForRhino(jsCode);
             cx.evaluateString(scope, prepared, "module_" + module.id() + ".js", 1, null);
@@ -473,6 +479,29 @@ public final class RhinoModuleExecutor {
                 return fn.invoke(args);
             }
         });
+    }
+
+    private static void registerWorld(ScriptableObject scope, WorldReference world) {
+        NativeObject api = new NativeObject();
+        java.util.function.Function<Object[], net.minecraft.world.level.block.state.BlockState> read =
+                a -> world.at(toInt(a, 0), toInt(a, 1), toInt(a, 2));
+        def(api, "getBlock", a -> {
+            var state = read.apply(a);
+            return state == null ? null : WorldReference.id(state);
+        });
+        def(api, "getState", a -> {
+            var state = read.apply(a);
+            if (state == null) return null;
+            var result = new NativeObject();
+            state.getValues().forEach((key,value) -> result.put(key.getName(), result, value.toString()));
+            return result;
+        });
+        def(api, "isAir", a -> { var s = read.apply(a); return s != null && s.isAir(); });
+        def(api, "isSolid", a -> { var s = read.apply(a); return s != null && s.blocksMotion(); });
+        def(api, "isFluid", a -> { var s = read.apply(a); return s != null && !s.getFluidState().isEmpty(); });
+        def(api, "getTopY", a -> world.top(toInt(a, 0), toInt(a, 1)));
+        api.sealObject();
+        scope.defineProperty("world", api, ScriptableObject.READONLY | ScriptableObject.PERMANENT);
     }
 
     private static void registerApi(ScriptableObject scope, ModuleCanvas c, SandboxContext cx) {

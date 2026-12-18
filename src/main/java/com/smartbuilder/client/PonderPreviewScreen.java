@@ -15,6 +15,7 @@ import com.smartbuilder.ai.master.PonderCaptureCoordinator;
 import com.smartbuilder.config.SmartBuilderConfig;
 import com.smartbuilder.data.BlueprintData;
 import com.smartbuilder.data.MasterWandData;
+import com.smartbuilder.ai.master.WorldReference;
 import com.smartbuilder.data.SelectionBox;
 import com.smartbuilder.item.MasterBuilderWandItem;
 import com.smartbuilder.network.CreateBlueprintPayload;
@@ -66,6 +67,7 @@ public class PonderPreviewScreen extends Screen {
     // Live real world snapshot (lazily captured when 3D rendering is enabled)
     private final Map<BlockPos, BlockState> realWorldSnapshot = new HashMap<>();
     private boolean realWorldSnapshotLoaded = false;
+    @Nullable private WorldReference displayedReference;
     private String savedPromptDraft = "";
 
     // Compiled preview blocks (either Whitebox or Painted)
@@ -157,7 +159,8 @@ public class PonderPreviewScreen extends Screen {
         this.masterWandData = masterWandData;
 
         Level level = Minecraft.getInstance().level;
-        this.session = PonderSessionState.getOrCreate(outerBox, innerBox, soloMode, masterMode, level);
+        this.session = PonderSessionState.getOrCreate(outerBox, innerBox, soloMode, masterMode,
+                masterMode && masterWandData != null && masterWandData.worldReference(), level);
         if (session.previewRenderEnabled) {
             ensureRealWorldSnapshot();
         }
@@ -173,6 +176,16 @@ public class PonderPreviewScreen extends Screen {
     }
 
     private void ensureRealWorldSnapshot() {
+        if (session.referenceSnapshot != null && session.referenceSnapshot != displayedReference) {
+            displayedReference = session.referenceSnapshot;
+            realWorldSnapshot.clear();
+            for (BlockPos p : BlockPos.betweenClosed(outerBox.min(), outerBox.max())) {
+                var state = displayedReference.at(p.getX()-innerBox.min().getX(), p.getY()-innerBox.min().getY(),
+                        p.getZ()-innerBox.min().getZ());
+                if (state != null && !state.isAir()) realWorldSnapshot.put(p.immutable(), state);
+            }
+            realWorldSnapshotLoaded = true;
+        }
         if (realWorldSnapshotLoaded) return;
         Level level = Minecraft.getInstance().level;
         if (level != null) {
@@ -1216,6 +1229,10 @@ public class PonderPreviewScreen extends Screen {
 
     @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+// @neo
+// @forge
+//|        renderBackground(graphics);
+// @end
         super.render(graphics, mouseX, mouseY, partialTick);
 
         if (showingSettings && activeDropdown != SettingsDropdown.NONE) {

@@ -22,8 +22,13 @@ public record MasterWandData(
         int northNegZ,
         int outerMargin,
         boolean soloMode,
-        boolean showBounds
+        boolean showBounds,
+        boolean worldReference
 ) {
+    public MasterWandData {
+        if (soloMode) worldReference = false;
+    }
+
 
     public static final int MAX_OUTER_MARGIN = 32;
 
@@ -32,7 +37,7 @@ public record MasterWandData(
             16, 16, 32, 0, 16, 16,
             8,
             false,
-            true
+            true, false
     );
 
     public static int getMaxFaceExtent() {
@@ -53,7 +58,8 @@ public record MasterWandData(
             Codec.INT.optionalFieldOf("north", 16).forGetter(MasterWandData::northNegZ),
             Codec.INT.optionalFieldOf("outer_margin", 8).forGetter(MasterWandData::outerMargin),
             Codec.BOOL.optionalFieldOf("solo_mode", false).forGetter(MasterWandData::soloMode),
-            Codec.BOOL.optionalFieldOf("show_bounds", true).forGetter(MasterWandData::showBounds)
+            Codec.BOOL.optionalFieldOf("show_bounds", true).forGetter(MasterWandData::showBounds),
+            Codec.BOOL.optionalFieldOf("world_reference", false).forGetter(MasterWandData::worldReference)
     ).apply(instance, MasterWandData::new));
 
 // @neo
@@ -70,7 +76,7 @@ public record MasterWandData(
             int outerMargin = buf.readInt();
             boolean soloMode = buf.readBoolean();
             boolean showBounds = buf.readBoolean();
-            return new MasterWandData(center, east, west, up, down, south, north, outerMargin, soloMode, showBounds);
+            return new MasterWandData(center, east, west, up, down, south, north, outerMargin, soloMode, showBounds, buf.readBoolean());
         }
         @Override
         public void encode(ByteBuf buf, MasterWandData v) {
@@ -85,6 +91,7 @@ public record MasterWandData(
             buf.writeInt(v.outerMargin);
             buf.writeBoolean(v.soloMode);
             buf.writeBoolean(v.showBounds);
+            buf.writeBoolean(v.worldReference);
         }
     };
 // @forge
@@ -94,7 +101,7 @@ public record MasterWandData(
         return new MasterWandData(
                 Optional.of(newCenter.immutable()),
                 eastPosX, westNegX, upPosY, downNegY, southPosZ, northNegZ,
-                outerMargin, soloMode, showBounds
+                outerMargin, soloMode, showBounds, worldReference
         );
     }
 
@@ -102,6 +109,11 @@ public record MasterWandData(
             int east, int west, int up, int down, int south, int north,
             int margin, boolean solo, boolean show
     ) {
+        return withConfig(east, west, up, down, south, north, margin, solo, show, worldReference);
+    }
+
+    public MasterWandData withConfig(int east, int west, int up, int down, int south, int north,
+                                     int margin, boolean solo, boolean show, boolean reference) {
         int maxFace = getMaxFaceExtent();
         return new MasterWandData(
                 center,
@@ -113,7 +125,7 @@ public record MasterWandData(
                 clamp(north, 0, maxFace),
                 clamp(margin, 0, MAX_OUTER_MARGIN),
                 solo,
-                show
+                show, reference
         );
     }
 

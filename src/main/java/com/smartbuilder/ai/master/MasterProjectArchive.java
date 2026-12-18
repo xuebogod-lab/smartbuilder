@@ -166,7 +166,10 @@ public final class MasterProjectArchive {
             return List.copyOf(turns.subList(Math.max(0, turns.size() - limit), turns.size()));
         }
         public LayeredVoxelStore restoreStore() {
-            LayeredVoxelStore store = new LayeredVoxelStore(terrain);
+            return restoreStore(terrain);
+        }
+        LayeredVoxelStore restoreStore(TerrainSnapshot base) {
+            LayeredVoxelStore store = new LayeredVoxelStore(base);
             layers.values().forEach(store::commitCandidate);
             store.mergeSharedPalette(manifest.sharedPalette());
             return store;

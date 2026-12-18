@@ -54,7 +54,7 @@ public record SaveMasterWandPayload(boolean mainHand, MasterWandData data) imple
                                 incoming.eastPosX(), incoming.westNegX(),
                                 incoming.upPosY(), incoming.downNegY(),
                                 incoming.southPosZ(), incoming.northNegZ(),
-                                incoming.outerMargin(), incoming.soloMode(), incoming.showBounds()
+                                incoming.outerMargin(), incoming.soloMode(), incoming.showBounds(), incoming.worldReference()
                         );
                 MasterBuilderWandItem.setData(stack, merged);
             }

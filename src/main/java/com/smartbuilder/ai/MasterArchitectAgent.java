@@ -5,6 +5,7 @@ import com.smartbuilder.ai.master.MasterArchitectOrchestrator;
 import com.smartbuilder.ai.master.MasterProjectArchive;
 import com.smartbuilder.ai.master.PonderCaptureCoordinator;
 import com.smartbuilder.ai.master.TerrainSnapshot;
+import com.smartbuilder.ai.master.WorldReference;
 import com.smartbuilder.config.SmartBuilderConfig;
 import com.smartbuilder.data.SelectionBox;
 import net.minecraft.world.entity.player.Player;
@@ -94,7 +95,7 @@ public final class MasterArchitectAgent {
             @Nullable Consumer<String> progressCallback
     ) {
         return launchMasterTask(client, userPrompt, screenshotBase64, innerBox, soloMode, level,
-                player, captureGateway, progressCallback, null, null, Set::of);
+                player, captureGateway, progressCallback, null, null, null, Set::of);
     }
 
     public static ActiveTask launchMasterTask(
@@ -102,9 +103,9 @@ public final class MasterArchitectAgent {
             SelectionBox innerBox, boolean soloMode, @Nullable Level level,
             @Nullable Player player, PonderCaptureCoordinator.CaptureGateway captureGateway,
             @Nullable Consumer<String> progressCallback, @Nullable MasterProjectArchive archive,
-            @Nullable MasterProjectArchive.Snapshot prior, Supplier<Set<Block>> acquiredBlocks
+            @Nullable MasterProjectArchive.Snapshot prior, @Nullable WorldReference reference, Supplier<Set<Block>> acquiredBlocks
     ) {
-        TerrainSnapshot terrainSnapshot = prior == null ? TerrainSnapshot.capture(level, innerBox, soloMode) : prior.terrain();
+        TerrainSnapshot terrainSnapshot = prior == null || reference != null ? TerrainSnapshot.capture(level, innerBox, soloMode) : prior.terrain();
         String projectId = prior == null ? MasterProjectArchive.newProjectId() : prior.projectId();
 
         AgentBudgetTracker.Config budgetCfg = new AgentBudgetTracker.Config(
@@ -138,7 +139,7 @@ public final class MasterArchitectAgent {
                 progressCallback,
                 archive,
                 prior,
-                projectId
+                projectId, reference
         );
 
         CompletableFuture<OpenAiArchitectClient.ShapePlan> future = CompletableFuture.supplyAsync(() -> {

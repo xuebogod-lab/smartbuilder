@@ -9,6 +9,7 @@ import com.smartbuilder.ai.VoxelScriptEngine;
 import com.smartbuilder.ai.VoxelTableEditor;
 import com.smartbuilder.ai.WorldContextExtractor;
 import com.smartbuilder.ai.master.MasterProjectArchive;
+import com.smartbuilder.ai.master.WorldReference;
 import com.smartbuilder.ai.master.PonderCaptureCoordinator;
 import com.smartbuilder.data.SelectionBox;
 import net.minecraft.ChatFormatting;
@@ -64,6 +65,8 @@ public class PonderSessionState {
     public final SelectionBox outerBox;
     public final SelectionBox innerBox;
     public final boolean soloMode;
+    public final boolean worldReference;
+    @Nullable WorldReference referenceSnapshot;
     public final boolean masterMode;
     public final WorldContextExtractor.ExtractedContext extractedContext;
     public OpenAiArchitectClient aiClient;
@@ -132,13 +135,14 @@ public class PonderSessionState {
         return Set.copyOf(acquired);
     }
 
-    private PonderSessionState(SelectionBox outerBox, SelectionBox innerBox, boolean soloMode, boolean masterMode, @Nullable Level level) {
+    private PonderSessionState(SelectionBox outerBox, SelectionBox innerBox, boolean soloMode, boolean masterMode, boolean worldReference, @Nullable Level level) {
         this.outerBox = outerBox;
         this.innerBox = innerBox;
         this.soloMode = soloMode;
         this.masterMode = masterMode;
+        this.worldReference = worldReference;
         this.sessionLevel = level;
-        this.projectArchive = masterMode ? createProjectArchive(level, outerBox, innerBox, soloMode) : null;
+        this.projectArchive = masterMode ? createProjectArchive(level, outerBox, innerBox, soloMode, worldReference) : null;
         this.showOuterContext = !soloMode;
         this.layerSliceMaxY = outerBox.max().getY();
         if (!soloMode && level != null) {
@@ -148,7 +152,7 @@ public class PonderSessionState {
         }
         this.aiClient = new OpenAiArchitectClient(innerBox, soloMode, masterMode, extractedContext.jsonSummary());
         SmartBuilderDebugLog.logInfo("New Ponder session started (" + (masterMode ? "MASTER-AGENT/" : "LITE/")
-                + (soloMode ? "SOLO" : "DUAL") + "). Outer="
+                + (worldReference ? "WORLD" : soloMode ? "SOLO" : "DUAL") + "). Outer="
                 + outerBox.sizeX() + "x" + outerBox.sizeY() + "x" + outerBox.sizeZ()
                 + ", Inner=" + innerBox.sizeX() + "x" + innerBox.sizeY() + "x" + innerBox.sizeZ());
         addWelcomeMessages();
@@ -156,7 +160,7 @@ public class PonderSessionState {
 
     @Nullable
     private static MasterProjectArchive createProjectArchive(@Nullable Level level, SelectionBox outerBox,
-                                                              SelectionBox innerBox, boolean soloMode) {
+                                                              SelectionBox innerBox, boolean soloMode, boolean worldReference) {
         if (level == null) return null;
         Minecraft minecraft = Minecraft.getInstance();
         String worldId;
@@ -170,7 +174,7 @@ public class PonderSessionState {
             return null;
         }
         var site = new MasterProjectArchive.Site(worldId, level.dimension().location().toString(), outerBox, innerBox, soloMode);
-        return new MasterProjectArchive(FMLPaths.GAMEDIR.get().resolve("smartbuilder").resolve("projects"), site);
+        return new MasterProjectArchive(FMLPaths.GAMEDIR.get().resolve("smartbuilder").resolve(worldReference ? "world-projects" : "projects"), site);
     }
 
     private void restoreProject() {
@@ -234,11 +238,12 @@ public class PonderSessionState {
         chatLog.add(Component.literal(prefix + "：" + cause.getMessage()).withStyle(ChatFormatting.RED));
     }
 
-    public static PonderSessionState getOrCreate(SelectionBox outerBox, SelectionBox innerBox, boolean soloMode, boolean masterMode, @Nullable Level level) {
+    public static PonderSessionState getOrCreate(SelectionBox outerBox, SelectionBox innerBox, boolean soloMode, boolean masterMode, boolean worldReference, @Nullable Level level) {
         if (activeSession != null
                 && activeSession.sessionLevel == level
                 && activeSession.soloMode == soloMode
                 && activeSession.masterMode == masterMode
+                && activeSession.worldReference == worldReference
                 && activeSession.outerBox.equals(outerBox)
                 && activeSession.innerBox.equals(innerBox)
                 && !activeSession.projectLoadFailed) {
@@ -248,7 +253,7 @@ public class PonderSessionState {
             activeSession.retireOrdinaryClient();
             activeSession.cancelMasterRun();
         }
-        activeSession = new PonderSessionState(outerBox, innerBox, soloMode, masterMode, level);
+        activeSession = new PonderSessionState(outerBox, innerBox, soloMode, masterMode, worldReference, level);
         if (activeSession.projectArchive != null) activeSession.restoreProject();
         return activeSession;
     }
@@ -346,6 +351,14 @@ public class PonderSessionState {
             return;
         }
 
+        if (worldReference) {
+            if (sessionLevel == null || Minecraft.getInstance().level != sessionLevel) {
+                chatLog.add(Component.literal("世界已切换，请重新选择范围。").withStyle(ChatFormatting.RED));
+                notifyUiRefresh();
+                return;
+            }
+            referenceSnapshot = WorldReference.capture(sessionLevel, outerBox, innerBox);
+        }
         String prefix = masterMode
                 ? (screenshotBase64 != null ? "[大师+图] > " : "[大师] > ")
                 : (screenshotBase64 != null ? "[造型+图] > " : "[造型] > ");
@@ -450,7 +463,7 @@ public class PonderSessionState {
                         if (generation == masterRunGeneration && isThinking) handleProgressCallback(message, voxelRevision);
                     }),
                     projectArchive,
-                    before,
+                    before, referenceSnapshot,
                     () -> minecraft.submit(() -> minecraft.player == palettePlayer
                             ? collectAcquiredBlocks(palettePlayer) : initialAcquired)
                             .completeOnTimeout(initialAcquired, 2, TimeUnit.SECONDS).join()
@@ -494,6 +507,13 @@ public class PonderSessionState {
                     announceShapePlan(plan);
                 } else {
                     chatLog.add(Component.literal(plan.summary()).withStyle(ChatFormatting.YELLOW));
+                }
+                if (error == null && referenceSnapshot != null && compiledMasterBlocks != null) {
+                    var impact = referenceSnapshot.changes(compiledMasterBlocks);
+                    if (impact.replacements() + impact.unknown() > 0) {
+                        chatLog.add(Component.translatable("screen.smartbuilder.master_wand.impact",
+                                impact.replacements(), impact.unknown()).withStyle(ChatFormatting.GOLD));
+                    }
                 }
                 notifyUiRefresh();
             }));
@@ -835,6 +855,8 @@ public class PonderSessionState {
             chatLog.add(Component.translatable("screen.smartbuilder.ponder.welcome_master")
                     .withStyle(ChatFormatting.LIGHT_PURPLE, ChatFormatting.BOLD));
         }
+        if (worldReference) chatLog.add(Component.translatable("screen.smartbuilder.master_wand.reference_welcome")
+                .withStyle(ChatFormatting.GOLD));
         if (soloMode) {
             chatLog.add(Component.translatable("screen.smartbuilder.ponder.welcome_solo",
                     innerBox.sizeX(), innerBox.sizeY(), innerBox.sizeZ()).withStyle(ChatFormatting.GOLD));

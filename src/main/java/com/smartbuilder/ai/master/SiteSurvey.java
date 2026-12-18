@@ -13,6 +13,11 @@ final class SiteSurvey {
     private SiteSurvey() {}
 
     static String describe(JsonObject request, SelectionBox box, TerrainSnapshot terrain, Map<BlockPos, BlockState> blocks) {
+        return describe(request, box, terrain, blocks, null);
+    }
+
+    static String describe(JsonObject request, SelectionBox box, TerrainSnapshot terrain, Map<BlockPos, BlockState> blocks,
+                           WorldReference world) {
         int x0 = coord(request, "min_x", 0, box.sizeX());
         int z0 = coord(request, "min_z", 0, box.sizeZ());
         int x1 = coord(request, "max_x", box.sizeX() - 1, box.sizeX());
@@ -21,7 +26,8 @@ final class SiteSurvey {
         int stride = 1 + Math.max(x1 - x0, z1 - z0) / 14;
         int foot = coord(request, "foot_y", -1, box.sizeY() - 1);
         var result = new StringBuilder("X starts at " + x0 + ", stride " + stride + ". Each cell: original ground/top non-air edit Y (- none)");
-        if (foot >= 0) result.append("/at foot Y ").append(foot).append(": # occupied foot or head, + support, ? unknown. Approximate terrain surface only.");
+        if (foot >= 0) result.append("/at foot Y ").append(foot).append(": # occupied foot or head, + support, ? unknown/unsupported.")
+                .append(world == null ? " Approximate terrain surface only." : " Exact nonair occupancy, not collision shapes.");
         for (int z = z0; z <= z1; z += stride) {
             result.append("\nz=").append(z).append(':');
             for (int x = x0; x <= x1; x += stride) {
@@ -34,9 +40,11 @@ final class SiteSurvey {
                 }
                 result.append(' ').append(ground).append('/').append(top < 0 ? "-" : top);
                 if (foot >= 0) {
-                    boolean blocked = occupied(blocks.get(pos.set(x, foot, z)), ground, foot)
-                            || occupied(blocks.get(pos.set(x, foot + 1, z)), ground, foot + 1);
-                    result.append('/').append(blocked ? '#' : occupied(blocks.get(pos.set(x, foot - 1, z)), ground, foot - 1) ? '+' : '?');
+                    Boolean feet = occupied(blocks, world, pos.set(x,foot,z), ground);
+                    Boolean head = occupied(blocks, world, pos.set(x,foot+1,z), ground);
+                    Boolean below = occupied(blocks, world, pos.set(x,foot-1,z), ground);
+                    result.append('/').append(Boolean.TRUE.equals(feet) || Boolean.TRUE.equals(head) ? '#'
+                            : feet != null && head != null && Boolean.TRUE.equals(below) ? '+' : '?');
                 }
                 if (x0 == x1 && z0 == z1) {
                     result.append("\nColumn edits (Y:block):");
@@ -50,8 +58,12 @@ final class SiteSurvey {
         return result.toString();
     }
 
-    private static boolean occupied(BlockState edit, int ground, int y) {
-        return edit != null ? !edit.isAir() : ground >= 0 && y <= ground;
+    private static Boolean occupied(Map<BlockPos, BlockState> blocks, WorldReference world, BlockPos p, int ground) {
+        BlockState edit = blocks.get(p);
+        if (edit != null) return !edit.isAir();
+        if (world == null) return ground >= 0 && p.getY() <= ground;
+        BlockState state = world.at(p.getX(), p.getY(), p.getZ());
+        return state == null ? null : !state.isAir();
     }
 
     private static int coord(JsonObject request, String key, int fallback, int size) {
