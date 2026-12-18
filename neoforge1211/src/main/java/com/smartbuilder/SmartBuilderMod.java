@@ -4,6 +4,9 @@ import com.mojang.logging.LogUtils;
 import com.smartbuilder.block.BlueprintCannonBlock;
 import com.smartbuilder.block.BlueprintCannonBlockEntity;
 import com.smartbuilder.block.BlueprintCannonMenu;
+import com.smartbuilder.block.BlueprintEditorTableBlock;
+import com.smartbuilder.block.BlueprintEditorTableBlockEntity;
+import com.smartbuilder.block.BlueprintEditorTableMenu;
 import com.smartbuilder.block.CreativeBlueprintCannonBlock;
 import com.smartbuilder.config.SmartBuilderConfig;
 import com.smartbuilder.data.BlueprintData;
@@ -16,6 +19,8 @@ import com.smartbuilder.network.CannonActionPayload;
 import com.smartbuilder.network.CannonProjectilePayload;
 import com.smartbuilder.network.CannonSupplyPayload;
 import com.smartbuilder.network.CreateBlueprintPayload;
+import com.smartbuilder.network.EditorTableActionPayload;
+import com.smartbuilder.network.SaveBlueprintEditPayload;
 import com.smartbuilder.network.SaveMasterWandPayload;
 import com.smartbuilder.network.ToggleWandStylePayload;
 import net.minecraft.core.component.DataComponentType;
@@ -98,6 +103,14 @@ public class SmartBuilderMod {
                     .noOcclusion())
     );
 
+    public static final DeferredBlock<Block> BLUEPRINT_EDITOR_TABLE_BLOCK = BLOCKS.register(
+            "blueprint_editor_table",
+            () -> new BlueprintEditorTableBlock(BlockBehaviour.Properties.of()
+                    .mapColor(MapColor.WOOD)
+                    .strength(2.5F, 5.0F)
+                    .sound(SoundType.WOOD))
+    );
+
     // Items
     public static final DeferredItem<Item> BUILDER_WAND = ITEMS.register(
             "builder_wand",
@@ -124,6 +137,11 @@ public class SmartBuilderMod {
             () -> new BlockItem(CREATIVE_BLUEPRINT_CANNON_BLOCK.get(), new Item.Properties().rarity(Rarity.EPIC))
     );
 
+    public static final DeferredItem<BlockItem> BLUEPRINT_EDITOR_TABLE_ITEM = ITEMS.registerSimpleBlockItem(
+            "blueprint_editor_table",
+            BLUEPRINT_EDITOR_TABLE_BLOCK
+    );
+
     // Block Entities
     public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<BlueprintCannonBlockEntity>> BLUEPRINT_CANNON_BE =
             BLOCK_ENTITIES.register("blueprint_cannon", () ->
@@ -133,10 +151,21 @@ public class SmartBuilderMod {
                             CREATIVE_BLUEPRINT_CANNON_BLOCK.get()
                     ).build(null));
 
+    public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<BlueprintEditorTableBlockEntity>> BLUEPRINT_EDITOR_TABLE_BE =
+            BLOCK_ENTITIES.register("blueprint_editor_table", () ->
+                    BlockEntityType.Builder.of(
+                            BlueprintEditorTableBlockEntity::new,
+                            BLUEPRINT_EDITOR_TABLE_BLOCK.get()
+                    ).build(null));
+
     // Menus
     public static final DeferredHolder<MenuType<?>, MenuType<BlueprintCannonMenu>> BLUEPRINT_CANNON_MENU =
             MENUS.register("blueprint_cannon", () ->
                     IMenuTypeExtension.create(BlueprintCannonMenu::new));
+
+    public static final DeferredHolder<MenuType<?>, MenuType<BlueprintEditorTableMenu>> BLUEPRINT_EDITOR_TABLE_MENU =
+            MENUS.register("blueprint_editor_table", () ->
+                    IMenuTypeExtension.create(BlueprintEditorTableMenu::new));
 
     // Creative Tab
     public static final DeferredHolder<CreativeModeTab, CreativeModeTab> SMARTBUILDER_TAB = CREATIVE_TABS.register(
@@ -149,6 +178,7 @@ public class SmartBuilderMod {
                         output.accept(MASTER_BUILDER_WAND.get());
                         output.accept(BLUEPRINT_CANNON_ITEM.get());
                         output.accept(CREATIVE_BLUEPRINT_CANNON_ITEM.get());
+                        output.accept(BLUEPRINT_EDITOR_TABLE_ITEM.get());
                         output.accept(BLUEPRINT.get());
                     })
                     .build()
@@ -172,7 +202,7 @@ public class SmartBuilderMod {
     }
 
     private void registerPayloads(RegisterPayloadHandlersEvent event) {
-        PayloadRegistrar registrar = event.registrar("3");
+        PayloadRegistrar registrar = event.registrar("4");
         registrar.playToServer(
                 CreateBlueprintPayload.TYPE,
                 CreateBlueprintPayload.STREAM_CODEC,
@@ -192,6 +222,16 @@ public class SmartBuilderMod {
                 SaveMasterWandPayload.TYPE,
                 SaveMasterWandPayload.STREAM_CODEC,
                 SaveMasterWandPayload::handleOnServer
+        );
+        registrar.playToServer(
+                SaveBlueprintEditPayload.TYPE,
+                SaveBlueprintEditPayload.STREAM_CODEC,
+                SaveBlueprintEditPayload::handleOnServer
+        );
+        registrar.playToServer(
+                EditorTableActionPayload.TYPE,
+                EditorTableActionPayload.STREAM_CODEC,
+                EditorTableActionPayload::handleOnServer
         );
         registrar.playToClient(
                 CannonSupplyPayload.TYPE,

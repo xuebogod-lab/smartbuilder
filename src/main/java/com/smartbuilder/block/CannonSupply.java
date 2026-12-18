@@ -86,20 +86,74 @@ final class CannonSupply {
     }
 
     Report report(Map<Item, Integer> needed, boolean scanning, boolean unloaded, Item firstMissing) {
+        return reportWithPriority(needed, Map.of(), scanning, unloaded, firstMissing);
+    }
+
+    Report reportWithPriority(Map<Item, Integer> fixedNeeded, Map<List<Item>, Integer> priorityGroups,
+                              boolean scanning, boolean unloaded, Item firstMissing) {
+        Set<Item> tracked = new HashSet<>(fixedNeeded.keySet());
+        for (List<Item> group : priorityGroups.keySet()) {
+            tracked.addAll(group);
+        }
         Map<Item, Integer> stock = new HashMap<>();
-        if (!needed.isEmpty()) {
+        if (!tracked.isEmpty()) {
             for (Source source : sources) {
                 IItemHandler handler = source.handler();
                 for (int slot = source.firstSlot(); slot < handler.getSlots(); slot++) {
                     ItemStack visible = handler.getStackInSlot(slot);
-                    if (visible.isEmpty() || !needed.containsKey(visible.getItem())) continue;
+                    if (visible.isEmpty() || !tracked.contains(visible.getItem())) continue;
                     // Simulate the same single-item extraction used during printing, including output-only sides.
                     ItemStack extractable = handler.extractItem(slot, 1, true);
                     if (extractable.is(visible.getItem())) stock.merge(visible.getItem(), visible.getCount(), Integer::sum);
                 }
             }
         }
-        return shortages(faces, needed, stock, scanning, unloaded, firstMissing);
+        if (priorityGroups.isEmpty()) {
+            return shortages(faces, fixedNeeded, stock, scanning, unloaded, firstMissing);
+        }
+        return shortagesWithPriority(faces, fixedNeeded, priorityGroups, stock, scanning, unloaded, firstMissing);
+    }
+
+    static Report shortagesWithPriority(int faces, Map<Item, Integer> fixedNeeded, Map<List<Item>, Integer> priorityGroups,
+                                        Map<Item, Integer> stock, boolean scanning, boolean unloaded, Item firstMissing) {
+        Map<Item, Integer> available = new HashMap<>(stock);
+        Map<Item, int[]> shortageAgg = new HashMap<>(); // [available, needed]
+
+        fixedNeeded.forEach((item, total) -> {
+            if (total == null || total <= 0) return;
+            int avail = available.getOrDefault(item, 0);
+            int used = Math.min(avail, total);
+            available.put(item, avail - used);
+            if (used < total) {
+                shortageAgg.merge(item, new int[]{used, total}, (a, b) -> new int[]{a[0] + b[0], a[1] + b[1]});
+            }
+        });
+
+        priorityGroups.forEach((candidates, count) -> {
+            if (candidates == null || candidates.isEmpty() || count == null || count <= 0) return;
+            int remaining = count;
+            int covered = 0;
+            for (Item cand : candidates) {
+                int avail = available.getOrDefault(cand, 0);
+                if (avail <= 0) continue;
+                int take = Math.min(avail, remaining);
+                available.put(cand, avail - take);
+                remaining -= take;
+                covered += take;
+                if (remaining == 0) break;
+            }
+            if (remaining > 0) {
+                Item primary = candidates.get(0);
+                shortageAgg.merge(primary, new int[]{covered, count}, (a, b) -> new int[]{a[0] + b[0], a[1] + b[1]});
+            }
+        });
+
+        var shortages = new ArrayList<Shortage>(shortageAgg.size());
+        shortageAgg.forEach((item, pair) -> shortages.add(new Shortage(item, pair[0], pair[1])));
+        shortages.sort(Comparator.comparing((Shortage shortage) -> shortage.item() != firstMissing)
+                .thenComparing(Comparator.comparingInt((Shortage shortage) -> shortage.needed() - shortage.available()).reversed())
+                .thenComparing(shortage -> shortage.item().getDescriptionId()));
+        return new Report(faces, scanning, unloaded, shortages.size(), List.copyOf(shortages));
     }
 
     static Report shortages(int faces, Map<Item, Integer> needed, Map<Item, Integer> stock,

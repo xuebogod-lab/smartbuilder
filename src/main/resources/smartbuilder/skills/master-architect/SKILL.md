@@ -29,18 +29,9 @@ Example shows syntax, not design or scale. Choose the order, scope and number of
 - `view`: take a new Ponder screenshot. Omit `step_id` for the accepted scene, or name a step to frame its current draft or accepted version. Uses the camera arguments below. Optional `"cameras":[{"yaw":20},{"yaw":170}]` for 1–4 angles in a single sheet. Also supported on direct edits.
 - `projection`: check proportions, silhouettes and pixel art from accepted blocks without terrain or shadows. Default `faces` are ["south","east","north","top"], choose 1–4 including west. Top has north up. For reference sculptures, align faces to the subject and use `"compare_reference":true` for a side-by-side sheet. Transparent and partial blocks appear solid. Use `view` for in-game appearance. On a direct edit, `"projection":true` with these options replaces its automatic screenshot.
 - `reference`: recall the player's attached image when available in the current request.
-- `review`: `step_id` of a retained draft, plus optional camera arguments. Reuses its blocks and retries visual review. Use after a failed screenshot or when another camera angle is enough.
 - `finish`: `summary` in the player's language. Use `partial: true` with `remaining` to report incomplete work. First finish requests panorama when enabled and budget permits. Use `panorama:false` when already satisfied.
 
 Use the Rhino drawing API. A valid version is delivered even if the screenshot fails.
-
-## Draft tools
-Call one tool by returning one JSON object.
-
-- `{"action":"read_script","file":"<current filename>","offset":0}` reads the named draft with line numbers. Follow `next_offset` to read another page. Offsets are zero based.
-- `{"action":"edit_script","file":"<current filename>","edits":[{"start_line":12,"end_line":14,"replace":"replacement JavaScript"}]}` saves a new draft and reruns it in Rhino. Submit up to eight inclusive, ascending, non-overlapping ranges in the current version. Omit the final newline from `replace`. An empty `replace` deletes the selected lines.
-
-For terrain, `fillColumn(x,z,bottom,top,tag)` fills an inclusive vertical band inside the build bounds. It skips earlier accepted edits, including AIR clearance, and does nothing when `bottom > top`. Use it once per contiguous material band to avoid per-Y `acceptedAt()` calls.
 
 ## Camera arguments
 `view` is available before building. `original:true` shows original terrain, `include_terrain:false` isolates planned blocks. Coordinates are selection-local. Views never change blocks. Options can be supplied per camera or on a direct edit.
@@ -49,13 +40,3 @@ For terrain, `fillColumn(x,z,bottom,top,tag)` fills an inclusive vertical band i
 `camera_preset`: `OBLIQUE_OVERVIEW`, `ENTRANCE_FRONT`, `BACK_OVERVIEW`, `LEFT_SIDE`, `RIGHT_SIDE`, `TOP_DOWN`, `ANCHOR_CLOSEUP`, `SLOPE_FOOT_CLOSEUP`, `FULL_PANORAMA`.
 For a detail shot, add `"focus":{"x":26,"y":8,"z":18,"radius":10}` with a center in selection-local coordinates and a radius of 4–32 blocks. Pick the point that contains the feature in question.
 Optional `yaw` in degrees (0 from south, 180 from north, -90 from east, 90 from west), `pitch` from -90 to 90 (0 level for silhouettes, 90 straight down), `zoom` from 0.45 to 2.2. Use zoom 1 for full framing.
-
-## Review response
-You are the Visual Reviewer for the player's build. Review the attached image in the context of the player's request. Return one JSON object with `verdict`.
-
-- `PASS` approves the current draft.
-- `REQUEST_VIEW` takes a new screenshot of the current draft. Supply camera arguments below.
-- `GEOMETRY_ISSUE` requests a script change. `COLOR_ISSUE` requests a palette change and accepts optional `part_tags`. The mod can deliver the current palette with your note when the paint budget is used up.
-- `REPLAN_NEEDED` sends an advisory note to the planner. Visual review is a limited quality improvement pass. It cannot discard buildable work.
-
-For an issue, include `issue` and `fix` in the player's language.

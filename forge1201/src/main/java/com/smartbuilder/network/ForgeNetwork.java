@@ -2,7 +2,9 @@ package com.smartbuilder.network;
 
 import com.smartbuilder.SmartBuilderMod;
 import com.smartbuilder.data.BlueprintData;
+import com.smartbuilder.data.BlueprintMaterialEditor;
 import com.smartbuilder.data.MasterWandData;
+import com.smartbuilder.data.MaterialSlotRule;
 import com.smartbuilder.network.BlueprintTransfer.Slice;
 import com.smartbuilder.network.CannonSupplyPayload.Report;
 import com.smartbuilder.network.CannonSupplyPayload.Shortage;
@@ -26,11 +28,13 @@ import net.minecraftforge.network.PacketDistributor;
 import net.minecraftforge.network.simple.SimpleChannel;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
 
 public final class ForgeNetwork {
-    private static final String VERSION = "1";
+    private static final String VERSION = "2";
     private static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
             new ResourceLocation("smartbuilder", "main"), () -> VERSION, VERSION::equals, VERSION::equals);
     private static final BlueprintTransfer UPLOADS = new BlueprintTransfer();
@@ -76,6 +80,12 @@ public final class ForgeNetwork {
                 b -> new CannonProjectilePayload(b.readBlockPos(), b.readBlockPos()), CannonProjectilePayload::handleOnClient);
         register(5, CannonSupplyPayload.class, NetworkDirection.PLAY_TO_CLIENT,
                 ForgeNetwork::writeReport, ForgeNetwork::readReport, CannonSupplyPayload::handleOnClient);
+        register(6, SaveBlueprintEditPayload.class, NetworkDirection.PLAY_TO_SERVER,
+                ForgeNetwork::writeBlueprintEdits, ForgeNetwork::readBlueprintEdits, SaveBlueprintEditPayload::handleOnServer);
+        register(7, EditorTableActionPayload.class, NetworkDirection.PLAY_TO_SERVER,
+                (p, b) -> b.writeBlockPos(p.pos()).writeVarInt(p.containerId()).writeVarInt(p.action()),
+                b -> new EditorTableActionPayload(b.readBlockPos(), b.readVarInt(), b.readVarInt()),
+                EditorTableActionPayload::handleOnServer);
         MinecraftForge.EVENT_BUS.addListener((TickEvent.ServerTickEvent event) -> {
             if (event.phase == TickEvent.Phase.END && event.getServer().getTickCount() % 100 == 0) UPLOADS.expire(System.nanoTime());
         });
@@ -83,6 +93,48 @@ public final class ForgeNetwork {
             if (event.getEntity() instanceof ServerPlayer player) UPLOADS.cancel(player.getUUID());
         });
         MinecraftForge.EVENT_BUS.addListener((ServerStoppedEvent event) -> UPLOADS.clear());
+    }
+
+    private static void writeBlueprintEdits(SaveBlueprintEditPayload p, FriendlyByteBuf b) {
+        b.writeBlockPos(p.pos()).writeVarInt(p.containerId());
+        Map<String, MaterialSlotRule> map = p.rules();
+        b.writeVarInt(Math.min(map.size(), BlueprintMaterialEditor.MAX_RULES));
+        int written = 0;
+        for (Map.Entry<String, MaterialSlotRule> entry : map.entrySet()) {
+            if (written++ >= BlueprintMaterialEditor.MAX_RULES) break;
+            b.writeUtf(entry.getKey(), 128);
+            MaterialSlotRule rule = entry.getValue();
+            b.writeVarInt(rule.mode().ordinal());
+            int candCount = Math.min(rule.candidates().size(), MaterialSlotRule.MAX_CANDIDATES_PER_SLOT);
+            b.writeVarInt(candCount);
+            for (int i = 0; i < candCount; i++) {
+                b.writeUtf(rule.candidates().get(i), 128);
+            }
+        }
+    }
+
+    private static SaveBlueprintEditPayload readBlueprintEdits(FriendlyByteBuf b) {
+        var pos = b.readBlockPos();
+        int containerId = b.readVarInt();
+        int count = b.readVarInt();
+        if (count < 0 || count > BlueprintMaterialEditor.MAX_RULES) {
+            throw new IllegalArgumentException("Invalid blueprint material rules size: " + count);
+        }
+        Map<String, MaterialSlotRule> map = new LinkedHashMap<>(Math.min(count, 256));
+        for (int i = 0; i < count; i++) {
+            String key = b.readUtf(128);
+            MaterialSlotRule.SlotMode mode = MaterialSlotRule.SlotMode.byOrdinal(b.readVarInt());
+            int candCount = b.readVarInt();
+            if (candCount < 0 || candCount > MaterialSlotRule.MAX_CANDIDATES_PER_SLOT) {
+                throw new IllegalArgumentException("Invalid candidate count: " + candCount);
+            }
+            var cands = new ArrayList<String>(candCount);
+            for (int j = 0; j < candCount; j++) {
+                cands.add(b.readUtf(128));
+            }
+            map.put(key, new MaterialSlotRule(mode, cands));
+        }
+        return new SaveBlueprintEditPayload(pos, containerId, map);
     }
 
     private static void writeReport(CannonSupplyPayload p, FriendlyByteBuf b) {

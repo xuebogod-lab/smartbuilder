@@ -4,31 +4,21 @@ import com.smartbuilder.ai.SmartBuilderDebugLog;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Unified Call Budget, Token Accounting, Deadline, Cancellation, Review Caching,
- * and No-Progress Stopping Controller (Section 6 of Master Architect Spec).
- *
- * Every LLM call (plan, script, paint, vision review, replan, retry) deducts from one shared budget.
+ * Unified Call Budget, Token Accounting, Deadline, and Cancellation Controller.
  */
 public final class AgentBudgetTracker {
 
     public record Config(
             int maxApiCalls,
             int maxTotalTokens,
-            long taskTimeoutMs,
-            int maxGeoRetriesPerModule,
-            int maxPaintRetriesPerModule,
-            int maxReplans
+            long taskTimeoutMs
     ) {
         public static Config defaults() {
-            return new Config(36, 600_000, 1_200_000L, 1, 1, 1);
+            return new Config(36, 600_000, 1_200_000L);
         }
     }
 
@@ -55,13 +45,6 @@ public final class AgentBudgetTracker {
 
     private int apiCallsUsed = 0;
     private int totalTokensUsed = 0;
-    private int replansUsed = 0;
-    private final Map<String, Integer> geoRetriesUsed = new HashMap<>();
-    private final Map<String, Integer> paintRetriesUsed = new HashMap<>();
-
-    // No-progress evidence trackers per module
-    private final Map<String, Set<Long>> seenGeoHashes = new HashMap<>();
-    private final Map<String, Set<String>> seenGeoErrorSigs = new HashMap<>();
 
     private final List<CallLogEntry> callLog = new ArrayList<>();
 
@@ -130,50 +113,6 @@ public final class AgentBudgetTracker {
                 promptTokens, completionTokens, usageReported ? "actual" : "est",
                 totalTokensUsed, config.maxTotalTokens(), elapsedMs
         ));
-    }
-
-    public synchronized boolean canRetryGeo(String moduleId) {
-        return geoRetriesUsed.getOrDefault(moduleId, 0) < config.maxGeoRetriesPerModule();
-    }
-
-    public synchronized int consumeGeoRetry(String moduleId) {
-        int next = geoRetriesUsed.getOrDefault(moduleId, 0) + 1;
-        geoRetriesUsed.put(moduleId, next);
-        return next;
-    }
-
-    public synchronized boolean canRetryPaint(String moduleId) {
-        return paintRetriesUsed.getOrDefault(moduleId, 0) < config.maxPaintRetriesPerModule();
-    }
-
-    public synchronized int consumePaintRetry(String moduleId) {
-        int next = paintRetriesUsed.getOrDefault(moduleId, 0) + 1;
-        paintRetriesUsed.put(moduleId, next);
-        return next;
-    }
-
-    public synchronized boolean canReplan() {
-        return replansUsed < config.maxReplans();
-    }
-
-    public synchronized int consumeReplan() {
-        return ++replansUsed;
-    }
-
-    /**
-     * Records a geometry attempt's voxel fingerprint & error signature.
-     * Returns true if NO PROGRESS was made (identical geometry OR repeated identical error signature).
-     */
-    public synchronized boolean recordAndCheckGeoNoProgress(String moduleId, long geoHash, String errorSig) {
-        Set<Long> hashes = seenGeoHashes.computeIfAbsent(moduleId, k -> new HashSet<>());
-        boolean sameGeo = !hashes.add(geoHash);
-
-        boolean sameErr = false;
-        if (errorSig != null && !errorSig.isBlank()) {
-            Set<String> sigs = seenGeoErrorSigs.computeIfAbsent(moduleId, k -> new HashSet<>());
-            sameErr = !sigs.add(errorSig);
-        }
-        return sameGeo || sameErr;
     }
 
     public synchronized String summaryLine() {

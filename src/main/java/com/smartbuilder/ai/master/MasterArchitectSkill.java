@@ -17,14 +17,6 @@ final class MasterArchitectSkill {
         return SECTIONS.get("Planning tools") + "\n\n" + SECTIONS.get("Camera arguments");
     }
 
-    static String draftTools() {
-        return SECTIONS.get("Draft tools");
-    }
-
-    static String reviewResponse() {
-        return SECTIONS.get("Review response") + "\n\n" + SECTIONS.get("Camera arguments");
-    }
-
     private static Map<String, String> loadSections() {
         try (var resource = MasterArchitectSkill.class.getResourceAsStream(RESOURCE)) {
             if (resource == null) throw new IllegalStateException("Missing " + RESOURCE);

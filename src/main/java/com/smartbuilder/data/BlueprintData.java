@@ -18,6 +18,7 @@ import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.zip.GZIPInputStream;
@@ -29,8 +30,31 @@ public record BlueprintData(
         int sizeX,
         int sizeY,
         int sizeZ,
-        List<BlockChange> changes
+        List<BlockChange> changes,
+        Map<String, MaterialSlotRule> materialRules
 ) {
+
+    public BlueprintData {
+        changes = changes == null ? List.of() : List.copyOf(changes);
+        materialRules = materialRules == null || materialRules.isEmpty()
+                ? Map.of()
+                : Map.copyOf(new LinkedHashMap<>(materialRules));
+    }
+
+    public BlueprintData(
+            String title,
+            BlockPos origin,
+            int sizeX,
+            int sizeY,
+            int sizeZ,
+            List<BlockChange> changes
+    ) {
+        this(title, origin, sizeX, sizeY, sizeZ, changes, Map.of());
+    }
+
+    public BlueprintData withMaterialRules(Map<String, MaterialSlotRule> rules) {
+        return new BlueprintData(title, origin, sizeX, sizeY, sizeZ, changes, rules);
+    }
 
     public record BlockChange(int dx, int dy, int dz, String blockState) {
 
@@ -51,13 +75,18 @@ public record BlueprintData(
     public static final int MAX_CHANGES = 2_000_000;
     public static final int MAX_DECOMPRESSED_BYTES = 32 * 1024 * 1024;
     public static final int MAX_STATE_STRING_LENGTH = 512;
+    public static final int MAX_MATERIAL_RULES = 4096;
 
     public static final BlueprintData EMPTY = new BlueprintData(
             "Empty Blueprint",
             BlockPos.ZERO,
             0, 0, 0,
-            List.of()
+            List.of(),
+            Map.of()
     );
+
+    private static final Codec<Map<String, MaterialSlotRule>> RULES_CODEC =
+            Codec.unboundedMap(Codec.STRING, MaterialSlotRule.CODEC);
 
     /**
      * Compact Palette + VarInt + GZIP serialization (~50x-100x smaller than raw CompoundTag lists).
@@ -70,11 +99,12 @@ public record BlueprintData(
             Codec.INT.fieldOf("size_x").forGetter(BlueprintData::sizeX),
             Codec.INT.fieldOf("size_y").forGetter(BlueprintData::sizeY),
             Codec.INT.fieldOf("size_z").forGetter(BlueprintData::sizeZ),
-            Codec.BYTE_BUFFER.fieldOf("packed_changes").forGetter(bp -> ByteBuffer.wrap(packChanges(bp.changes())))
-    ).apply(instance, (title, origin, sx, sy, sz, buf) -> {
+            Codec.BYTE_BUFFER.fieldOf("packed_changes").forGetter(bp -> ByteBuffer.wrap(packChanges(bp.changes()))),
+            RULES_CODEC.optionalFieldOf("material_rules", Map.of()).forGetter(BlueprintData::materialRules)
+    ).apply(instance, (title, origin, sx, sy, sz, buf, rules) -> {
         byte[] bytes = new byte[buf.remaining()];
         buf.duplicate().get(bytes);
-        return new BlueprintData(title, origin, sx, sy, sz, unpackChanges(bytes));
+        return new BlueprintData(title, origin, sx, sy, sz, unpackChanges(bytes), rules);
     }));
 
     /**
@@ -86,22 +116,43 @@ public record BlueprintData(
             Codec.INT.fieldOf("size_x").forGetter(BlueprintData::sizeX),
             Codec.INT.fieldOf("size_y").forGetter(BlueprintData::sizeY),
             Codec.INT.fieldOf("size_z").forGetter(BlueprintData::sizeZ),
-            BlockChange.CODEC.listOf().fieldOf("changes").forGetter(BlueprintData::changes)
+            BlockChange.CODEC.listOf().fieldOf("changes").forGetter(BlueprintData::changes),
+            RULES_CODEC.optionalFieldOf("material_rules", Map.of()).forGetter(BlueprintData::materialRules)
     ).apply(instance, BlueprintData::new));
 
     public static final Codec<BlueprintData> CODEC = Codec.either(COMPACT_CODEC, LEGACY_CODEC)
             .xmap(either -> either.map(a -> a, b -> b), Either::left);
 
 // @neo
-    public static final StreamCodec<ByteBuf, BlueprintData> STREAM_CODEC = StreamCodec.composite(
-            ByteBufCodecs.stringUtf8(MAX_TITLE_LENGTH), BlueprintData::title,
-            BlockPos.STREAM_CODEC, BlueprintData::origin,
-            ByteBufCodecs.VAR_INT, BlueprintData::sizeX,
-            ByteBufCodecs.VAR_INT, BlueprintData::sizeY,
-            ByteBufCodecs.VAR_INT, BlueprintData::sizeZ,
-            ByteBufCodecs.byteArray(1_500_000), bp -> packChanges(bp.changes()),
-            (title, origin, sx, sy, sz, packed) -> new BlueprintData(title, origin, sx, sy, sz, unpackChanges(packed))
-    );
+    private static final StreamCodec<ByteBuf, byte[]> PACKED_CHANGES_STREAM = ByteBufCodecs.byteArray(1_500_000);
+    private static final StreamCodec<ByteBuf, String> TITLE_STREAM = ByteBufCodecs.stringUtf8(MAX_TITLE_LENGTH);
+    private static final StreamCodec<ByteBuf, Map<String, MaterialSlotRule>> RULES_STREAM =
+            ByteBufCodecs.map(LinkedHashMap::new, ByteBufCodecs.stringUtf8(128), MaterialSlotRule.STREAM_CODEC, MAX_MATERIAL_RULES);
+
+    public static final StreamCodec<ByteBuf, BlueprintData> STREAM_CODEC = new StreamCodec<>() {
+        @Override
+        public BlueprintData decode(ByteBuf buf) {
+            String title = TITLE_STREAM.decode(buf);
+            BlockPos origin = BlockPos.STREAM_CODEC.decode(buf);
+            int sx = ByteBufCodecs.VAR_INT.decode(buf);
+            int sy = ByteBufCodecs.VAR_INT.decode(buf);
+            int sz = ByteBufCodecs.VAR_INT.decode(buf);
+            byte[] packed = PACKED_CHANGES_STREAM.decode(buf);
+            Map<String, MaterialSlotRule> rules = RULES_STREAM.decode(buf);
+            return new BlueprintData(title, origin, sx, sy, sz, unpackChanges(packed), rules);
+        }
+
+        @Override
+        public void encode(ByteBuf buf, BlueprintData bp) {
+            TITLE_STREAM.encode(buf, bp.title());
+            BlockPos.STREAM_CODEC.encode(buf, bp.origin());
+            ByteBufCodecs.VAR_INT.encode(buf, bp.sizeX());
+            ByteBufCodecs.VAR_INT.encode(buf, bp.sizeY());
+            ByteBufCodecs.VAR_INT.encode(buf, bp.sizeZ());
+            PACKED_CHANGES_STREAM.encode(buf, packChanges(bp.changes()));
+            RULES_STREAM.encode(buf, bp.materialRules());
+        }
+    };
 // @forge
 // @end
 

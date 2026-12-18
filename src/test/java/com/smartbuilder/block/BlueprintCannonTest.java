@@ -85,4 +85,24 @@ class BlueprintCannonTest {
         int progress = 164_017;
         assertEquals(progress, BlueprintCannonMenu.combineProgress((short) progress, (short) (progress >>> 16)));
     }
+
+    @Test
+    void prioritySlotSupplyUsesFallbackMaterialsBeforeReportingShortage() {
+        var priorityGroup = java.util.List.of(Items.NETHERITE_BLOCK, Items.POLISHED_DEEPSLATE);
+
+        // 0 primary + ample fallback -> completely supplied!
+        var covered = CannonSupply.shortagesWithPriority(
+                1, Map.of(), Map.of(priorityGroup, 50),
+                Map.of(Items.POLISHED_DEEPSLATE, 64), false, false, Items.AIR);
+        assertTrue(covered.shortages().isEmpty());
+
+        // 10 primary + 20 fallback vs 50 needed -> reports 30 available / 50 needed on primary item
+        var partial = CannonSupply.shortagesWithPriority(
+                1, Map.of(), Map.of(priorityGroup, 50),
+                Map.of(Items.NETHERITE_BLOCK, 10, Items.POLISHED_DEEPSLATE, 20), false, false, Items.AIR);
+        assertEquals(1, partial.shortages().size());
+        assertSame(Items.NETHERITE_BLOCK, partial.shortages().get(0).item());
+        assertEquals(30, partial.shortages().get(0).available());
+        assertEquals(50, partial.shortages().get(0).needed());
+    }
 }

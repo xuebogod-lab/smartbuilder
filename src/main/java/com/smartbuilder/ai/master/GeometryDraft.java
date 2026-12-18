@@ -3,24 +3,18 @@ package com.smartbuilder.ai.master;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
-import com.smartbuilder.ai.BlueprintDslCompiler;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Pattern;
 
-/** The current generated script. Model edits are applied to this exact revision. */
+/** A versioned JavaScript source buffer supporting paged reads and line-range edits. */
 record GeometryDraft(String filename, String source) {
     static final int PAGE_SIZE = 6_000;
     private static final int MAX_EDITS = 8;
     private static final Pattern LINE_BREAK = Pattern.compile("\\r\\n|[\\r\\n\\u2028\\u2029]");
 
     private record Line(int start, int textEnd, int end) {}
-
-    JsonObject parseReply(String raw) {
-        return JsonParser.parseString(BlueprintDslCompiler.extractJsonObject(raw)).getAsJsonObject();
-    }
 
     String readPage(JsonObject request) {
         if (request.has("file")) requireCurrentFile(request);
@@ -107,24 +101,6 @@ record GeometryDraft(String filename, String source) {
         var edits = reply.getAsJsonArray("edits");
         if (edits.isEmpty() || edits.size() > MAX_EDITS) throw new IllegalArgumentException("Return 1 to 8 edits");
         return edits;
-    }
-
-    // Older repair replies used unique text anchors instead of a named edit_script action.
-    String apply(JsonObject reply) {
-        var edits = edits(reply);
-        String revised = source;
-        for (int i = 0; i < edits.size(); i++) {
-            var edit = edits.get(i).getAsJsonObject();
-            String find = readString(edit.get("find"), "find");
-            String replace = readString(edit.get("replace"), "replace");
-            if (find.isBlank() || find.equals(replace)) throw new IllegalArgumentException("Edit " + (i + 1) + " must change a nonblank fragment");
-            int start = revised.indexOf(find);
-            if (start < 0 || revised.indexOf(find, start + 1) >= 0) {
-                throw new IllegalArgumentException("Edit " + (i + 1) + " must match exactly once. Copy the original spacing and use more surrounding text if needed.");
-            }
-            revised = revised.substring(0, start) + replace + revised.substring(start + find.length());
-        }
-        return checkRevised(revised);
     }
 
     private String checkRevised(String revised) {

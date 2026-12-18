@@ -30,8 +30,6 @@ public class SmartBuilderConfig {
         public final ModConfigSpec.IntValue masterAgentMaxApiCalls;
         public final ModConfigSpec.IntValue masterAgentMaxTotalTokens;
         public final ModConfigSpec.IntValue masterAgentTaskTimeoutSeconds;
-        public final ModConfigSpec.IntValue masterAgentMaxGeoRetries;
-        public final ModConfigSpec.IntValue masterAgentMaxPaintRetries;
         public final ModConfigSpec.BooleanValue masterAgentEnableVisualReview;
 
         public Client(ModConfigSpec.Builder builder) {
@@ -74,16 +72,8 @@ public class SmartBuilderConfig {
                     .comment("Overall wall-clock deadline (seconds) for one Master Architect task")
                     .defineInRange("masterAgentTaskTimeoutSeconds", 1200, 30, 3600);
 
-            masterAgentMaxGeoRetries = builder
-                    .comment("Maximum geometry repair retries per module")
-                    .defineInRange("masterAgentMaxGeoRetries", 1, 0, 3);
-
-            masterAgentMaxPaintRetries = builder
-                    .comment("Maximum color/material repair retries per module")
-                    .defineInRange("masterAgentMaxPaintRetries", 1, 0, 3);
-
             masterAgentEnableVisualReview = builder
-                    .comment("Enable automatic Ponder per-module screenshot capture & multimodal vision review (requires vision-capable model)")
+                    .comment("Enable automatic Ponder screenshot feedback after edits and before finishing (requires vision-capable model)")
                     .define("masterAgentEnableVisualReview", true);
 
             builder.pop();

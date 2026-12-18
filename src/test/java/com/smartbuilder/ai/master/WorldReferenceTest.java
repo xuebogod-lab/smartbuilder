@@ -108,7 +108,7 @@ class WorldReferenceTest {
             assertTrue(surroundings && blocks.isEmpty());
             assertEquals(outer, focus);
             return CompletableFuture.completedFuture(new PonderCaptureCoordinator.CaptureResult(id,ver,preset,45,28,1,"site-image",null));
-        }, new MasterArchitectOrchestrator.Options(new AgentBudgetTracker.Config(10,150000,30000L,0,0,1),
+        }, new MasterArchitectOrchestrator.Options(new AgentBudgetTracker.Config(10, 150000, 30000L),
                 ModpackBlockMatcher.Scope.ALL_VANILLA,true,1000,null,workspace), null,null,null,"test",world);
         var result = agent.run("Add a post",null);
         assertEquals(List.of("post"),result.acceptedModuleIds(),result.summary());

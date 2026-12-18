@@ -30,6 +30,10 @@ sourceSets.main.resources {
 repositories {
     // Add here additional repositories if required by some of the dependencies below.
     mavenCentral()
+    maven {
+        name = 'BlameJared JEI'
+        url = 'https://maven.blamejared.com/'
+    }
 }
 
 base {
@@ -132,12 +136,8 @@ dependencies {
     testImplementation 'org.junit.jupiter:junit-jupiter:5.10.3'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 
-    // Example optional mod dependency with JEI
-    // The JEI API is declared for compile time use, while the full JEI artifact is used at runtime
-    // compileOnly "mezz.jei:jei-${mc_version}-common-api:${jei_version}"
-    // compileOnly "mezz.jei:jei-${mc_version}-neoforge-api:${jei_version}"
-    // We add the full version to localRuntime, not runtimeOnly, so that we do not publish a dependency on it
-    // localRuntime "mezz.jei:jei-${mc_version}-neoforge:${jei_version}"
+    // Optional JEI compile-only API (zero runtime dependency if JEI is not installed)
+    compileOnly "mezz.jei:jei-1.21.1-common-api:19.76.1.484"
 
     // Example mod dependency using a mod jar from ./libs with a flat dir repository
     // This maps to ./libs/coolmod-${mc_version}-${coolmod_version}.jar
@@ -249,9 +249,10 @@ tasks.register('dualBuild', Sync) {
                 def base = 'data/smartbuilder/'
                 def suffix = legacy ? 's' : ''
                 read(base + "loot_table${suffix}/blocks/blueprint_cannon.json")
+                read(base + "loot_table${suffix}/blocks/blueprint_editor_table.json")
                 def palette = text(base + "tags/block${suffix}/natural_palette.json")
                 if (!palette.contains(legacy ? '"minecraft:grass"' : '"minecraft:short_grass"')) throw new GradleException("Wrong palette: ${jar.name}")
-                ['builder_wand','master_builder_wand','blueprint_cannon'].each { id ->
+                ['builder_wand','master_builder_wand','blueprint_cannon','blueprint_editor_table'].each { id ->
                     def recipe = new groovy.json.JsonSlurper().parseText(text(base + "recipe${suffix}/${id}.json"))
                     if (recipe.result[legacy ? 'item' : 'id'] != "smartbuilder:${id}") throw new GradleException("Invalid recipe: ${id}")
                 }

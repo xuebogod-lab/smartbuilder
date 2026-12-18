@@ -2,6 +2,7 @@ package com.smartbuilder.platform;
 
 import com.smartbuilder.SmartBuilderMod;
 import com.smartbuilder.block.BlueprintCannonBlockEntity;
+import com.smartbuilder.block.BlueprintEditorTableBlockEntity;
 import com.smartbuilder.data.BlueprintData;
 import com.smartbuilder.data.MasterWandData;
 import com.smartbuilder.data.WandSelectionData;
@@ -9,6 +10,8 @@ import com.smartbuilder.network.CannonActionPayload;
 import com.smartbuilder.network.CannonProjectilePayload;
 import com.smartbuilder.network.CannonSupplyPayload;
 import com.smartbuilder.network.CreateBlueprintPayload;
+import com.smartbuilder.network.EditorTableActionPayload;
+import com.smartbuilder.network.SaveBlueprintEditPayload;
 import com.smartbuilder.network.SaveMasterWandPayload;
 import com.smartbuilder.network.ToggleWandStylePayload;
 import net.minecraft.core.BlockPos;
@@ -18,6 +21,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ChunkPos;
+import net.neoforged.fml.ModList;
 import net.neoforged.neoforge.network.PacketDistributor;
 
 import java.io.IOException;
@@ -28,6 +32,14 @@ public final class PlatformBridge {
 
     public static void openCannonMenu(ServerPlayer player, BlueprintCannonBlockEntity cannon, BlockPos pos) {
         player.openMenu(cannon, pos);
+    }
+
+    public static void openEditorTableMenu(ServerPlayer player, BlueprintEditorTableBlockEntity table, BlockPos pos) {
+        player.openMenu(table, pos);
+    }
+
+    public static boolean isModLoaded(String modId) {
+        return ModList.get().isLoaded(modId);
     }
 
     public static void writeCompressedNbt(CompoundTag root, Path outputPath) throws IOException {
@@ -71,6 +83,14 @@ public final class PlatformBridge {
     }
 
     public static void sendToServer(ToggleWandStylePayload payload) {
+        PacketDistributor.sendToServer(payload);
+    }
+
+    public static void sendToServer(SaveBlueprintEditPayload payload) {
+        PacketDistributor.sendToServer(payload);
+    }
+
+    public static void sendToServer(EditorTableActionPayload payload) {
         PacketDistributor.sendToServer(payload);
     }
 

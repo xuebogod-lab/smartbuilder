@@ -4,6 +4,7 @@ import com.smartbuilder.SmartBuilderMod;
 import com.smartbuilder.config.SmartBuilderConfig;
 import com.smartbuilder.data.BlockStateUtil;
 import com.smartbuilder.data.BlueprintData;
+import com.smartbuilder.data.BlueprintMaterialEditor;
 import com.smartbuilder.item.BlueprintItem;
 import com.smartbuilder.network.CannonProjectilePayload;
 import com.smartbuilder.network.CannonSupplyPayload;
@@ -43,7 +44,9 @@ import net.neoforged.neoforge.items.IItemHandler;
 import net.neoforged.neoforge.items.ItemStackHandler;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvider {
@@ -97,6 +100,10 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
     private final Map<String, BlockState> targetStates = new HashMap<>();
     private final Map<Item, Integer> scannedNeeds = new HashMap<>();
     private final Map<Item, Integer> remainingNeeds = new HashMap<>();
+    private final Map<List<Item>, Integer> scannedPriorityNeeds = new HashMap<>();
+    private final Map<List<Item>, Integer> remainingPriorityNeeds = new HashMap<>();
+    private BlueprintData planBlueprint;
+    private BlueprintMaterialEditor.BlueprintSlotPlan slotPlan;
     private BlueprintData scannedBlueprint;
     private boolean scanning;
     private int scanIndex;
@@ -204,7 +211,13 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
         newPrint = true;
         tickCooldown = 0;
         targetStates.clear();
+        planBlueprint = null;
+        slotPlan = null;
         scannedBlueprint = null;
+        remainingNeeds.clear();
+        remainingPriorityNeeds.clear();
+        scannedNeeds.clear();
+        scannedPriorityNeeds.clear();
         repeatScanAt = 0;
         reportTick = Long.MIN_VALUE;
         clearMissing();
@@ -245,17 +258,29 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
             int scanned = 0;
             BlockPos lastPlacedPos = null;
             BlockState lastPlacedState = null;
+            var plan = be.slotPlan(bp);
 
             while (placedThisTick < batchLimit && scanned < SCAN_BATCH && be.currentIndex < bp.changes().size()) {
                 scanned++;
                 BlueprintData.BlockChange change = bp.changes().get(be.currentIndex);
+                var resolved = plan.resolve(be.currentIndex);
+                if (resolved.skip()) {
+                    be.currentIndex++;
+                    be.setChanged();
+                    continue;
+                }
                 BlockPos targetPos = change.worldPos(bp.origin());
                 if (!level.isInWorldBounds(targetPos) || !level.getWorldBorder().isWithinBounds(targetPos)
                         || !level.hasChunkAt(targetPos) || level.isDebug()) {
                     be.pauseAt(STATUS_BLOCKED, Items.AIR);
                     return;
                 }
-                BlockState targetState = be.targetState(change);
+                BlockState targetState = resolved.primaryState();
+                if (targetState == null) {
+                    be.currentIndex++;
+                    be.setChanged();
+                    continue;
+                }
                 BlockState existing = level.getBlockState(targetPos);
 
                 if (existing.equals(targetState)) {
@@ -310,20 +335,44 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
         }
     }
 
-    private BlockState targetState(BlueprintData.BlockChange change) {
-        return targetStates.computeIfAbsent(change.blockState(), BlockStateUtil::parseOrAir);
+    private BlueprintMaterialEditor.BlueprintSlotPlan slotPlan(BlueprintData bp) {
+        if (planBlueprint != bp || slotPlan == null) {
+            planBlueprint = bp;
+            slotPlan = BlueprintMaterialEditor.compilePlan(bp);
+        }
+        return slotPlan;
+    }
+
+    private static List<Item> candidateItems(List<BlockState> states) {
+        List<Item> items = new ArrayList<>(states.size());
+        for (BlockState st : states) {
+            if (!st.isAir()) {
+                Item item = st.getBlock().asItem();
+                if (item != Items.AIR && !items.contains(item)) {
+                    items.add(item);
+                }
+            }
+        }
+        return List.copyOf(items);
     }
 
     private final BlueprintBeds beds = new BlueprintBeds();
 
     private BlueprintBeds.Mate bedMate(BlueprintData bp, BlockPos pos, BlockState target) {
-        return beds.mate(bp, pos, target, i -> targetState(bp.changes().get(i)));
+        return beds.mate(bp, pos, target, i -> slotPlan(bp).resolve(i).primaryState());
     }
 
     private void printNext(Level level, BlueprintData bp) {
+        var plan = slotPlan(bp);
         // Bound the work when a large stretch of the blueprint already matches the world.
         for (int skipped = 0; currentIndex < bp.changes().size() && skipped < SCAN_BATCH; skipped++) {
             var change = bp.changes().get(currentIndex);
+            var resolved = plan.resolve(currentIndex);
+            if (resolved.skip()) {
+                currentIndex++;
+                setChanged();
+                continue;
+            }
             BlockPos targetPos = change.worldPos(bp.origin());
             if (!level.isInWorldBounds(targetPos) || !level.getWorldBorder().isWithinBounds(targetPos)
                     || !level.hasChunkAt(targetPos) || level.isDebug()) {
@@ -331,8 +380,7 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
                 return;
             }
             BlockState before = level.getBlockState(targetPos);
-            BlockState target = targetState(change);
-            if (before == target) {
+            if (resolved.candidates().contains(before)) {
                 currentIndex++;
                 setChanged();
                 continue;
@@ -342,8 +390,9 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
                 pauseAt(STATUS_PROTECTED, Items.AIR);
                 return;
             }
+
             // Place both bed halves together, charging one item whichever appears first.
-            var mate = bedMate(bp, targetPos, target);
+            var mate = resolved.candidates().size() == 1 ? bedMate(bp, targetPos, resolved.primaryState()) : null;
             BlockState mateBefore = null;
             if (mate != null) {
                 if (!level.isInWorldBounds(mate.pos()) || !level.getWorldBorder().isWithinBounds(mate.pos()) || !level.hasChunkAt(mate.pos())) {
@@ -357,12 +406,40 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
                     return;
                 }
             }
-            Item needed = target.getBlock().asItem();
+            BlockState target = null;
+            Item consumedItem = Items.AIR;
             CannonSupply.Extraction material = null;
-            if (!target.isAir() && needed != Items.AIR) {
-                material = new CannonSupply(level, worldPosition, inventory).takeOne(needed);
-                if (material == null) {
-                    pauseAt(STATUS_MISSING_MATERIAL, needed);
+            boolean multiPriority = resolved.candidates().size() > 1;
+
+            if (!multiPriority) {
+                target = resolved.candidates().get(0);
+                Item needed = target.getBlock().asItem();
+                if (!target.isAir() && needed != Items.AIR) {
+                    material = new CannonSupply(level, worldPosition, inventory).takeOne(needed);
+                    if (material == null) {
+                        pauseAt(STATUS_MISSING_MATERIAL, needed);
+                        return;
+                    }
+                    consumedItem = needed;
+                }
+            } else {
+                var supply = new CannonSupply(level, worldPosition, inventory);
+                for (BlockState candidate : resolved.candidates()) {
+                    Item needed = candidate.getBlock().asItem();
+                    if (candidate.isAir() || needed == Items.AIR) {
+                        target = candidate;
+                        break;
+                    }
+                    CannonSupply.Extraction taken = supply.takeOne(needed);
+                    if (taken != null) {
+                        target = candidate;
+                        material = taken;
+                        consumedItem = needed;
+                        break;
+                    }
+                }
+                if (target == null) {
+                    pauseAt(STATUS_MISSING_MATERIAL, resolved.candidates().get(0).getBlock().asItem());
                     return;
                 }
             }
@@ -390,9 +467,19 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
             }
             undoLog.record(targetPos, before, level.getBlockState(targetPos), blockEntityTag(level, targetPos));
             if (material != null) {
-                remainingNeeds.computeIfPresent(needed, (item, count) -> count > 1 ? count - 1 : null);
-                if (scanning && currentIndex < scanIndex) {
-                    scannedNeeds.computeIfPresent(needed, (item, count) -> count > 1 ? count - 1 : null);
+                if (!multiPriority) {
+                    remainingNeeds.computeIfPresent(consumedItem, (item, count) -> count > 1 ? count - 1 : null);
+                    if (scanning && currentIndex < scanIndex) {
+                        scannedNeeds.computeIfPresent(consumedItem, (item, count) -> count > 1 ? count - 1 : null);
+                    }
+                } else {
+                    List<Item> groupKey = candidateItems(resolved.candidates());
+                    if (!groupKey.isEmpty()) {
+                        remainingPriorityNeeds.computeIfPresent(groupKey, (k, count) -> count > 1 ? count - 1 : null);
+                        if (scanning && currentIndex < scanIndex) {
+                            scannedPriorityNeeds.computeIfPresent(groupKey, (k, count) -> count > 1 ? count - 1 : null);
+                        }
+                    }
                 }
             }
             currentIndex++;
@@ -506,6 +593,7 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
             scannedBlueprint = bp;
             scanning = false;
             remainingNeeds.clear();
+            remainingPriorityNeeds.clear();
             reportUnloaded = false;
             repeatScanAt = 0;
         }
@@ -513,37 +601,50 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
             scanning = true;
             scanIndex = Math.max(0, currentIndex);
             scannedNeeds.clear();
+            scannedPriorityNeeds.clear();
             scanUnloaded = false;
         }
         if (scanning) {
+            var plan = slotPlan(bp);
             int end = Math.min(scanIndex + SCAN_BATCH, bp.changes().size());
             for (; scanIndex < end; scanIndex++) {
                 if (scanIndex < currentIndex) continue;
                 var change = bp.changes().get(scanIndex);
-                BlockState target = targetState(change);
-                Item item = target.getBlock().asItem();
-                if (target.isAir() || item == Items.AIR) continue;
+                var resolved = plan.resolve(scanIndex);
+                if (resolved.skip()) continue;
                 BlockPos pos = change.worldPos(bp.origin());
                 if (!level.isInWorldBounds(pos)) continue;
                 if (level.hasChunkAt(pos)) {
-                    if (level.getBlockState(pos) == target) continue;
+                    if (resolved.candidates().contains(level.getBlockState(pos))) continue;
                 } else {
                     scanUnloaded = true;
                 }
-                var mate = bedMate(bp, pos, target);
-                if (mate != null && mate.index() >= currentIndex && mate.index() < scanIndex
-                        && (!level.hasChunkAt(mate.pos()) || level.getBlockState(mate.pos()) != mate.state())) continue;
-                scannedNeeds.merge(item, 1, Integer::sum);
+                if (resolved.candidates().size() == 1) {
+                    BlockState target = resolved.candidates().get(0);
+                    Item item = target.getBlock().asItem();
+                    if (target.isAir() || item == Items.AIR) continue;
+                    var mate = bedMate(bp, pos, target);
+                    if (mate != null && mate.index() >= currentIndex && mate.index() < scanIndex
+                            && (!level.hasChunkAt(mate.pos()) || level.getBlockState(mate.pos()) != mate.state())) continue;
+                    scannedNeeds.merge(item, 1, Integer::sum);
+                } else {
+                    List<Item> groupKey = candidateItems(resolved.candidates());
+                    if (!groupKey.isEmpty()) {
+                        scannedPriorityNeeds.merge(groupKey, 1, Integer::sum);
+                    }
+                }
             }
             if (scanIndex >= bp.changes().size()) {
                 remainingNeeds.clear();
                 remainingNeeds.putAll(scannedNeeds);
+                remainingPriorityNeeds.clear();
+                remainingPriorityNeeds.putAll(scannedPriorityNeeds);
                 scanning = false;
                 reportUnloaded = scanUnloaded;
                 repeatScanAt = now + 20;
             }
         }
-        supplyReport = source.report(remainingNeeds, scanning, reportUnloaded, missingItem);
+        supplyReport = source.reportWithPriority(remainingNeeds, remainingPriorityNeeds, scanning, reportUnloaded, missingItem);
         return supplyReport;
     }
 

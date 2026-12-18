@@ -4,6 +4,9 @@ import com.mojang.logging.LogUtils;
 import com.smartbuilder.block.BlueprintCannonBlock;
 import com.smartbuilder.block.BlueprintCannonBlockEntity;
 import com.smartbuilder.block.BlueprintCannonMenu;
+import com.smartbuilder.block.BlueprintEditorTableBlock;
+import com.smartbuilder.block.BlueprintEditorTableBlockEntity;
+import com.smartbuilder.block.BlueprintEditorTableMenu;
 import com.smartbuilder.block.CreativeBlueprintCannonBlock;
 import com.smartbuilder.config.SmartBuilderConfig;
 import com.smartbuilder.item.BlueprintItem;
@@ -69,6 +72,14 @@ public class SmartBuilderMod {
                     .noOcclusion())
     );
 
+    public static final RegistryObject<Block> BLUEPRINT_EDITOR_TABLE_BLOCK = BLOCKS.register(
+            "blueprint_editor_table",
+            () -> new BlueprintEditorTableBlock(BlockBehaviour.Properties.of()
+                    .mapColor(MapColor.WOOD)
+                    .strength(2.5F, 5.0F)
+                    .sound(SoundType.WOOD))
+    );
+
     // Items
     public static final RegistryObject<Item> BUILDER_WAND = ITEMS.register(
             "builder_wand",
@@ -95,6 +106,11 @@ public class SmartBuilderMod {
             () -> new BlockItem(CREATIVE_BLUEPRINT_CANNON_BLOCK.get(), new Item.Properties().rarity(Rarity.EPIC))
     );
 
+    public static final RegistryObject<BlockItem> BLUEPRINT_EDITOR_TABLE_ITEM = ITEMS.register(
+            "blueprint_editor_table",
+            () -> new BlockItem(BLUEPRINT_EDITOR_TABLE_BLOCK.get(), new Item.Properties())
+    );
+
     // Block Entities
     public static final RegistryObject<BlockEntityType<BlueprintCannonBlockEntity>> BLUEPRINT_CANNON_BE =
             BLOCK_ENTITIES.register("blueprint_cannon", () ->
@@ -104,10 +120,21 @@ public class SmartBuilderMod {
                             CREATIVE_BLUEPRINT_CANNON_BLOCK.get()
                     ).build(null));
 
+    public static final RegistryObject<BlockEntityType<BlueprintEditorTableBlockEntity>> BLUEPRINT_EDITOR_TABLE_BE =
+            BLOCK_ENTITIES.register("blueprint_editor_table", () ->
+                    BlockEntityType.Builder.of(
+                            BlueprintEditorTableBlockEntity::new,
+                            BLUEPRINT_EDITOR_TABLE_BLOCK.get()
+                    ).build(null));
+
     // Menus
     public static final RegistryObject<MenuType<BlueprintCannonMenu>> BLUEPRINT_CANNON_MENU =
             MENUS.register("blueprint_cannon", () ->
                     IForgeMenuType.create(BlueprintCannonMenu::new));
+
+    public static final RegistryObject<MenuType<BlueprintEditorTableMenu>> BLUEPRINT_EDITOR_TABLE_MENU =
+            MENUS.register("blueprint_editor_table", () ->
+                    IForgeMenuType.create(BlueprintEditorTableMenu::new));
 
     // Creative Tab
     public static final RegistryObject<CreativeModeTab> SMARTBUILDER_TAB = CREATIVE_TABS.register(
@@ -120,6 +147,7 @@ public class SmartBuilderMod {
                         output.accept(MASTER_BUILDER_WAND.get());
                         output.accept(BLUEPRINT_CANNON_ITEM.get());
                         output.accept(CREATIVE_BLUEPRINT_CANNON_ITEM.get());
+                        output.accept(BLUEPRINT_EDITOR_TABLE_ITEM.get());
                         output.accept(BLUEPRINT.get());
                     })
                     .build()

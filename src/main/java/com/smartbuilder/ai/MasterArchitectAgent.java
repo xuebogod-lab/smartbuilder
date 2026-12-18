@@ -27,9 +27,8 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
- * Runtime entry point wiring SmartBuilder's Master Mode (Master Builder Wand Page 2)
- * to the modular MasterArchitectOrchestrator (Chief Architect -> Rhino Modules ->
- * Geometry/Terrain Validator -> Coherent Material Compilation -> Ponder Targeted Visual Review).
+ * Runtime entry point wiring SmartBuilder's Master Mode (Master Builder Wand)
+ * to the tool-driven MasterArchitectOrchestrator.
  */
 public final class MasterArchitectAgent {
 
@@ -111,10 +110,7 @@ public final class MasterArchitectAgent {
         AgentBudgetTracker.Config budgetCfg = new AgentBudgetTracker.Config(
                 SmartBuilderConfig.CLIENT.masterAgentMaxApiCalls.get(),
                 SmartBuilderConfig.CLIENT.masterAgentMaxTotalTokens.get(),
-                SmartBuilderConfig.CLIENT.masterAgentTaskTimeoutSeconds.get() * 1000L,
-                SmartBuilderConfig.CLIENT.masterAgentMaxGeoRetries.get(),
-                SmartBuilderConfig.CLIENT.masterAgentMaxPaintRetries.get(),
-                1
+                SmartBuilderConfig.CLIENT.masterAgentTaskTimeoutSeconds.get() * 1000L
         );
 
         MasterArchitectOrchestrator.Options opts = new MasterArchitectOrchestrator.Options(

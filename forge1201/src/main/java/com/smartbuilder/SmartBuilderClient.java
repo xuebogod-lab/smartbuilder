@@ -2,8 +2,9 @@ package com.smartbuilder;
 
 import com.smartbuilder.ai.BlockSurfaceColorIndex;
 import com.smartbuilder.block.BlueprintCannonScreen;
-import com.smartbuilder.client.AiProviderConfigScreen;
+import com.smartbuilder.block.BlueprintEditorTableScreen;
 import com.smartbuilder.client.ClientBlockTextureSampler;
+import com.smartbuilder.client.ForgeModConfigScreen;
 import com.smartbuilder.client.PonderSessionState;
 import com.smartbuilder.client.SelectionRenderer;
 import com.smartbuilder.item.BuilderWandItem;
@@ -35,9 +36,9 @@ public class SmartBuilderClient {
             PonderSessionState.clearActiveSession();
         });
 
-        // Enable the "Config" button in Minecraft's Mods menu
+        // Enable the "Config" button in Minecraft's Mods menu (full client + common config GUI)
         ModLoadingContext.get().registerExtensionPoint(ConfigScreenHandler.ConfigScreenFactory.class, () ->
-                new ConfigScreenHandler.ConfigScreenFactory((mc, parent) -> new AiProviderConfigScreen(parent)));
+                new ConfigScreenHandler.ConfigScreenFactory((mc, parent) -> new ForgeModConfigScreen(parent)));
 
         // Wire client-only resource-pack BakedModel texture color sampler
         BlockSurfaceColorIndex.setClientSampler(
@@ -53,7 +54,10 @@ public class SmartBuilderClient {
     }
 
     private static void registerScreens(FMLClientSetupEvent event) {
-        event.enqueueWork(() -> net.minecraft.client.gui.screens.MenuScreens.register(SmartBuilderMod.BLUEPRINT_CANNON_MENU.get(), BlueprintCannonScreen::new));
+        event.enqueueWork(() -> {
+            net.minecraft.client.gui.screens.MenuScreens.register(SmartBuilderMod.BLUEPRINT_CANNON_MENU.get(), BlueprintCannonScreen::new);
+            net.minecraft.client.gui.screens.MenuScreens.register(SmartBuilderMod.BLUEPRINT_EDITOR_TABLE_MENU.get(), BlueprintEditorTableScreen::new);
+        });
     }
 
     private static void registerReloadListeners(RegisterClientReloadListenersEvent event) {

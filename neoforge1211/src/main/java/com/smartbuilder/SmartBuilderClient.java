@@ -2,6 +2,7 @@ package com.smartbuilder;
 
 import com.smartbuilder.ai.BlockSurfaceColorIndex;
 import com.smartbuilder.block.BlueprintCannonScreen;
+import com.smartbuilder.block.BlueprintEditorTableScreen;
 import com.smartbuilder.client.AiProviderConfigScreen;
 import com.smartbuilder.client.ClientBlockTextureSampler;
 import com.smartbuilder.client.PonderSessionState;
@@ -58,6 +59,7 @@ public class SmartBuilderClient {
 
     private void registerScreens(RegisterMenuScreensEvent event) {
         event.register(SmartBuilderMod.BLUEPRINT_CANNON_MENU.get(), BlueprintCannonScreen::new);
+        event.register(SmartBuilderMod.BLUEPRINT_EDITOR_TABLE_MENU.get(), BlueprintEditorTableScreen::new);
     }
 
     private void registerReloadListeners(RegisterClientReloadListenersEvent event) {

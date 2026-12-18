@@ -28,10 +28,10 @@ public final class AiProviderConfigScreen extends Screen {
     private static final String PONDER = "screen.smartbuilder.ponder.";
 
     private final Screen parent;
-    private String endpoint = SmartBuilderConfig.CLIENT.apiEndpoint.get();
-    private String apiKey = SmartBuilderConfig.CLIENT.apiKey.get();
-    private String model = SmartBuilderConfig.CLIENT.modelName.get();
-    private String effort = SmartBuilderConfig.CLIENT.reasoningEffort.get();
+    private String endpoint = SmartBuilderConfig.CLIENT_SPEC.isLoaded() ? SmartBuilderConfig.CLIENT.apiEndpoint.get() : "https://api.openai.com/v1/chat/completions";
+    private String apiKey = SmartBuilderConfig.CLIENT_SPEC.isLoaded() ? SmartBuilderConfig.CLIENT.apiKey.get() : "";
+    private String model = SmartBuilderConfig.CLIENT_SPEC.isLoaded() ? SmartBuilderConfig.CLIENT.modelName.get() : "gpt-4o-mini";
+    private String effort = SmartBuilderConfig.CLIENT_SPEC.isLoaded() ? SmartBuilderConfig.CLIENT.reasoningEffort.get() : "";
     private ProviderCatalog catalog;
     private long requestId;
     private boolean fetching;
@@ -205,7 +205,9 @@ public final class AiProviderConfigScreen extends Screen {
         config.apiKey.set(apiKey.trim());
         config.modelName.set(model.trim());
         config.reasoningEffort.set(effort.trim());
-        SmartBuilderConfig.CLIENT_SPEC.save();
+        if (SmartBuilderConfig.CLIENT_SPEC.isLoaded()) {
+            SmartBuilderConfig.CLIENT_SPEC.save();
+        }
         onClose();
     }
 
@@ -217,6 +219,10 @@ public final class AiProviderConfigScreen extends Screen {
 
     @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+// @neo
+// @forge
+//|        renderBackground(graphics);
+// @end
         super.render(graphics, mouseX, mouseY, partialTick);
         graphics.drawCenteredString(font, title, width / 2, top - 25, 0xFFFFFFFF);
         for (EditBox input : List.of(endpointInput, keyInput, modelInput, effortInput)) {
@@ -288,6 +294,10 @@ public final class AiProviderConfigScreen extends Screen {
 
         @Override
         public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+// @neo
+// @forge
+//|            renderBackground(graphics);
+// @end
             super.render(graphics, mouseX, mouseY, partialTick);
             graphics.drawCenteredString(font, title, width / 2, 12, 0xFFFFFFFF);
             if (list.children().isEmpty()) {

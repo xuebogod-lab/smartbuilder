@@ -1,8 +1,8 @@
 package com.smartbuilder.item;
 
 import com.smartbuilder.SmartBuilderMod;
-import com.smartbuilder.data.BlockStateUtil;
 import com.smartbuilder.data.BlueprintData;
+import com.smartbuilder.data.BlueprintMaterialEditor;
 import com.smartbuilder.platform.PlatformBridge;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
@@ -63,12 +63,21 @@ public class BlueprintItem extends Item {
                         data.changes().size())
                 .withStyle(ChatFormatting.GREEN));
 
-        // Top 4 required materials summary
+        // Top 4 required materials summary (respecting editor material slot rules)
         Map<String, Integer> counts = new HashMap<>();
         int clearCount = 0;
-        for (BlueprintData.BlockChange change : data.changes()) {
-            BlockState state = BlockStateUtil.parseOrAir(change.blockState());
-            if (state.isAir()) {
+        int skippedCount = 0;
+        var plan = BlueprintMaterialEditor.compilePlan(data);
+        for (int i = 0; i < data.changes().size(); i++) {
+            var resolved = plan.resolve(i);
+            if (resolved.skip()) {
+                skippedCount++;
+                continue;
+            }
+            BlockState state = resolved.primaryState();
+            if (state == null) {
+                skippedCount++;
+            } else if (state.isAir()) {
                 clearCount++;
             } else {
                 String name = state.getBlock().getName().getString();
@@ -91,6 +100,14 @@ public class BlueprintItem extends Item {
                                 counts.size() - 4)
                         .withStyle(ChatFormatting.DARK_GRAY));
             }
+        }
+        if (skippedCount > 0) {
+            tooltip.add(Component.translatable("tooltip.smartbuilder.blueprint.skipped_count", skippedCount)
+                    .withStyle(ChatFormatting.DARK_GRAY));
+        }
+        if (!data.materialRules().isEmpty()) {
+            tooltip.add(Component.translatable("tooltip.smartbuilder.blueprint.custom_rules", data.materialRules().size())
+                    .withStyle(ChatFormatting.AQUA));
         }
         if (clearCount > 0) {
             tooltip.add(Component.translatable("tooltip.smartbuilder.blueprint.clear_count", clearCount)
