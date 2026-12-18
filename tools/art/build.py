@@ -1,10 +1,12 @@
-"""Build the three SmartBuilder looks. Run with Python 3 and Pillow; no game files needed."""
+"""Install Brass as the default and build Astral and Vector resource packs. Run with Python 3 and Pillow; no game files needed."""
 from pathlib import Path
 import base64, io, json, random, zipfile
 from PIL import Image, ImageDraw, ImageColor, ImageFilter
 
 HERE = Path(__file__).resolve().parent
 OUT = HERE.parents[1] / 'art-preview'
+RESOURCES = HERE.parents[1] / 'src/main/resources'
+DEFAULT = 'A-Brass'
 ITEMS = ['builder_wand', 'master_builder_wand', 'blueprint']
 BLOCKS = ['blueprint_cannon', 'creative_blueprint_cannon', 'blueprint_editor_table']
 LOOKS = [('A-Brass', '黄铜工坊'), ('B-Astral', '星辉秘术'), ('C-Vector', '极地机甲')]
@@ -349,20 +351,32 @@ def build():
             files[base+'textures/block/'+block+'_sheet.png']=raw
             looks['models'].append({'parts':model.parts,'image':data(raw)})
             print(slug,block,len(model.parts),'cuboids')
+        looks['builtin'] = slug == DEFAULT
+        assets = {key: raw for key, raw in files.items() if key.startswith(base)}
+        for item in BLOCKS:
+            model = json.loads(assets[base+f'models/block/{item}.json'])
+            assert base+'textures/'+model['textures']['sheet'].split(':')[1]+'.png' in assets
+            for part in model['elements']:
+                assert all(-16<=a<b<=32 for a,b in zip(part['from'],part['to']))
+                assert part.get('rotation',{}).get('angle',0) in [-45,-22.5,0,22.5,45]
+                for f in part['faces'].values():assert all(0<=a<=16 for a in f['uv'])
+        if looks['builtin']:
+            for key, raw in assets.items():
+                dest = RESOURCES / key
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(raw)
+            continue
         for mc,fmt in [('1.20.1',15),('1.21.1',34)]:
             files['pack.mcmeta']=js({'pack':{'pack_format':fmt,'description':f'SmartBuilder · {name} / {mc}'}}).encode()
             path=OUT/f'SmartBuilder-{slug}-{mc}.zip'
-            with zipfile.ZipFile(path,'w',zipfile.ZIP_DEFLATED) as z:
-                for key,raw in files.items():z.writestr(key,raw)
-            with zipfile.ZipFile(path) as z:
-                assert z.testzip() is None and len(z.namelist())==11
-                for item in BLOCKS:
-                    model=json.loads(z.read(base+f'models/block/{item}.json'))
-                    assert base+'textures/'+model['textures']['sheet'].split(':')[1]+'.png' in z.namelist()
-                    for part in model['elements']:
-                        assert all(-16<=a<b<=32 for a,b in zip(part['from'],part['to']))
-                        assert part.get('rotation',{}).get('angle',0) in [-45,-22.5,0,22.5,45]
-                        for f in part['faces'].values():assert all(0<=a<=16 for a in f['uv'])
+            if path.exists():
+                with zipfile.ZipFile(path) as z:
+                    if set(z.namelist())==set(files) and all(z.read(k)==v for k,v in files.items()):
+                        continue
+            with zipfile.ZipFile(path,'w') as z:
+                for key,raw in files.items():
+                    z.writestr(zipfile.ZipInfo(key),raw,compress_type=zipfile.ZIP_DEFLATED)
+    assert sum(p['builtin'] for p in gallery)==1
     tpl=(HERE/'catalog.html').read_text('utf8')
     (OUT/'SmartBuilder.html').write_text(tpl.replace('/*PACKS*/[]',js(gallery)), 'utf8')
 

@@ -6,7 +6,7 @@
 </style>
 <main><header><h1>SmartBuilder <span style="font-weight:normal;color:#8e9cab"> / </span> 外观选样</h1><div class="micro">MATERIAL STUDIES　 /　 01 — 03</div></header>
 <div class="bar"><nav id="tabs"></nav><div class="legend"><p>拖动同步旋转 · 滚轮缩放</p><button id="reset">复位视角</button></div></div><section id="grid"></section><section id="overview"></section>
-<p class="info">将所选版本的 ZIP 放入游戏实例的 resourcepacks 文件夹，在「选项 → 资源包」中启用一套。编辑台外观需要安装包含该方块的模组版本。</p></main>
+<p class="info">黄铜工坊已内置。将星辉秘术或极地机甲的对应版本 ZIP 放入游戏实例的 resourcepacks 文件夹，在「选项 → 资源包」中启用一套。停用后恢复黄铜工坊。编辑台外观需要安装包含该方块的模组版本。</p></main>
 <script>
 const packs=/*PACKS*/[],names=['蓝图大炮','创造大炮','蓝图编辑台'],items=['建筑杖','大师杖','蓝图'],overview=location.hash==='#overview';
 const views=[],rad=Math.PI/180;
@@ -37,7 +37,7 @@ for(const [i,p] of packs.entries()){
  const card=make('article',{className:overview?'sheet':''},`<div class="row"><h2><b>${'ABC'[i]}</b>${p.name}</h2><small>${p.slug.slice(2).toUpperCase()}</small></div>`);
  for(const j of overview?[0,1,2]:[0])card.append(view(p,j));
  card.append(make('div',{className:'icons'},p.icons.map((src,j)=>`<div><img src="${src}" alt="${items[j]}">${items[j]}</div>`).join('')));
- if(!overview)card.append(make('footer',{},['1.20.1','1.21.1'].map(mc=>`<a href="SmartBuilder-${p.slug}-${mc}.zip" download>↓ ${mc} 资源包</a>`).join('')));
+ if(!overview)card.append(make('footer',{},p.builtin?'<p style="color:var(--t);padding:7px 0">默认外观 · 已内置于两个版本</p>':['1.20.1','1.21.1'].map(mc=>`<a href="SmartBuilder-${p.slug}-${mc}.zip" download>↓ ${mc} 资源包</a>`).join('')));
  document.querySelector(overview?'#overview':'#grid').append(card)
 }
 document.querySelector('#reset').onclick=()=>{yaw=.57;pitch=.49;zoom=1;update()};window.onresize=update;
