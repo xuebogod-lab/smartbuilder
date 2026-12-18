@@ -25,7 +25,13 @@ public final class SelectionRenderer {
     private SelectionRenderer() {}
 
     public static void onRenderLevelStage(RenderLevelStageEvent event) {
+// @neo
         if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_TRANSLUCENT_BLOCKS) {
+// @forge
+//|        // Forge 1.20.1 dispatches translucent terrain events per chunk-layer pass.
+//|        // Draw the world overlay once outside terrain passes (including shader shadows).
+//|        if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_PARTICLES) {
+// @end
             return;
         }
         Minecraft mc = Minecraft.getInstance();
