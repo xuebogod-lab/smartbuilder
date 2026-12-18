@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SmartBuilder · 外观选样</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101216;color:#f7f5f0;font:15px 'Microsoft YaHei',sans-serif}main{width:min(96%,1440px);margin:auto;padding:28px 20px}header,.bar,nav,.row,footer{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}header{padding-bottom:22px;border-bottom:1px solid #39414b}h1,h2,p{margin:0}h1{font-size:23px;letter-spacing:1px}small,.micro{font:600 12px 'Segoe UI',sans-serif;letter-spacing:2px;color:#8da1af}small{color:var(--t)}.bar{padding:20px 0}button,a{border:1px solid #414650;color:#d5d9e0;background:transparent;border-radius:6px;padding:9px 15px;font:inherit;cursor:pointer;text-decoration:none}button[aria-pressed=true]{background:#eeeae1;color:#151515;border-color:#eeeae1}button:hover,a:hover{border-color:#ece5d6}#grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:17px}article{border:1px solid #343841;border-radius:12px;overflow:hidden;background:#191d22}article:nth-child(1){--t:#ffbf63}article:nth-child(2){--t:#c39aff}article:nth-child(3){--t:#72dffc}.row{padding:15px 19px 0}h2{font-size:21px}h2 b{font:700 19px 'Segoe UI';color:var(--t);padding-right:12px}.view{position:relative;background:radial-gradient(ellipse at 50% 57%,color-mix(in srgb,var(--t) 12%,#1d2228),transparent 71%);aspect-ratio:1.25;cursor:grab;touch-action:none}.view:active{cursor:grabbing}canvas{width:100%;height:100%;display:block}.icons{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:0 16px}.icons div{background:#11151a;border:1px solid #30353c;border-radius:6px;text-align:center;padding:8px 0 9px;font-size:12px;color:#c2cbd4}.icons img{width:min(84%,105px);display:block;margin:0 auto 5px;image-rendering:pixelated}footer{padding:16px;gap:8px}a{padding:8px 4px;text-align:center;font-size:13px;flex:1;color:var(--t)}p{color:#a9b2be;font-size:13px;line-height:1.7}.info{margin:16px 0}.legend{display:flex;gap:10px;flex-wrap:wrap;align-items:center}nav{justify-content:start}#overview{display:none}body.overview #overview{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}body.overview #grid,body.overview .bar,body.overview .info{display:none}.sheet .view{aspect-ratio:1.54}.sheet .icons{margin-bottom:15px}.sheet .row{padding-bottom:4px}.sheet .view:after{content:attr(aria-label);position:absolute;bottom:12px;left:14px;color:#acb7c6;font-size:13px}.sheet .view+.view{border-top:1px solid #333842}.sheet .icons img{width:94px}.sheet h2{font-size:24px}@media(max-width:860px){#grid{grid-template-columns:1fr}main{padding:15px 9px}.view{max-height:370px}.micro{font-size:10px}nav button{font-size:13px;padding:7px 9px}}
+</style>
+<main><header><h1>SmartBuilder <span style="font-weight:normal;color:#8e9cab"> / </span> 外观选样</h1><div class="micro">MATERIAL STUDIES　 /　 01 — 03</div></header>
+<div class="bar"><nav id="tabs"></nav><div class="legend"><p>拖动同步旋转 · 滚轮缩放</p><button id="reset">复位视角</button></div></div><section id="grid"></section><section id="overview"></section>
+<p class="info">将所选版本的 ZIP 放入游戏实例的 resourcepacks 文件夹，在「选项 → 资源包」中启用一套。编辑台外观需要安装包含该方块的模组版本。</p></main>
+<script>
+const packs=/*PACKS*/[],names=['蓝图大炮','创造大炮','蓝图编辑台'],items=['建筑杖','大师杖','蓝图'],overview=location.hash==='#overview';
+const views=[],rad=Math.PI/180;
+let yaw=.57,pitch=.49,zoom=1,selected=0;
+const make=(tag,attrs={},html='')=>{const el=document.createElement(tag);Object.assign(el,attrs);el.innerHTML=html;return el};
+function rotate([x,y,z],axis,angle){let s=Math.sin(angle),c=Math.cos(angle);return axis==='x'?[x,y*c-z*s,y*s+z*c]:axis==='y'?[x*c+z*s,y,z*c-x*s]:[x*c-y*s,x*s+y*c,z]}
+const sides={south:[4,5,7,6],north:[1,0,2,3],east:[5,1,3,7],west:[0,4,6,2],up:[6,7,3,2],down:[0,1,5,4]};
+// Render the exported cuboids with their Minecraft pivots, per-face UVs and an orthographic depth buffer.
+function mesh(m){const surfaces=[];for(const part of m.parts){const v=Array.from({length:8},(_,i)=>{let p=part.from.map((a,k)=>i&(1<<k)?part.to[k]:a),r=part.rotation;if(r)p=rotate(p.map((x,k)=>x-r.origin[k]),r.axis,r.angle*rad).map((x,k)=>x+r.origin[k]);return p.map(x=>x-8)});for(const [key,face] of Object.entries(part.faces)){const [a,b,c,d]=sides[key];surfaces.push({points:[v[d],v[c],v[a]],uv:face.uv.map(n=>n*16)})}}return surfaces}
+async function load(m){const im=new Image();im.src=m.image;await im.decode();const ctx=make('canvas',{width:256,height:256}).getContext('2d');ctx.drawImage(im,0,0);m.texels=ctx.getImageData(0,0,256,256).data;m.surfaces=mesh(m)}
+function paint(v){const {canvas,pack,idx}=v,m=pack.models[overview?idx:selected],w=canvas.width,h=canvas.height,ctx=canvas.getContext('2d');if(!m.texels)return;let scale=Math.min(w/25,h/25.5)*zoom;const frame=ctx.createImageData(w,h),pix=frame.data,depth=new Float32Array(w*h).fill(-1000);
+const proj=p=>{let [x,y,z]=rotate(rotate(p,'y',-yaw),'x',pitch);return [x*scale+w*.5,h*.49-y*scale,z]};
+for(const {points,uv} of m.surfaces){let [[x,y,z],[r,s,t],[l,k,j]]=points.map(proj);r-=x;s-=y;t-=z;l-=x;k-=y;j-=z;const det=r*k-l*s;if(det<=.000001)continue;
+let nx=(s*j-t*k)*scale,ny=(r*j-l*t)*scale,nz=det,inv=1/Math.hypot(nx,ny,nz);const light=.68+.45*Math.max(0,(-nx*.55+ny*.73+nz*.43)*inv)+.11*Math.max(0,nz*inv);
+let x0=Math.max(0,Math.floor(x+Math.min(0,r)+Math.min(0,l))),x1=Math.min(w,Math.ceil(x+Math.max(0,r)+Math.max(0,l))),y0=Math.max(0,Math.floor(y+Math.min(0,s)+Math.min(0,k))),y1=Math.min(h,Math.ceil(y+Math.max(0,s)+Math.max(0,k)));
+for(let py=y0;py<y1;py++)for(let px=x0;px<x1;px++){
+ const a=px+.5-x,b=py+.5-y,u=(a*k-b*l)/det,f=(b*r-a*s)/det;if(u<0||u>=1||f<0||f>=1)continue;const d=z+t*u+j*f,pt=py*w+px;if(depth[pt]>=d)continue;depth[pt]=d;
+ const pos=4*(Math.floor(uv[1]+f*(uv[3]-uv[1]))*256+Math.floor(uv[0]+u*(uv[2]-uv[0])));for(let ch=0;ch<3;ch++)pix[4*pt+ch]=m.texels[pos+ch]*light;pix[4*pt+3]=255;
+}}
+ctx.putImageData(frame,0,0);ctx.globalCompositeOperation='destination-over';ctx.save();ctx.translate(w*.5,h*.49+scale*7);ctx.scale(scale,scale*.35);const shadow=ctx.createRadialGradient(0,0,0,0,0,11);shadow.addColorStop(0,'#000b');shadow.addColorStop(1,'#0000');ctx.fillStyle=shadow;ctx.fillRect(-11,-11,22,22);ctx.restore();ctx.globalCompositeOperation='source-over'}
+let queued=false;function update(){if(queued)return;queued=true;requestAnimationFrame(()=>{queued=false;for(const v of views){let c=v.canvas,ratio=Math.min(devicePixelRatio*1.35,2);c.width=Math.round(c.clientWidth*ratio);c.height=Math.round(c.clientHeight*ratio);paint(v)}})}
+function view(pack,idx){const wrap=make('div',{className:'view'}),canvas=make('canvas');wrap.setAttribute('aria-label',names[idx]);wrap.append(canvas);views.push({canvas,pack,idx});let prev;
+canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);prev=e};canvas.onlostpointercapture=()=>prev=null;canvas.onpointermove=e=>{if(!prev)return;yaw-=(e.clientX-prev.clientX)*.011;pitch=Math.min(1.52,Math.max(-1.45,pitch+(e.clientY-prev.clientY)*.011));prev=e;update()};canvas.onwheel=e=>{e.preventDefault();zoom=Math.min(2.5,Math.max(.55,zoom*Math.exp(-e.deltaY*.001)));update()};return wrap}
+function select(index){selected=index;document.querySelectorAll('nav button').forEach((el,i)=>el.setAttribute('aria-pressed',i===index));if(!overview)views.forEach(v=>v.canvas.parentElement.setAttribute('aria-label',names[index]));update()}
+if(overview)document.body.classList.add('overview');
+names.forEach((n,i)=>document.querySelector('#tabs').append(make('button',{onclick:()=>select(i)},n)));
+for(const [i,p] of packs.entries()){
+ const card=make('article',{className:overview?'sheet':''},`<div class="row"><h2><b>${'ABC'[i]}</b>${p.name}</h2><small>${p.slug.slice(2).toUpperCase()}</small></div>`);
+ for(const j of overview?[0,1,2]:[0])card.append(view(p,j));
+ card.append(make('div',{className:'icons'},p.icons.map((src,j)=>`<div><img src="${src}" alt="${items[j]}">${items[j]}</div>`).join('')));
+ if(!overview)card.append(make('footer',{},['1.20.1','1.21.1'].map(mc=>`<a href="SmartBuilder-${p.slug}-${mc}.zip" download>↓ ${mc} 资源包</a>`).join('')));
+ document.querySelector(overview?'#overview':'#grid').append(card)
+}
+document.querySelector('#reset').onclick=()=>{yaw=.57;pitch=.49;zoom=1;update()};window.onresize=update;
+Promise.all(packs.flatMap(p=>p.models.map(load))).then(()=>{select(0);requestAnimationFrame(()=>document.body.dataset.loaded='yes')});
+</script></html>
