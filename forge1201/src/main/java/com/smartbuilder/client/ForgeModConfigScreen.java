@@ -5,6 +5,7 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.resources.language.I18n;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
@@ -13,6 +14,7 @@ import net.minecraftforge.common.ForgeConfigSpec;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 
 /**
  * Full native Mod Config GUI for Forge 1.20.1 (equivalent to NeoForge 1.21.1's ConfigurationScreen).
@@ -26,11 +28,22 @@ public final class ForgeModConfigScreen extends Screen {
         COMMON
     }
 
+    private static String fmt(int value) {
+        return String.format(Locale.ROOT, "%,d", value);
+    }
+
+    private static long cubeSide(int volume) {
+        return Math.round(Math.cbrt(volume));
+    }
+
     private sealed interface Row permits IntRow, DoubleRow, BoolRow {
         String key();
         Component label();
         void resetToDefault();
         String validate();
+        default boolean isInvalid() { return validate() != null; }
+        default String rangeHint() { return ""; }
+        default List<Component> tooltipLines() { return List.of(); }
         void apply();
     }
 
@@ -40,15 +53,22 @@ public final class ForgeModConfigScreen extends Screen {
         final int min;
         final int max;
         final int defaultValue;
+        final boolean isVolume;
         String text;
         EditBox box;
+        boolean crossFieldInvalid = false;
 
         IntRow(String key, ForgeConfigSpec.IntValue config, ForgeConfigSpec spec, int min, int max, int defaultValue) {
+            this(key, config, spec, min, max, defaultValue, false);
+        }
+
+        IntRow(String key, ForgeConfigSpec.IntValue config, ForgeConfigSpec spec, int min, int max, int defaultValue, boolean isVolume) {
             this.key = key;
             this.config = config;
             this.min = min;
             this.max = max;
             this.defaultValue = defaultValue;
+            this.isVolume = isVolume;
             this.text = Integer.toString(spec.isLoaded() ? config.get() : defaultValue);
         }
 
@@ -59,17 +79,52 @@ public final class ForgeModConfigScreen extends Screen {
             if (box != null) box.setValue(text);
         }
 
-        @Override
-        public String validate() {
+        Integer parsedValueOrNull() {
             try {
                 int v = Integer.parseInt(text.trim());
-                if (v < min || v > max) {
-                    return label().getString() + " (" + min + " .. " + max + ")";
-                }
-                return null;
+                return (v >= min && v <= max) ? v : null;
             } catch (NumberFormatException e) {
-                return label().getString() + " (" + min + " .. " + max + ")";
+                return null;
             }
+        }
+
+        @Override
+        public String rangeHint() {
+            if (isVolume) {
+                return "≤" + fmt(max);
+            }
+            return fmt(min) + ".." + fmt(max);
+        }
+
+        @Override
+        public List<Component> tooltipLines() {
+            List<Component> lines = new ArrayList<>();
+            lines.add(label().copy().withStyle(s -> s.withColor(0xFFF2D08B)));
+            String tipKey = "smartbuilder.configuration." + key + ".tooltip";
+            if (I18n.exists(tipKey)) {
+                lines.add(Component.translatable(tipKey).withStyle(s -> s.withColor(0xFFD8E4F2)));
+            }
+            if (isVolume) {
+                lines.add(Component.translatable("screen.smartbuilder.config.tooltip_range_cube",
+                        fmt(min), fmt(max), Long.toString(cubeSide(max))).withStyle(s -> s.withColor(0xFF8FB4DC)));
+            } else {
+                lines.add(Component.translatable("screen.smartbuilder.config.tooltip_range",
+                        fmt(min), fmt(max)).withStyle(s -> s.withColor(0xFF8FB4DC)));
+            }
+            return lines;
+        }
+
+        @Override
+        public String validate() {
+            if (parsedValueOrNull() == null) {
+                if (isVolume) {
+                    return Component.translatable("screen.smartbuilder.config.invalid_range_cube",
+                            label().getString(), fmt(min), fmt(max), Long.toString(cubeSide(max))).getString();
+                }
+                return Component.translatable("screen.smartbuilder.config.invalid_range",
+                        label().getString(), fmt(min), fmt(max)).getString();
+            }
+            return null;
         }
 
         @Override
@@ -105,15 +160,40 @@ public final class ForgeModConfigScreen extends Screen {
         }
 
         @Override
+        public String rangeHint() {
+            return String.format(Locale.ROOT, "%.2f..%.2f", min, max);
+        }
+
+        @Override
+        public List<Component> tooltipLines() {
+            List<Component> lines = new ArrayList<>();
+            lines.add(label().copy().withStyle(s -> s.withColor(0xFFF2D08B)));
+            String tipKey = "smartbuilder.configuration." + key + ".tooltip";
+            if (I18n.exists(tipKey)) {
+                lines.add(Component.translatable(tipKey).withStyle(s -> s.withColor(0xFFD8E4F2)));
+            }
+            lines.add(Component.translatable("screen.smartbuilder.config.tooltip_range",
+                    String.format(Locale.ROOT, "%.2f", min),
+                    String.format(Locale.ROOT, "%.2f", max)).withStyle(s -> s.withColor(0xFF8FB4DC)));
+            return lines;
+        }
+
+        @Override
         public String validate() {
             try {
                 double v = Double.parseDouble(text.trim());
                 if (Double.isNaN(v) || v < min || v > max) {
-                    return label().getString() + " (" + min + " .. " + max + ")";
+                    return Component.translatable("screen.smartbuilder.config.invalid_range",
+                            label().getString(),
+                            String.format(Locale.ROOT, "%.2f", min),
+                            String.format(Locale.ROOT, "%.2f", max)).getString();
                 }
                 return null;
             } catch (NumberFormatException e) {
-                return label().getString() + " (" + min + " .. " + max + ")";
+                return Component.translatable("screen.smartbuilder.config.invalid_range",
+                        label().getString(),
+                        String.format(Locale.ROOT, "%.2f", min),
+                        String.format(Locale.ROOT, "%.2f", max)).getString();
             }
         }
 
@@ -164,7 +244,10 @@ public final class ForgeModConfigScreen extends Screen {
     private int scrollOffset = 0;
     private int panelX, panelY, panelW, panelH;
     private int listTop, listBottom;
-    private String errorMessage = "";
+    private String statusMessage = "";
+    private int statusColor = 0xFF9FB8D4;
+    private boolean hasBlockingError = false;
+    private int controlX, controlW;
 
     private Button clientTabBtn;
     private Button commonTabBtn;
@@ -190,13 +273,18 @@ public final class ForgeModConfigScreen extends Screen {
 
         var g = SmartBuilderConfig.COMMON;
         var gs = SmartBuilderConfig.COMMON_SPEC;
-        commonRows.add(new IntRow("maxOuterVolume", g.maxOuterVolume, gs, 64, 2097152, 262144));
-        commonRows.add(new IntRow("maxInnerVolume", g.maxInnerVolume, gs, 8, 524288, 65536));
-        commonRows.add(new IntRow("masterMachineMaxFaceRange", g.masterMachineMaxFaceRange, gs, 8, 512, 128));
-        commonRows.add(new IntRow("masterMaxOuterVolume", g.masterMaxOuterVolume, gs, 64, 16777216, 1048576));
-        commonRows.add(new IntRow("masterMaxInnerVolume", g.masterMaxInnerVolume, gs, 8, 16777216, 524288));
-        commonRows.add(new IntRow("cannonTicksPerBlock", g.cannonTicksPerBlock, gs, 1, 40, 4));
-        commonRows.add(new IntRow("creativeCannonBlocksPerTick", g.creativeCannonBlocksPerTick, gs, 1, 500, 50));
+        commonRows.add(new IntRow("maxOuterVolume", g.maxOuterVolume, gs,
+                SmartBuilderConfig.MAX_OUTER_VOLUME_MIN, SmartBuilderConfig.MAX_OUTER_VOLUME_LIMIT, 262144, true));
+        commonRows.add(new IntRow("maxInnerVolume", g.maxInnerVolume, gs,
+                SmartBuilderConfig.MAX_INNER_VOLUME_MIN, SmartBuilderConfig.MAX_INNER_VOLUME_LIMIT, 65536, true));
+        commonRows.add(new IntRow("masterMachineMaxFaceRange", g.masterMachineMaxFaceRange, gs,
+                SmartBuilderConfig.MASTER_MAX_FACE_RANGE_MIN, SmartBuilderConfig.MASTER_MAX_FACE_RANGE_LIMIT, 128, false));
+        commonRows.add(new IntRow("masterMaxOuterVolume", g.masterMaxOuterVolume, gs,
+                SmartBuilderConfig.MASTER_MAX_OUTER_VOLUME_MIN, SmartBuilderConfig.MASTER_MAX_OUTER_VOLUME_LIMIT, 1048576, true));
+        commonRows.add(new IntRow("masterMaxInnerVolume", g.masterMaxInnerVolume, gs,
+                SmartBuilderConfig.MASTER_MAX_INNER_VOLUME_MIN, SmartBuilderConfig.MASTER_MAX_INNER_VOLUME_LIMIT, 524288, true));
+        commonRows.add(new IntRow("cannonTicksPerBlock", g.cannonTicksPerBlock, gs, 1, 40, 4, false));
+        commonRows.add(new IntRow("creativeCannonBlocksPerTick", g.creativeCannonBlocksPerTick, gs, 1, 500, 50, false));
     }
 
     private List<Row> activeRows() {
@@ -206,8 +294,8 @@ public final class ForgeModConfigScreen extends Screen {
     @Override
     protected void init() {
         clearWidgets();
-        panelW = Math.min(410, this.width - 20);
-        panelH = Math.max(196, this.height - 20);
+        panelW = Math.min(460, this.width - 20);
+        panelH = Math.max(204, this.height - 20);
         panelX = (this.width - panelW) / 2;
         panelY = (this.height - panelH) / 2;
 
@@ -235,15 +323,15 @@ public final class ForgeModConfigScreen extends Screen {
                     .bounds(panelX + 8, listTop, panelW - 16, 20).build());
             listTop += 26;
         }
-        listBottom = panelY + panelH - 34;
+        listBottom = panelY + panelH - 40;
 
         List<Row> rows = activeRows();
         int visible = Math.max(1, (listBottom - listTop) / ROW_H);
         int maxScroll = Math.max(0, rows.size() - visible);
         scrollOffset = Mth.clamp(scrollOffset, 0, maxScroll);
 
-        int controlW = 92;
-        int controlX = panelX + panelW - 14 - controlW;
+        controlW = 96;
+        controlX = panelX + panelW - 14 - controlW;
 
         for (Row row : rows) {
             if (row instanceof IntRow ir) ir.box = null;
@@ -260,7 +348,7 @@ public final class ForgeModConfigScreen extends Screen {
                 box.setValue(ir.text);
                 box.setResponder(v -> {
                     ir.text = v;
-                    errorMessage = "";
+                    refreshValidation();
                 });
                 ir.box = box;
             } else if (row instanceof DoubleRow dr) {
@@ -269,7 +357,7 @@ public final class ForgeModConfigScreen extends Screen {
                 box.setValue(dr.text);
                 box.setResponder(v -> {
                     dr.text = v;
-                    errorMessage = "";
+                    refreshValidation();
                 });
                 dr.box = box;
             } else if (row instanceof BoolRow br) {
@@ -282,6 +370,7 @@ public final class ForgeModConfigScreen extends Screen {
                 br.toggle = btn;
             }
         }
+        refreshValidation();
 
         // Bottom bar: Save, Reset Tab Defaults, Cancel
         int footY = panelY + panelH - 24;
@@ -304,7 +393,6 @@ public final class ForgeModConfigScreen extends Screen {
         if (activeTab == tab) return;
         activeTab = tab;
         scrollOffset = 0;
-        errorMessage = "";
         init();
     }
 
@@ -312,7 +400,108 @@ public final class ForgeModConfigScreen extends Screen {
         for (Row row : activeRows()) {
             row.resetToDefault();
         }
-        errorMessage = "";
+        refreshValidation();
+    }
+
+    private IntRow findIntRow(List<Row> rows, String key) {
+        for (Row r : rows) {
+            if (r instanceof IntRow ir && ir.key.equals(key)) return ir;
+        }
+        return null;
+    }
+
+    private String checkCrossFieldErrors() {
+        IntRow stdOuter = findIntRow(commonRows, "maxOuterVolume");
+        IntRow stdInner = findIntRow(commonRows, "maxInnerVolume");
+        IntRow mstOuter = findIntRow(commonRows, "masterMaxOuterVolume");
+        IntRow mstInner = findIntRow(commonRows, "masterMaxInnerVolume");
+        if (stdOuter != null) stdOuter.crossFieldInvalid = false;
+        if (stdInner != null) stdInner.crossFieldInvalid = false;
+        if (mstOuter != null) mstOuter.crossFieldInvalid = false;
+        if (mstInner != null) mstInner.crossFieldInvalid = false;
+
+        if (stdOuter != null && stdInner != null) {
+            Integer ov = stdOuter.parsedValueOrNull();
+            Integer iv = stdInner.parsedValueOrNull();
+            if (ov != null && iv != null && iv > ov) {
+                stdOuter.crossFieldInvalid = true;
+                stdInner.crossFieldInvalid = true;
+                return Component.translatable("screen.smartbuilder.config.inner_gt_outer",
+                        stdInner.label().getString(), stdOuter.label().getString()).getString();
+            }
+        }
+        if (mstOuter != null && mstInner != null) {
+            Integer ov = mstOuter.parsedValueOrNull();
+            Integer iv = mstInner.parsedValueOrNull();
+            if (ov != null && iv != null && iv > ov) {
+                mstOuter.crossFieldInvalid = true;
+                mstInner.crossFieldInvalid = true;
+                return Component.translatable("screen.smartbuilder.config.inner_gt_outer",
+                        mstInner.label().getString(), mstOuter.label().getString()).getString();
+            }
+        }
+        return null;
+    }
+
+    private void refreshValidation() {
+        String crossErr = checkCrossFieldErrors();
+        String firstErr = null;
+        for (Row row : activeRows()) {
+            String err = row.validate();
+            if (err != null) {
+                firstErr = err;
+                break;
+            }
+        }
+        if (firstErr == null) {
+            List<Row> other = activeTab == Tab.CLIENT ? commonRows : clientRows;
+            for (Row row : other) {
+                String err = row.validate();
+                if (err != null) {
+                    firstErr = err;
+                    break;
+                }
+            }
+        }
+        if (firstErr == null) {
+            firstErr = crossErr;
+        }
+
+        // Update EditBox text colors live
+        for (Row row : activeRows()) {
+            if (row instanceof IntRow ir && ir.box != null) {
+                boolean bad = ir.isInvalid() || ir.crossFieldInvalid;
+                ir.box.setTextColor(bad ? 0xFFFF6666 : 0xFFE0E0E0);
+            } else if (row instanceof DoubleRow dr && dr.box != null) {
+                dr.box.setTextColor(dr.isInvalid() ? 0xFFFF6666 : 0xFFE0E0E0);
+            }
+        }
+
+        if (firstErr != null) {
+            hasBlockingError = true;
+            statusColor = 0xFFFF6E6E;
+            statusMessage = firstErr;
+            return;
+        }
+
+        hasBlockingError = false;
+        IntRow mstOuter = findIntRow(commonRows, "masterMaxOuterVolume");
+        IntRow mstInner = findIntRow(commonRows, "masterMaxInnerVolume");
+        Integer mov = mstOuter == null ? null : mstOuter.parsedValueOrNull();
+        Integer miv = mstInner == null ? null : mstInner.parsedValueOrNull();
+        if ((mov != null && mov > SmartBuilderConfig.HIGH_MEMORY_VOLUME_WARN)
+                || (miv != null && miv > SmartBuilderConfig.HIGH_MEMORY_VOLUME_WARN)) {
+            statusColor = 0xFFFFC857;
+            statusMessage = Component.translatable("screen.smartbuilder.config.high_mem_warn").getString();
+            return;
+        }
+        if (activeTab == Tab.COMMON) {
+            statusColor = 0xFF9FB8D4;
+            statusMessage = Component.translatable("screen.smartbuilder.config.max_space_summary").getString();
+        } else {
+            statusColor = 0xFF9FB8D4;
+            statusMessage = "";
+        }
     }
 
     private void saveAndClose() {
@@ -320,8 +509,10 @@ public final class ForgeModConfigScreen extends Screen {
             String err = row.validate();
             if (err != null) {
                 activeTab = Tab.CLIENT;
-                errorMessage = "Invalid: " + err;
                 init();
+                hasBlockingError = true;
+                statusColor = 0xFFFF6E6E;
+                statusMessage = err;
                 return;
             }
         }
@@ -329,10 +520,21 @@ public final class ForgeModConfigScreen extends Screen {
             String err = row.validate();
             if (err != null) {
                 activeTab = Tab.COMMON;
-                errorMessage = "Invalid: " + err;
                 init();
+                hasBlockingError = true;
+                statusColor = 0xFFFF6E6E;
+                statusMessage = err;
                 return;
             }
+        }
+        String crossErr = checkCrossFieldErrors();
+        if (crossErr != null) {
+            activeTab = Tab.COMMON;
+            init();
+            hasBlockingError = true;
+            statusColor = 0xFFFF6E6E;
+            statusMessage = crossErr;
+            return;
         }
         if (SmartBuilderConfig.CLIENT_SPEC.isLoaded()) {
             for (Row row : clientRows) row.apply();
@@ -383,15 +585,29 @@ public final class ForgeModConfigScreen extends Screen {
 
         List<Row> rows = activeRows();
         int visible = Math.max(1, (listBottom - listTop) / ROW_H);
-        int labelMaxW = panelW - 126;
+        Row hoveredRow = null;
         for (int i = 0; i < visible && scrollOffset + i < rows.size(); i++) {
             Row row = rows.get(scrollOffset + i);
             int y = listTop + i * ROW_H;
             if (i % 2 == 0) {
                 graphics.fill(panelX + 8, y, panelX + panelW - 10, y + ROW_H - 1, 0x44222D3D);
             }
+            boolean bad = row.isInvalid() || (row instanceof IntRow ir && ir.crossFieldInvalid);
+            String hint = row.rangeHint();
+            int hintW = hint.isEmpty() ? 0 : font.width(hint) + 8;
+            int labelMaxW = Math.max(60, controlX - (panelX + 12) - hintW - 4);
             graphics.drawString(font, font.plainSubstrByWidth(row.label().getString(), labelMaxW),
-                    panelX + 12, y + 6, 0xFFE2ECF8, false);
+                    panelX + 12, y + 6, bad ? 0xFFFF9A9A : 0xFFE2ECF8, false);
+            if (!hint.isEmpty()) {
+                graphics.drawString(font, hint, controlX - hintW + 2, y + 6,
+                        bad ? 0xFFFF7777 : 0xFF7E96B3, false);
+            }
+            if (bad && ((row instanceof IntRow ir2 && ir2.box != null) || (row instanceof DoubleRow dr2 && dr2.box != null))) {
+                graphics.renderOutline(controlX - 1, y, controlW + 2, 19, 0xFFFF5555);
+            }
+            if (mouseX >= panelX + 8 && mouseX < controlX && mouseY >= y && mouseY < y + ROW_H - 1) {
+                hoveredRow = row;
+            }
         }
 
         // Scrollbar if needed
@@ -405,11 +621,18 @@ public final class ForgeModConfigScreen extends Screen {
             graphics.fill(trackX, thumbY, trackX + 2, thumbY + thumbH, 0xFF7FA6CF);
         }
 
-        if (!errorMessage.isEmpty()) {
-            graphics.drawString(font, font.plainSubstrByWidth(errorMessage, panelW - 16),
-                    panelX + 8, listBottom + 3, 0xFFFF7777, false);
+        if (!statusMessage.isEmpty()) {
+            graphics.drawString(font, font.plainSubstrByWidth(statusMessage, panelW - 16),
+                    panelX + 8, listBottom + 5, statusColor, false);
         }
 
         super.render(graphics, mouseX, mouseY, partialTick);
+
+        if (hoveredRow != null) {
+            List<Component> tip = hoveredRow.tooltipLines();
+            if (!tip.isEmpty()) {
+                graphics.renderTooltip(font, tip, Optional.empty(), mouseX, mouseY);
+            }
+        }
     }
 }

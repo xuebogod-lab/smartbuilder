@@ -66,4 +66,18 @@ class CreateBlueprintPayloadTest {
         assertFalse(CreateBlueprintPayload.tryConsumeCooldown(playerId, t0 + CreateBlueprintPayload.CREATE_COOLDOWN_NANOS - 1));
         assertTrue(CreateBlueprintPayload.tryConsumeCooldown(playerId, t0 + CreateBlueprintPayload.CREATE_COOLDOWN_NANOS));
     }
+
+    @Test
+    void enlargedConfigCapsAllowLargeMasterBlueprints() {
+        assertEquals(16_777_216, com.smartbuilder.config.SmartBuilderConfig.MAX_OUTER_VOLUME_LIMIT);
+        assertEquals(4_194_304, com.smartbuilder.config.SmartBuilderConfig.MAX_INNER_VOLUME_LIMIT);
+        assertEquals(134_217_728, com.smartbuilder.config.SmartBuilderConfig.MASTER_MAX_OUTER_VOLUME_LIMIT);
+        assertEquals(67_108_864, com.smartbuilder.config.SmartBuilderConfig.MASTER_MAX_INNER_VOLUME_LIMIT);
+        assertTrue(com.smartbuilder.config.SmartBuilderConfig.MAX_INNER_VOLUME_LIMIT <= com.smartbuilder.config.SmartBuilderConfig.MAX_OUTER_VOLUME_LIMIT);
+        assertTrue(com.smartbuilder.config.SmartBuilderConfig.MASTER_MAX_INNER_VOLUME_LIMIT <= com.smartbuilder.config.SmartBuilderConfig.MASTER_MAX_OUTER_VOLUME_LIMIT);
+
+        var change = new BlueprintData.BlockChange(0, 0, 0, "minecraft:stone");
+        BlueprintData large = new BlueprintData("MegaCity", BlockPos.ZERO, 400, 200, 400, List.of(change));
+        assertNull(CreateBlueprintPayload.validateBlueprint(large, com.smartbuilder.config.SmartBuilderConfig.MASTER_MAX_INNER_VOLUME_LIMIT));
+    }
 }

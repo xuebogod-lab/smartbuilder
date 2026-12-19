@@ -18,7 +18,7 @@ import java.util.Set;
 public final class LocalMcpProtocol {
     public static final String PROTOCOL_VERSION = "2025-03-26";
     public static final String SERVER_NAME = "smartbuilder";
-    public static final String SERVER_VERSION = "1.3.4.5";
+    public static final String SERVER_VERSION = "1.3.4.6";
 
     private static final Gson GSON = new GsonBuilder().disableHtmlEscaping().create();
 

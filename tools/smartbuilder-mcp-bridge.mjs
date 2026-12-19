@@ -3,7 +3,7 @@ import readline from "node:readline";
 
 const PROTOCOL_VERSION = "2025-03-26";
 const SERVER_NAME = "smartbuilder";
-const SERVER_VERSION = "1.3.4.5";
+const SERVER_VERSION = "1.3.4.6";
 const MCP_URL = (process.env.SMARTBUILDER_MCP_URL || "http://127.0.0.1:25585/mcp").trim();
 const MCP_TOKEN = (process.env.SMARTBUILDER_MCP_TOKEN || "").trim();
 

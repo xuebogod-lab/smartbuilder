@@ -100,6 +100,18 @@ public class SmartBuilderConfig {
         }
     }
 
+    public static final int MAX_OUTER_VOLUME_MIN = 64;
+    public static final int MAX_OUTER_VOLUME_LIMIT = 16_777_216;
+    public static final int MAX_INNER_VOLUME_MIN = 8;
+    public static final int MAX_INNER_VOLUME_LIMIT = 4_194_304;
+    public static final int MASTER_MAX_FACE_RANGE_MIN = 8;
+    public static final int MASTER_MAX_FACE_RANGE_LIMIT = 512;
+    public static final int MASTER_MAX_OUTER_VOLUME_MIN = 64;
+    public static final int MASTER_MAX_OUTER_VOLUME_LIMIT = 134_217_728;
+    public static final int MASTER_MAX_INNER_VOLUME_MIN = 8;
+    public static final int MASTER_MAX_INNER_VOLUME_LIMIT = 67_108_864;
+    public static final int HIGH_MEMORY_VOLUME_WARN = 33_554_432;
+
     public static class Common {
         public final ModConfigSpec.IntValue maxOuterVolume;
         public final ModConfigSpec.IntValue maxInnerVolume;
@@ -114,24 +126,24 @@ public class SmartBuilderConfig {
                     .push("general");
 
             maxOuterVolume = builder
-                    .comment("Maximum allowed volume (blocks) for the outer context selection box (Standard Wand)")
-                    .defineInRange("maxOuterVolume", 262144, 64, 2097152);
+                    .comment("Maximum allowed volume (blocks) for the outer context selection box (Standard Wand, max " + MAX_OUTER_VOLUME_LIMIT + " = 256^3)")
+                    .defineInRange("maxOuterVolume", 262144, MAX_OUTER_VOLUME_MIN, MAX_OUTER_VOLUME_LIMIT);
 
             maxInnerVolume = builder
-                    .comment("Maximum allowed volume (blocks) for the inner build selection box (Standard Wand)")
-                    .defineInRange("maxInnerVolume", 65536, 8, 524288);
+                    .comment("Maximum allowed volume (blocks) for the inner build selection box (Standard Wand, max " + MAX_INNER_VOLUME_LIMIT + ")")
+                    .defineInRange("maxInnerVolume", 65536, MAX_INNER_VOLUME_MIN, MAX_INNER_VOLUME_LIMIT);
 
             masterMachineMaxFaceRange = builder
-                    .comment("Maximum outward expansion distance (blocks) per face for the Master Architect Machine (range 8-512)")
-                    .defineInRange("masterMachineMaxFaceRange", 128, 8, 512);
+                    .comment("Maximum outward expansion distance (blocks) per face for the Master Architect Machine (range " + MASTER_MAX_FACE_RANGE_MIN + "-" + MASTER_MAX_FACE_RANGE_LIMIT + ")")
+                    .defineInRange("masterMachineMaxFaceRange", 128, MASTER_MAX_FACE_RANGE_MIN, MASTER_MAX_FACE_RANGE_LIMIT);
 
             masterMaxOuterVolume = builder
-                    .comment("Maximum allowed volume (blocks) for the outer context box (Master Architect Machine)")
-                    .defineInRange("masterMaxOuterVolume", 1048576, 64, 16777216);
+                    .comment("Maximum allowed volume (blocks) for the outer context box (Master Architect Machine, max " + MASTER_MAX_OUTER_VOLUME_LIMIT + " = 512^3)")
+                    .defineInRange("masterMaxOuterVolume", 1048576, MASTER_MAX_OUTER_VOLUME_MIN, MASTER_MAX_OUTER_VOLUME_LIMIT);
 
             masterMaxInnerVolume = builder
-                    .comment("Maximum allowed volume (blocks) for the inner build box (Master Architect Machine)")
-                    .defineInRange("masterMaxInnerVolume", 524288, 8, 16777216);
+                    .comment("Maximum allowed volume (blocks) for the inner build box (Master Architect Machine, max " + MASTER_MAX_INNER_VOLUME_LIMIT + ")")
+                    .defineInRange("masterMaxInnerVolume", 524288, MASTER_MAX_INNER_VOLUME_MIN, MASTER_MAX_INNER_VOLUME_LIMIT);
 
             cannonTicksPerBlock = builder
                     .comment("How many game ticks between each block fired by the Standard Blueprint Cannon (20 ticks = 1 second)")
