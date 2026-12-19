@@ -8,10 +8,14 @@ import com.smartbuilder.ai.SmartBuilderDebugLog;
 import com.smartbuilder.ai.VoxelScriptEngine;
 import com.smartbuilder.ai.VoxelTableEditor;
 import com.smartbuilder.ai.WorldContextExtractor;
+import com.smartbuilder.ai.master.AgentBudgetTracker;
+import com.smartbuilder.ai.master.MasterArchitectOrchestrator;
 import com.smartbuilder.ai.master.MasterProjectArchive;
+import com.smartbuilder.ai.master.TerrainSnapshot;
 import com.smartbuilder.ai.master.WorldReference;
 import com.smartbuilder.ai.master.PonderCaptureCoordinator;
 import com.smartbuilder.ai.master.ReviewView;
+import com.smartbuilder.config.SmartBuilderConfig;
 import com.smartbuilder.data.SelectionBox;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
@@ -99,6 +103,11 @@ public class PonderSessionState {
     private MasterArchitectAgent.ActiveTask activeMasterTask = null;
     @Nullable
     private String activeMasterTaskId = null;
+    private volatile @Nullable String pendingLocalAgentRequest = null;
+    private volatile @Nullable String pendingLocalAgentImage = null;
+    private volatile @Nullable MasterArchitectOrchestrator mcpOrchestrator = null;
+    private volatile @Nullable String activeMcpTaskId = null;
+    private boolean mcpUndoPushedForTurn = false;
     private long masterRunGeneration;
     private long voxelRevision;
     public String activeModuleStatus = "";
@@ -263,6 +272,218 @@ public class PonderSessionState {
         return activeSession;
     }
 
+    public static @Nullable PonderSessionState getActiveSession() {
+        return activeSession;
+    }
+
+    public boolean hasActiveWorld() {
+        return sessionLevel != null && Minecraft.getInstance().level == sessionLevel;
+    }
+
+    @Nullable
+    public String pendingLocalAgentRequest() {
+        return pendingLocalAgentRequest;
+    }
+
+    @Nullable
+    public String pendingLocalAgentImage() {
+        return pendingLocalAgentImage;
+    }
+
+    public void submitLocalAgentBrief(String prompt, @Nullable String screenshotBase64) {
+        String trimmed = prompt == null ? "" : prompt.trim();
+        pendingLocalAgentRequest = trimmed;
+        pendingLocalAgentImage = (screenshotBase64 == null || screenshotBase64.isBlank()) ? null : screenshotBase64;
+        MasterArchitectOrchestrator orch = mcpOrchestrator;
+        if (orch != null) {
+            orch.updateInteractiveRequest(trimmed, pendingLocalAgentImage);
+        }
+        String prefix = pendingLocalAgentImage != null ? "[本地Agent+图] > " : "[本地Agent] > ";
+        chatLog.add(Component.literal(prefix + trimmed).withStyle(ChatFormatting.WHITE));
+        chatLog.add(Component.literal("已提交给本地 Agent (MCP)，请在 Antigravity 中对话开始施工。")
+                .withStyle(ChatFormatting.GREEN));
+        notifyUiRefresh();
+    }
+
+    public synchronized void resetMcpOrchestrator() {
+        MasterArchitectOrchestrator old = mcpOrchestrator;
+        if (old != null) {
+            old.cancel();
+        }
+        mcpOrchestrator = null;
+        activeMcpTaskId = null;
+        mcpUndoPushedForTurn = false;
+    }
+
+    public synchronized MasterArchitectOrchestrator ensureMcpOrchestrator() {
+        if (mcpOrchestrator != null && hasActiveWorld()) {
+            return mcpOrchestrator;
+        }
+        resetMcpOrchestrator();
+        Minecraft mc = Minecraft.getInstance();
+        Level level = sessionLevel;
+        if (level == null || mc.level != level) {
+            throw new IllegalStateException("世界已切换或未进入存档，请重新用建筑杖框选范围。");
+        }
+        final MasterProjectArchive.Snapshot prior = acceptedProject;
+        TerrainSnapshot capturedTerrain;
+        WorldReference capturedRef;
+        try {
+            var captureData = mc.submit(() -> {
+                if (mc.level != level) {
+                    throw new IllegalStateException("世界已切换，请重新框选。");
+                }
+                WorldReference ref = worldReference ? WorldReference.capture(level, outerBox, innerBox) : null;
+                TerrainSnapshot terr = (prior == null || ref != null)
+                        ? TerrainSnapshot.capture(level, innerBox, soloMode)
+                        : prior.terrain();
+                return new Object[]{terr, ref};
+            }).get(5, TimeUnit.SECONDS);
+            capturedTerrain = (TerrainSnapshot) captureData[0];
+            capturedRef = (WorldReference) captureData[1];
+            referenceSnapshot = capturedRef;
+        } catch (Exception e) {
+            throw new IllegalStateException("无法读取游戏内选区地形: " + e.getMessage(), e);
+        }
+
+        String projectId = prior == null ? MasterProjectArchive.newProjectId() : prior.projectId();
+        AgentBudgetTracker.Config budgetCfg = new AgentBudgetTracker.Config(10_000, 100_000_000, 24L * 3600_000L);
+        boolean visualReview = SmartBuilderConfig.CLIENT_SPEC.isLoaded()
+                ? SmartBuilderConfig.CLIENT.masterAgentEnableVisualReview.get()
+                : true;
+        LocalPlayer palettePlayer = mc.player;
+        Set<Block> initialAcquired = Set.of();
+        try {
+            initialAcquired = mc.submit(() -> mc.player != null ? collectAcquiredBlocks(mc.player) : Set.<Block>of())
+                    .completeOnTimeout(Set.of(), 2, TimeUnit.SECONDS).join();
+        } catch (Exception ignored) {
+        }
+        final Set<Block> fallbackAcquired = initialAcquired;
+        MasterArchitectOrchestrator.Options opts = new MasterArchitectOrchestrator.Options(
+                budgetCfg,
+                ModpackBlockMatcher.Scope.ALL_VANILLA,
+                visualReview,
+                8_000L,
+                palettePlayer,
+                FMLPaths.GAMEDIR.get().resolve("smartbuilder").resolve("work"),
+                () -> mc.submit(() -> mc.player == palettePlayer ? collectAcquiredBlocks(palettePlayer) : fallbackAcquired)
+                        .completeOnTimeout(fallbackAcquired, 2, TimeUnit.SECONDS).join()
+        );
+
+        final MasterArchitectOrchestrator[] holder = new MasterArchitectOrchestrator[1];
+        PonderCaptureCoordinator.CaptureGateway gateway = new PonderCaptureCoordinator.CaptureGateway() {
+            @Override
+            public CompletableFuture<PonderCaptureCoordinator.CaptureResult> capture(
+                    String taskId, String moduleId, int candidateVersion,
+                    PonderCaptureCoordinator.CameraPreset preset, SelectionBox worldFocusBox,
+                    @Nullable BlockPos worldTargetAnchor, String anchorFacing,
+                    boolean includeSurroundingTerrain, Map<BlockPos, BlockState> previewInnerBlocks
+            ) {
+                return captureView(taskId, moduleId, candidateVersion, preset, worldFocusBox,
+                        worldTargetAnchor, anchorFacing, includeSurroundingTerrain, previewInnerBlocks,
+                        null, null, null, ReviewView.DEFAULT);
+            }
+
+            @Override
+            public CompletableFuture<PonderCaptureCoordinator.CaptureResult> captureView(
+                    String taskId, String moduleId, int candidateVersion,
+                    PonderCaptureCoordinator.CameraPreset preset, SelectionBox worldFocusBox,
+                    @Nullable BlockPos worldTargetAnchor, String anchorFacing,
+                    boolean includeSurroundingTerrain, Map<BlockPos, BlockState> previewInnerBlocks,
+                    @Nullable Float customYaw, @Nullable Float customPitch, @Nullable Float customZoom, ReviewView view
+            ) {
+                CompletableFuture<PonderCaptureCoordinator.CaptureResult> fut = new CompletableFuture<>();
+                mc.execute(() -> {
+                    if (fut.isDone()) return;
+                    if (!taskId.equals(activeMcpTaskId) || mc.level != sessionLevel) {
+                        fut.complete(new PonderCaptureCoordinator.CaptureResult(
+                                moduleId, candidateVersion, preset, 45f, 28f, 1f, null, "MCP 会话已过期/取消"));
+                        return;
+                    }
+                    String camTag = preset.name()
+                            + (customYaw != null ? String.format(" y=%.0f", customYaw) : "")
+                            + (customPitch != null ? String.format(" p=%.0f", customPitch) : "");
+                    activeModuleStatus = "本地 Agent 取景: " + moduleId + " v" + candidateVersion + " (" + camTag + ")";
+                    pendingAgentCapture = new PonderCaptureCoordinator.CaptureRequest(
+                            taskId, moduleId, candidateVersion, preset, worldFocusBox,
+                            worldTargetAnchor, anchorFacing, includeSurroundingTerrain,
+                            previewInnerBlocks, customYaw, customPitch, customZoom, view, fut
+                    );
+                });
+                return fut;
+            }
+
+            @Override
+            public void publishLivePreview(
+                    String statusLabel,
+                    Map<BlockPos, BlockState> compositeCompiledBlocks,
+                    VoxelScriptEngine.ScriptResult compositeVoxels,
+                    Map<String, BlueprintDslCompiler.PaletteEntry> palette
+            ) {
+                mc.execute(() -> {
+                    if (activeSession != PonderSessionState.this || mc.level != sessionLevel) return;
+                    MasterArchitectOrchestrator current = holder[0];
+                    if (current != null && current != mcpOrchestrator) return;
+                    if (!mcpUndoPushedForTurn) {
+                        pushUndoSnapshot(takeUndoSnapshot());
+                        mcpUndoPushedForTurn = true;
+                    }
+                    activeModuleStatus = statusLabel;
+                    currentShape = compositeVoxels;
+                    currentPalette = new LinkedHashMap<>(palette);
+                    compiledMasterBlocks = new HashMap<>(compositeCompiledBlocks);
+                    whiteboxMode = compositeCompiledBlocks.isEmpty();
+                    if (current != null && current.checkpoint() != null) {
+                        acceptedProject = current.checkpoint();
+                        currentTitle = current.title();
+                    }
+                    voxelRevision++;
+                    notifyUiRefresh();
+                });
+            }
+        };
+
+        MasterArchitectOrchestrator.LlmGateway unusedLlm = (messages, userText, img, cb) ->
+                CompletableFuture.failedFuture(new IllegalStateException("Local MCP mode does not call direct LLM API"));
+
+        MasterArchitectOrchestrator orch = new MasterArchitectOrchestrator(
+                innerBox,
+                capturedTerrain,
+                unusedLlm,
+                gateway,
+                opts,
+                this::handleProgressCallback,
+                projectArchive,
+                prior,
+                projectId,
+                capturedRef
+        );
+        holder[0] = orch;
+        orch.initializeInteractiveSession(pendingLocalAgentRequest, pendingLocalAgentImage);
+        mcpOrchestrator = orch;
+        activeMcpTaskId = orch.taskId();
+        mcpUndoPushedForTurn = false;
+        return orch;
+    }
+
+    public void onMcpBuildFinished(MasterArchitectOrchestrator.ToolStepResult result) {
+        Minecraft.getInstance().execute(() -> {
+            if (activeSession != this || Minecraft.getInstance().level != sessionLevel) return;
+            mcpUndoPushedForTurn = false;
+            currentTitle = result.title();
+            MasterArchitectOrchestrator orch = mcpOrchestrator;
+            if (projectArchive != null && orch != null && orch.checkpoint() != null) {
+                showProject(orch.checkpoint());
+            }
+            activeModuleStatus = "";
+            String msg = "本地 Agent 构建完成：「" + result.title() + "」(" + result.totalBlocks() + " 格方块)";
+            chatLog.add(Component.literal(msg).withStyle(ChatFormatting.GREEN));
+            notifyGameChat(msg, ChatFormatting.GREEN);
+            playCompletionDing();
+            notifyUiRefresh();
+        });
+    }
+
     public static void clearActiveSession() {
         PonderSessionState session = activeSession;
         if (session == null) {
@@ -273,6 +494,7 @@ public class PonderSessionState {
         session.pendingTurn = null;
         session.aiClient.cancelRequests();
         session.cancelMasterRun();
+        session.resetMcpOrchestrator();
         session.isThinking = false;
         session.loadingProject = false;
         session.lastLineWasStream = false;
@@ -480,6 +702,7 @@ public class PonderSessionState {
                 ? (screenshotBase64 != null ? "[大师+图] > " : "[大师] > ")
                 : (screenshotBase64 != null ? "[造型+图] > " : "[造型] > ");
         pendingTurn = takeUndoSnapshot();
+        resetMcpOrchestrator();
         lastLineWasStream = false;
         chatLog.add(Component.literal(prefix + prompt).withStyle(ChatFormatting.WHITE));
         isThinking = true;
@@ -835,6 +1058,7 @@ public class PonderSessionState {
             restoreLocal(snap);
         }
         undoStack.pop();
+        resetMcpOrchestrator();
         whiteboxMode = snap.whiteboxMode();
         aiClient.rollbackHistoryTo(snap.aiHistorySize());
         chatLog.add(Component.translatable("screen.smartbuilder.ponder.undone").withStyle(ChatFormatting.YELLOW));
@@ -864,6 +1088,7 @@ public class PonderSessionState {
         voxelRevision++;
         retireOrdinaryClient();
         cancelMasterRun();
+        resetMcpOrchestrator();
         isThinking = false;
         lastLineWasStream = false;
         activeModuleStatus = "";
@@ -901,6 +1126,7 @@ public class PonderSessionState {
             try {
                 if (error != null) throw new IOException("无法读取上一轮", error);
                 projectArchive.moveHead(head, previous == null ? null : previous.checkpoint());
+                resetMcpOrchestrator();
                 showProject(previous);
                 chatLog.add(Component.translatable("screen.smartbuilder.ponder.undone").withStyle(ChatFormatting.YELLOW));
             } catch (IOException e) {
@@ -936,6 +1162,7 @@ public class PonderSessionState {
         voxelRevision++;
         var running = activeMasterTask;
         cancelMasterRun();
+        resetMcpOrchestrator();
         isThinking = false;
         lastLineWasStream = false;
         activeModuleStatus = "";

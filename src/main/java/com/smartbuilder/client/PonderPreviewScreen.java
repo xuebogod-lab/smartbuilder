@@ -6,6 +6,7 @@ import com.smartbuilder.ai.SceneBlockConnections;
 import com.smartbuilder.ai.LitematicExporter;
 import com.smartbuilder.ai.ModpackBlockMatcher;
 import com.smartbuilder.ai.OpenAiArchitectClient;
+import com.smartbuilder.ai.mcp.LocalMcpServer;
 import com.smartbuilder.ai.SmartBuilderDebugLog;
 import com.smartbuilder.config.SmartBuilderConfig;
 import com.smartbuilder.data.BlueprintData;
@@ -107,6 +108,10 @@ public class PonderPreviewScreen extends DraftInputScreen {
     private Button modelDropdownButton;
     private EditBox reasoningInput;
     private Button reasoningDropdownButton;
+    private Button modeToggleButton;
+    private EditBox mcpPortInput;
+    private Button copyMcpConfigButton;
+    private boolean pendingLocalMcpMode = false;
     private Button saveSettingsButton;
 
     private SettingsDropdown activeDropdown = SettingsDropdown.NONE;
@@ -468,6 +473,13 @@ public class PonderPreviewScreen extends DraftInputScreen {
                 Component.translatable("screen.smartbuilder.ponder.api_settings"),
                 b -> {
                     showingSettings = !showingSettings;
+                    if (showingSettings) {
+                        pendingLocalMcpMode = SmartBuilderConfig.CLIENT_SPEC.isLoaded()
+                                && SmartBuilderConfig.CLIENT.localMcpMode.get();
+                        if (mcpPortInput != null && SmartBuilderConfig.CLIENT_SPEC.isLoaded()) {
+                            mcpPortInput.setValue(Integer.toString(SmartBuilderConfig.CLIENT.localMcpPort.get()));
+                        }
+                    }
                     updatePanelVisibility();
                 }).bounds(panelX + panelW - 6 - apiBtnW, panelY + 5, apiBtnW, 18).build());
 
@@ -521,18 +533,52 @@ public class PonderPreviewScreen extends DraftInputScreen {
                 promptHint, Integer.MAX_VALUE, "");
         promptInput.setHint(Component.literal(font.plainSubstrByWidth(promptHint.getString(), Math.max(0, promptInput.getWidth() - 10))));
 
-        // API Settings inputs (compact layout + provider model fetcher + editable combo-boxes)
+        // API / Local Agent (MCP) Settings inputs
         int sx = panelX + 8;
         int sw = panelW - 16;
         int sy = panelY + 26;
         int dropBtnW = 20;
         int comboW = Math.max(40, sw - dropBtnW - 2);
 
-        endpointInput = inputBox(endpointInput, sx, sy + 10, sw, 16,
+        pendingLocalMcpMode = SmartBuilderConfig.CLIENT_SPEC.isLoaded()
+                && SmartBuilderConfig.CLIENT.localMcpMode.get();
+
+        modeToggleButton = addRenderableWidget(Button.builder(
+                modeToggleBtnLabel(),
+                b -> {
+                    pendingLocalMcpMode = !pendingLocalMcpMode;
+                    activeDropdown = SettingsDropdown.NONE;
+                    modelsStatusText = "";
+                    modeToggleButton.setMessage(modeToggleBtnLabel());
+                    updatePanelVisibility();
+                }
+        ).bounds(sx, sy, sw, 18).build());
+
+        mcpPortInput = inputBox(mcpPortInput, sx, sy + 38, sw, 18,
+                Component.translatable("screen.smartbuilder.ponder.label_mcp_port"), 8,
+                Integer.toString(SmartBuilderConfig.CLIENT_SPEC.isLoaded() ? SmartBuilderConfig.CLIENT.localMcpPort.get() : 25585));
+
+        copyMcpConfigButton = addRenderableWidget(Button.builder(
+                Component.translatable("screen.smartbuilder.ponder.copy_mcp_config"),
+                b -> {
+                    int port = parseMcpPort(mcpPortInput.getValue());
+                    String token = SmartBuilderConfig.CLIENT_SPEC.isLoaded() ? SmartBuilderConfig.CLIENT.localMcpToken.get() : "";
+                    String snippet = LocalMcpServer.buildClientConfigSnippet(port, token);
+                    if (minecraft != null) {
+                        minecraft.keyboardHandler.setClipboard(snippet);
+                    }
+                    modelsStatusText = Component.translatable("screen.smartbuilder.ponder.mcp_config_copied").getString();
+                    modelsStatusColor = 0xFF7CE8A4;
+                    session.chatLog.add(Component.translatable("screen.smartbuilder.ponder.mcp_config_copied")
+                            .withStyle(ChatFormatting.GREEN));
+                }
+        ).bounds(sx, sy + 86, sw, 18).build());
+
+        endpointInput = inputBox(endpointInput, sx, sy + 31, sw, 16,
                 Component.translatable("screen.smartbuilder.ponder.label_endpoint"), 256, SmartBuilderConfig.CLIENT.apiEndpoint.get());
         endpointInput.setHint(Component.translatable("screen.smartbuilder.ponder.hint_endpoint"));
 
-        apiKeyInput = inputBox(apiKeyInput, sx, sy + 40, sw, 16,
+        apiKeyInput = inputBox(apiKeyInput, sx, sy + 60, sw, 16,
                 Component.translatable("screen.smartbuilder.ponder.label_apikey"), 256, SmartBuilderConfig.CLIENT.apiKey.get());
         apiKeyInput.setHint(Component.translatable("screen.smartbuilder.ponder.hint_apikey"));
 
@@ -546,9 +592,9 @@ public class PonderPreviewScreen extends DraftInputScreen {
         fetchModelsButton = addRenderableWidget(Button.builder(
                 fetchModelsBtnLabel(),
                 b -> triggerFetchProviderModels(false)
-        ).bounds(sx, sy + 60, sw, 17).build());
+        ).bounds(sx, sy + 79, sw, 17).build());
 
-        modelInput = inputBox(modelInput, sx, sy + 91, comboW, 16,
+        modelInput = inputBox(modelInput, sx, sy + 109, comboW, 16,
                 Component.translatable("screen.smartbuilder.ponder.label_model"), 128, SmartBuilderConfig.CLIENT.modelName.get());
         modelInput.setHint(Component.translatable("screen.smartbuilder.ponder.hint_model"));
         modelInput.setResponder(v -> {
@@ -561,32 +607,46 @@ public class PonderPreviewScreen extends DraftInputScreen {
         modelDropdownButton = addRenderableWidget(Button.builder(
                 Component.literal("▾"),
                 b -> toggleSettingsDropdown(SettingsDropdown.MODEL)
-        ).bounds(sx + comboW + 2, sy + 91, dropBtnW, 16).build());
+        ).bounds(sx + comboW + 2, sy + 109, dropBtnW, 16).build());
 
-        reasoningInput = inputBox(reasoningInput, sx, sy + 121, comboW, 16,
+        reasoningInput = inputBox(reasoningInput, sx, sy + 138, comboW, 16,
                 Component.translatable("screen.smartbuilder.ponder.label_reasoning"), 64, SmartBuilderConfig.CLIENT.reasoningEffort.get());
         reasoningInput.setHint(Component.translatable("screen.smartbuilder.ponder.hint_reasoning"));
 
         reasoningDropdownButton = addRenderableWidget(Button.builder(
                 Component.literal("▾"),
                 b -> toggleSettingsDropdown(SettingsDropdown.REASONING)
-        ).bounds(sx + comboW + 2, sy + 121, dropBtnW, 16).build());
+        ).bounds(sx + comboW + 2, sy + 138, dropBtnW, 16).build());
 
         saveSettingsButton = addRenderableWidget(Button.builder(
                 Component.translatable("screen.smartbuilder.ponder.save_settings"),
                 b -> {
+                    int mcpPort = parseMcpPort(mcpPortInput.getValue());
+                    SmartBuilderConfig.CLIENT.localMcpMode.set(pendingLocalMcpMode);
+                    SmartBuilderConfig.CLIENT.localMcpPort.set(mcpPort);
                     SmartBuilderConfig.CLIENT.apiEndpoint.set(endpointInput.getValue().trim());
                     SmartBuilderConfig.CLIENT.apiKey.set(apiKeyInput.getValue().trim());
                     SmartBuilderConfig.CLIENT.modelName.set(modelInput.getValue().trim());
                     SmartBuilderConfig.CLIENT.reasoningEffort.set(reasoningInput.getValue().trim());
                     SmartBuilderConfig.CLIENT_SPEC.save();
-                    session.chatLog.add(Component.translatable("screen.smartbuilder.ponder.settings_saved")
-                            .withStyle(ChatFormatting.GREEN));
+                    LocalMcpServer.syncWithConfig();
+                    if (pendingLocalMcpMode) {
+                        if (LocalMcpServer.isRunning()) {
+                            session.chatLog.add(Component.translatable("screen.smartbuilder.ponder.mcp_status_running",
+                                    LocalMcpServer.getActivePort()).withStyle(ChatFormatting.GREEN));
+                        } else {
+                            session.chatLog.add(Component.translatable("screen.smartbuilder.ponder.mcp_status_error",
+                                    LocalMcpServer.getLastError()).withStyle(ChatFormatting.RED));
+                        }
+                    } else {
+                        session.chatLog.add(Component.translatable("screen.smartbuilder.ponder.settings_saved")
+                                .withStyle(ChatFormatting.GREEN));
+                    }
                     activeDropdown = SettingsDropdown.NONE;
                     showingSettings = false;
                     updatePanelVisibility();
                 }
-        ).bounds(sx, sy + 154, sw, 18).build());
+        ).bounds(sx, sy + 169, sw, 18).build());
 
         updatePanelVisibility();
         updateActionButtonsActive();
@@ -600,10 +660,24 @@ public class PonderPreviewScreen extends DraftInputScreen {
     }
 
     private void updatePanelVisibility() {
+        boolean mcpActive = SmartBuilderConfig.CLIENT_SPEC.isLoaded() && SmartBuilderConfig.CLIENT.localMcpMode.get();
         promptInput.visible = !showingSettings;
         sendShapeButton.visible = !showingSettings;
         if (paintButton != null) {
-            paintButton.visible = !showingSettings && !session.masterMode;
+            paintButton.visible = !showingSettings && !session.masterMode && !mcpActive;
+        }
+        if (mcpActive) {
+            sendShapeButton.setMessage(Component.translatable("screen.smartbuilder.ponder.mcp_send"));
+            Component mcpHint = Component.translatable("screen.smartbuilder.ponder.mcp_prompt_hint");
+            promptInput.setHint(Component.literal(font.plainSubstrByWidth(mcpHint.getString(), Math.max(0, promptInput.getWidth() - 10))));
+        } else {
+            sendShapeButton.setMessage(Component.translatable(session.masterMode
+                    ? "screen.smartbuilder.ponder.master_send"
+                    : "screen.smartbuilder.ponder.send_shape"));
+            Component apiHint = Component.translatable(session.masterMode
+                    ? "screen.smartbuilder.ponder.master_prompt_hint"
+                    : "screen.smartbuilder.ponder.prompt_hint");
+            promptInput.setHint(Component.literal(font.plainSubstrByWidth(apiHint.getString(), Math.max(0, promptInput.getWidth() - 10))));
         }
         captureButton.visible = !showingSettings;
         createBlueprintButton.visible = !showingSettings;
@@ -614,22 +688,50 @@ public class PonderPreviewScreen extends DraftInputScreen {
             renderToggleButton.visible = !showingSettings;
         }
 
-        endpointInput.visible = showingSettings;
-        apiKeyInput.visible = showingSettings;
-        fetchModelsButton.visible = showingSettings;
-        modelInput.visible = showingSettings;
-        modelDropdownButton.visible = showingSettings;
-        reasoningInput.visible = showingSettings;
-        reasoningDropdownButton.visible = showingSettings;
+        boolean showApiFields = showingSettings && !pendingLocalMcpMode;
+        boolean showMcpFields = showingSettings && pendingLocalMcpMode;
+
+        if (modeToggleButton != null) {
+            modeToggleButton.visible = showingSettings;
+            modeToggleButton.setMessage(modeToggleBtnLabel());
+        }
+        if (mcpPortInput != null) mcpPortInput.visible = showMcpFields;
+        if (copyMcpConfigButton != null) copyMcpConfigButton.visible = showMcpFields;
+
+        endpointInput.visible = showApiFields;
+        apiKeyInput.visible = showApiFields;
+        fetchModelsButton.visible = showApiFields;
+        modelInput.visible = showApiFields;
+        modelDropdownButton.visible = showApiFields;
+        reasoningInput.visible = showApiFields;
+        reasoningDropdownButton.visible = showApiFields;
         saveSettingsButton.visible = showingSettings;
-        if (!showingSettings) {
+        if (!showApiFields) {
             activeDropdown = SettingsDropdown.NONE;
         }
         updateDropdownButtonArrows();
 
         settingsToggleButton.setMessage(showingSettings
                 ? Component.translatable("screen.smartbuilder.ponder.back_chat")
-                : Component.translatable("screen.smartbuilder.ponder.api_settings"));
+                : Component.translatable(mcpActive
+                        ? "screen.smartbuilder.ponder.mcp_settings"
+                        : "screen.smartbuilder.ponder.api_settings"));
+    }
+
+    private Component modeToggleBtnLabel() {
+        return Component.translatable(pendingLocalMcpMode
+                ? "screen.smartbuilder.ponder.mode_mcp"
+                : "screen.smartbuilder.ponder.mode_api");
+    }
+
+    private static int parseMcpPort(@Nullable String raw) {
+        if (raw == null || raw.isBlank()) return 25585;
+        try {
+            int p = Integer.parseInt(raw.trim());
+            return Math.max(1024, Math.min(65535, p));
+        } catch (NumberFormatException ignored) {
+            return 25585;
+        }
     }
 
     private Component fetchModelsBtnLabel() {
@@ -867,6 +969,11 @@ public class PonderPreviewScreen extends DraftInputScreen {
         promptInput.setValue("");
         chatScrollLines = 0;
         String screenshotToSend = consumeScreenshot();
+        if (SmartBuilderConfig.CLIENT_SPEC.isLoaded() && SmartBuilderConfig.CLIENT.localMcpMode.get()) {
+            LocalMcpServer.syncWithConfig();
+            session.submitLocalAgentBrief(prompt, screenshotToSend);
+            return;
+        }
         session.startShapeRequest(prompt, screenshotToSend);
     }
 
@@ -1162,18 +1269,41 @@ public class PonderPreviewScreen extends DraftInputScreen {
 
         graphics.drawString(this.font, Component.translatable("screen.smartbuilder.ponder.settings_panel_title"),
                 sx, panelY + 9, 0xFFF5D76E, false);
+        if (pendingLocalMcpMode) {
+            graphics.drawString(this.font, Component.translatable("screen.smartbuilder.ponder.label_mcp_port"),
+                    sx, sy + 26, 0xFFE2ECF8, false);
+            Component statusComp;
+            int statusCol;
+            if (LocalMcpServer.isRunning()) {
+                statusComp = Component.translatable("screen.smartbuilder.ponder.mcp_status_running", LocalMcpServer.getActivePort());
+                statusCol = 0xFF7CE8A4;
+            } else if (!LocalMcpServer.getLastError().isEmpty()) {
+                statusComp = Component.translatable("screen.smartbuilder.ponder.mcp_status_error", LocalMcpServer.getLastError());
+                statusCol = 0xFFFF7777;
+            } else {
+                statusComp = Component.translatable("screen.smartbuilder.ponder.mcp_status_stopped");
+                statusCol = 0xFFFFD773;
+            }
+            graphics.drawString(this.font, this.font.plainSubstrByWidth(statusComp.getString(), sw),
+                    sx, sy + 64, statusCol, false);
+            if (modelsStatusText != null && !modelsStatusText.isEmpty()) {
+                graphics.drawString(this.font, this.font.plainSubstrByWidth(modelsStatusText, sw),
+                        sx, sy + 112, modelsStatusColor, false);
+            }
+            return;
+        }
         graphics.drawString(this.font, Component.translatable("screen.smartbuilder.ponder.label_endpoint"),
-                sx, sy, 0xFFE2ECF8, false);
+                sx, sy + 21, 0xFFE2ECF8, false);
         graphics.drawString(this.font, Component.translatable("screen.smartbuilder.ponder.label_apikey"),
-                sx, sy + 30, 0xFFE2ECF8, false);
+                sx, sy + 50, 0xFFE2ECF8, false);
         graphics.drawString(this.font, Component.translatable("screen.smartbuilder.ponder.label_model"),
-                sx, sy + 81, 0xFFE2ECF8, false);
+                sx, sy + 99, 0xFFE2ECF8, false);
         graphics.drawString(this.font, Component.translatable("screen.smartbuilder.ponder.label_reasoning"),
-                sx, sy + 111, 0xFFE2ECF8, false);
+                sx, sy + 128, 0xFFE2ECF8, false);
 
         if (modelsStatusText != null && !modelsStatusText.isEmpty()) {
             String clipped = this.font.plainSubstrByWidth(modelsStatusText, sw);
-            graphics.drawString(this.font, clipped, sx, sy + 141, modelsStatusColor, false);
+            graphics.drawString(this.font, clipped, sx, sy + 157, modelsStatusColor, false);
         }
     }
 

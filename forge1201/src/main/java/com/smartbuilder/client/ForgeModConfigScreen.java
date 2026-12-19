@@ -185,6 +185,8 @@ public final class ForgeModConfigScreen extends Screen {
         clientRows.add(new IntRow("masterAgentTaskTimeoutSeconds", c.masterAgentTaskTimeoutSeconds, cs, 30, 3600, 1200));
         clientRows.add(new BoolRow("masterAgentEnableVisualReview", c.masterAgentEnableVisualReview, cs, true));
         clientRows.add(new BoolRow("preferResponsesApi", c.preferResponsesApi, cs, true));
+        clientRows.add(new BoolRow("localMcpMode", c.localMcpMode, cs, false));
+        clientRows.add(new IntRow("localMcpPort", c.localMcpPort, cs, 1024, 65535, 25585));
 
         var g = SmartBuilderConfig.COMMON;
         var gs = SmartBuilderConfig.COMMON_SPEC;
@@ -335,6 +337,7 @@ public final class ForgeModConfigScreen extends Screen {
         if (SmartBuilderConfig.CLIENT_SPEC.isLoaded()) {
             for (Row row : clientRows) row.apply();
             SmartBuilderConfig.CLIENT_SPEC.save();
+            com.smartbuilder.ai.mcp.LocalMcpServer.syncWithConfig();
         }
         if (SmartBuilderConfig.COMMON_SPEC.isLoaded()) {
             for (Row row : commonRows) row.apply();

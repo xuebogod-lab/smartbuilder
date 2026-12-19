@@ -70,6 +70,18 @@ public final class MasterArchitectOrchestrator {
 
     public record CameraFocus(BlockPos localCenter, int radius) {}
 
+    public record ToolStepResult(
+            boolean ok,
+            boolean finished,
+            String receipt,
+            String playerStatus,
+            @Nullable String imageBase64,
+            int sceneVersion,
+            List<String> acceptedSteps,
+            int totalBlocks,
+            String title
+    ) {}
+
     public record MasterRunResult(
             String taskId,
             String title,
@@ -134,6 +146,9 @@ public final class MasterArchitectOrchestrator {
     private int lastReportedPlanVersion = -1;
     private int lastReportedSceneVersion = -1;
     private String lastReportedLibrariesSignature = "";
+    private int interactiveTurn = 0;
+    private String cachedSiteSummary = "";
+    private boolean interactiveInitialized = false;
     private boolean stoppedEarly = false;
     private String earlyStopReason = "";
 
@@ -207,9 +222,215 @@ public final class MasterArchitectOrchestrator {
     }
 
     public String taskId() { return taskId; }
+    public String projectId() { return projectId; }
+    public SelectionBox innerBox() { return innerBox; }
+    public int sceneVersion() { return sceneVersion; }
+    public List<String> acceptedSteps() { return List.copyOf(acceptedOrder); }
+    public String title() { return currentPlan.title(); }
+    public boolean hasWorldReference() { return world != null; }
+    public boolean hasReferenceImage() { return referenceImage != null; }
+    public String currentRequest() { return currentRequest == null ? "" : currentRequest; }
     @Nullable public MasterProjectArchive.Snapshot checkpoint() { return checkpoint; }
     public AgentBudgetTracker budget() { return budget; }
     public LayeredVoxelStore store() { return store; }
+
+    public synchronized void initializeInteractiveSession(@Nullable String initialRequest, @Nullable String initialScreenshotBase64) {
+        if (initialRequest != null && !initialRequest.isBlank()) {
+            currentRequest = initialRequest.trim();
+            if (originalBrief == null || originalBrief.isBlank()) originalBrief = currentRequest;
+            workspace.write("request.txt", currentRequest);
+        } else if (currentRequest == null || currentRequest.isBlank()) {
+            currentRequest = originalBrief == null || originalBrief.isBlank()
+                    ? "Interactive local Agent session" : originalBrief;
+        }
+        if (originalBrief == null || originalBrief.isBlank()) {
+            originalBrief = currentRequest;
+        }
+        if (initialScreenshotBase64 != null && !initialScreenshotBase64.isBlank()) {
+            referenceImage = initialScreenshotBase64;
+        }
+        cachedSiteSummary = terrain.summarizeRegionJson(0, 0, innerBox.sizeX() - 1, innerBox.sizeZ() - 1, 10)
+                + (world != null ? world.summary() : "");
+        interactiveInitialized = true;
+    }
+
+    public synchronized void updateInteractiveRequest(String request, @Nullable String screenshotBase64) {
+        if (request != null && !request.isBlank()) {
+            currentRequest = request.trim();
+            if (originalBrief == null || originalBrief.isBlank()) originalBrief = currentRequest;
+            workspace.write("request.txt", currentRequest);
+        }
+        if (screenshotBase64 != null && !screenshotBase64.isBlank()) {
+            referenceImage = screenshotBase64;
+        }
+    }
+
+    public synchronized String interactiveGuide() {
+        return buildDecisionPrompt();
+    }
+
+    public synchronized String interactiveSiteSummary() {
+        if (!interactiveInitialized || cachedSiteSummary.isEmpty()) {
+            cachedSiteSummary = terrain.summarizeRegionJson(0, 0, innerBox.sizeX() - 1, innerBox.sizeZ() - 1, 10)
+                    + (world != null ? world.summary() : "");
+            interactiveInitialized = true;
+        }
+        return cachedSiteSummary;
+    }
+
+    public synchronized String interactiveSceneSummary() {
+        String draftsJson = AgentWorkspace.json(drafts.values().stream().map(draft -> Map.of(
+                "id", draft.layer().moduleId(), "version", draft.layer().version(),
+                "purpose", draft.spec().purpose(), "blocks", draft.layer().voxels().size())).toList());
+        return "TASK ID: " + taskId
+                + "\nPROJECT CONVERSATION: " + projectId
+                + "\nSELECTION BOUNDS (local 0..size-1): SX=" + innerBox.sizeX()
+                + " SY=" + innerBox.sizeY() + " SZ=" + innerBox.sizeZ()
+                + "\nWORLD REFERENCE MODE: " + (world != null)
+                + "\nPLAYER REFERENCE IMAGE AVAILABLE: " + (referenceImage != null)
+                + "\nCURRENT REQUEST: " + currentRequest()
+                + "\nORIGINAL BRIEF: " + abbreviated(originalBrief == null ? "" : originalBrief, 1500)
+                + "\nCURRENT PLAN:\n" + AgentWorkspace.json(currentPlan)
+                + "\nLAYOUT NOTES: " + layoutNotes
+                + "\nACCEPTED SCENE (version " + sceneVersion + "):\n" + sceneReceipt()
+                + "\nUNACCEPTED DRAFTS: " + draftsJson
+                + "\nPENDING FIXES: " + AgentWorkspace.json(pendingReasons)
+                + "\nSHARED JS LIBRARIES: " + workshop.libraries.keySet() + " imports: " + workshop.imports
+                + "\nDEFAULT MATERIAL SCOPE: " + options.paletteScope()
+                + "\nPROJECT FILE TOOLS AVAILABLE: " + (archive != null);
+    }
+
+    public synchronized ToolStepResult executeInteractiveAction(JsonObject rawAction) {
+        if (!interactiveInitialized) {
+            initializeInteractiveSession(currentRequest, referenceImage);
+        }
+        JsonObject action = rawAction == null ? new JsonObject() : rawAction.deepCopy();
+        nextImage = null;
+        nextOverview = false;
+        String tool = text(action, "action", "");
+        if ("build".equals(tool) || "revise".equals(tool) || "repaint".equals(tool)
+                || "edit_scene".equals(tool) || "restore_version".equals(tool)) {
+            interactiveTurn++;
+        }
+        int turn = Math.max(1, interactiveTurn);
+        boolean ok = true;
+        boolean finished = false;
+        String receipt;
+        String playerStatus;
+        try {
+            if (!Set.of("build", "revise", "repaint", "terrain", "inspect", "view", "list_files", "read_file", "finish",
+                    "write_library", "read_script", "find_materials", "survey", "world", "batch", "edit_scene",
+                    "projection", "reference", "versions", "compare_version", "restore_version").contains(tool)) {
+                throw new IllegalArgumentException("Unknown tool: " + tool);
+            }
+            if (action.has("plan") && action.get("plan").isJsonObject()) {
+                applyPlanUpdate(action.getAsJsonObject("plan"));
+            }
+            if ("finish".equals(tool)) {
+                if (acceptedOrder.isEmpty() && drafts.isEmpty()) throw new IllegalArgumentException("No construction yet.");
+                boolean wantPanorama = Boolean.TRUE.equals(booleanValue(action, "panorama"));
+                if (wantPanorama && options.enableVisualReview() && !acceptedOrder.isEmpty()) {
+                    receipt = captureScene("", PonderCaptureCoordinator.CameraPreset.FULL_PANORAMA,
+                            null, null, null, null, true, false, ReviewView.DEFAULT);
+                    playerStatus = "已拍摄完成全景供检查。";
+                } else {
+                    String remaining = text(action, "remaining", "");
+                    boolean partial = Boolean.TRUE.equals(booleanValue(action, "partial"));
+                    if (!partial && remaining.isBlank() && !drafts.containsKey("architect")
+                            && pendingReasons.size() == 1) pendingReasons.remove("architect");
+                    if ((!pendingReasons.isEmpty() || !remaining.isBlank()) && !partial) {
+                        throw new IllegalArgumentException("Pending work exists. Resolve it, or explicitly finish with partial=true and a reason.");
+                    }
+                    if (!remaining.isBlank()) pendingReasons.put("architect", remaining);
+                    if (partial && pendingReasons.isEmpty()) throw new IllegalArgumentException("Describe the unfinished work in remaining.");
+                    unresolvedFinish = partial;
+                    String finalSummary = text(action, "summary", currentPlan.summary());
+                    if (sceneVersion > startingVersion || pendingReasons.isEmpty() || !drafts.isEmpty()) {
+                        saveProject(null, finalSummary, true);
+                    }
+                    workspace.write("turn-%03d-result.txt".formatted(turn), "finish: " + finalSummary);
+                    MasterRunResult finalRes = buildFinalResult(currentPlan.title(), buildSummaryText(finalSummary));
+                    finished = true;
+                    receipt = "Finished: " + finalSummary + "\nAccepted steps (" + finalRes.acceptedModuleIds().size()
+                            + "): " + finalRes.acceptedModuleIds() + "\nTotal compiled blocks: " + finalRes.compiledBlocks().size();
+                    playerStatus = "本地 Agent 已完成构建：" + currentPlan.title();
+                }
+            } else if ("edit_scene".equals(tool)) {
+                receipt = editScene(action, turn);
+                playerStatus = "本地 Agent 已合并关联建筑修改，正在更新预览。";
+            } else if ("build".equals(tool) || "revise".equals(tool) || "repaint".equals(tool) || "restore_version".equals(tool)) {
+                int priorScene = sceneVersion;
+                receipt = runConstructionTool(action, tool, turn);
+                playerStatus = sceneVersion != priorScene
+                        ? "本地 Agent 已交付步骤（场景 v" + sceneVersion + "）。"
+                        : "本地 Agent 已执行施工工具。";
+            } else {
+                receipt = dispatchNonConstructionTool(action, tool);
+                playerStatus = describeNonConstructionStatus(tool, action, receipt);
+            }
+        } catch (RuntimeException ex) {
+            ok = false;
+            receipt = "Tool rejected: " + abbreviated(ex.getMessage(), 1800);
+            playerStatus = "本地 Agent 指令未执行，已保留原场景：" + abbreviated(ex.getMessage(), 110);
+        }
+        String rawImg = nextImage;
+        boolean overview = nextOverview;
+        nextImage = null;
+        nextOverview = false;
+        String encodedImg = null;
+        if (rawImg != null && !rawImg.isBlank()) {
+            encodedImg = rawImg.equals(referenceImage) ? rawImg : PonderUpload.encode(rawImg, !overview);
+        }
+        workspace.write("mcp-%03d-%s.txt".formatted(turn, tool.isEmpty() ? "unknown" : tool), receipt);
+        report("[本地Agent] " + playerStatus);
+        int totalBlocks = store.compositeCompiledBlocks(false).size();
+        return new ToolStepResult(ok, finished, receipt, playerStatus, encodedImg, sceneVersion,
+                List.copyOf(acceptedOrder), totalBlocks, currentPlan.title());
+    }
+
+    private void applyPlanUpdate(JsonObject rawPlan) {
+        JsonObject planJson = rawPlan.deepCopy();
+        int version = currentPlan.planVersion() + 1;
+        MasterPlan updated = MasterPlan.parse(planJson.toString(), version);
+        currentPlan = new MasterPlan(version, text(planJson, "title", currentPlan.title()),
+                text(planJson, "summary", currentPlan.summary()),
+                text(planJson, "global_style", currentPlan.globalStyle()),
+                planJson.has("shared_part_tags") ? updated.sharedPartTags() : currentPlan.sharedPartTags(), List.of());
+        layoutNotes = text(planJson, "layout", layoutNotes);
+        workspace.write("layout.json", AgentWorkspace.json(Map.of("plan", currentPlan, "layout", layoutNotes)));
+    }
+
+    private String dispatchNonConstructionTool(JsonObject action, String tool) {
+        return switch (tool) {
+            case "write_library" -> {
+                String note = workshop.writeLibrary(action);
+                memory.changed("lib/" + text(action, "name", ""));
+                if (!acceptedOrder.isEmpty()) saveProject(null, note, false);
+                yield note;
+            }
+            case "batch" -> batch(action);
+            case "view" -> views(action);
+            case "projection" -> projection(action);
+            case "reference" -> {
+                if (referenceImage == null) throw new IllegalArgumentException("No reference attached to this request.");
+                nextImage = referenceImage;
+                yield "Attached the original player reference for this request.";
+            }
+            default -> query(action);
+        };
+    }
+
+    private String describeNonConstructionStatus(String tool, JsonObject action, String receipt) {
+        return switch (tool) {
+            case "terrain" -> describeTerrainSurvey(action, receipt);
+            case "inspect" -> "已查看施工步骤「" + actionStepId(action) + "」。";
+            case "projection" -> "已生成方块正投影视图。";
+            case "reference" -> "已重新调取本轮参考图。";
+            case "view" -> nextImage != null ? "已拍摄场景，正在检查。" : "当前视角无法截图。";
+            case "write_library" -> "已保存共享函数库「" + text(action, "name", "") + "」。";
+            default -> queryLabel(action);
+        };
+    }
 
     public void cancelAndRollback() throws IOException {
         cancel();
@@ -359,14 +580,7 @@ public final class MasterArchitectOrchestrator {
                     throw new IllegalArgumentException("Unknown tool: " + tool);
                 }
                 if (action.has("plan")) {
-                    JsonObject planJson = action.getAsJsonObject("plan").deepCopy();
-                    int version = currentPlan.planVersion() + 1;
-                    MasterPlan updated = MasterPlan.parse(planJson.toString(), version);
-                    currentPlan = new MasterPlan(version, text(planJson, "title", currentPlan.title()), text(planJson, "summary", currentPlan.summary()),
-                            text(planJson, "global_style", currentPlan.globalStyle()),
-                            planJson.has("shared_part_tags") ? updated.sharedPartTags() : currentPlan.sharedPartTags(), List.of());
-                    layoutNotes = text(planJson, "layout", layoutNotes);
-                    workspace.write("layout.json", AgentWorkspace.json(Map.of("plan", currentPlan, "layout", layoutNotes)));
+                    applyPlanUpdate(action.getAsJsonObject("plan"));
                 }
                 if ("finish".equals(tool)) {
                     if (acceptedOrder.isEmpty() && drafts.isEmpty()) throw new IllegalArgumentException("No construction yet.");
@@ -407,32 +621,8 @@ public final class MasterArchitectOrchestrator {
                             ? "本步已交付，正在规划下一步。"
                             : "正在根据本步结果规划下一步。";
                 } else {
-                    receipt = switch (tool) {
-                        case "write_library" -> {
-                            String note = workshop.writeLibrary(action);
-                            memory.changed("lib/" + text(action, "name", ""));
-                            if (!acceptedOrder.isEmpty()) saveProject(null, note, false);
-                            yield note;
-                        }
-                        case "batch" -> batch(action);
-                        case "view" -> views(action);
-                        case "projection" -> projection(action);
-                        case "reference" -> {
-                            if (referenceImage == null) throw new IllegalArgumentException("No reference attached to this request.");
-                            nextImage = referenceImage;
-                            yield "Attached the original player reference for this request.";
-                        }
-                        default -> query(action);
-                    };
-                    playerStatus = switch (tool) {
-                        case "terrain" -> describeTerrainSurvey(action, receipt);
-                        case "inspect" -> "已查看施工步骤「" + actionStepId(action) + "」。";
-                        case "projection" -> "已生成方块正投影视图。";
-                        case "reference" -> "已重新调取本轮参考图。";
-                        case "view" -> nextImage != null ? "已拍摄场景，正在检查。" : "当前视角无法截图。";
-                        case "write_library" -> "已保存共享函数库「" + text(action, "name", "") + "」。";
-                        default -> queryLabel(action);
-                    };
+                    receipt = dispatchNonConstructionTool(action, tool);
+                    playerStatus = describeNonConstructionStatus(tool, action, receipt);
                     if (!tool.equals("write_library")) {
                         memory.observed(playerStatus.replaceFirst("。$", ""));
                         playerStatus = memory.status();

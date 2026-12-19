@@ -32,6 +32,9 @@ public class SmartBuilderConfig {
         public final ModConfigSpec.IntValue masterAgentTaskTimeoutSeconds;
         public final ModConfigSpec.BooleanValue masterAgentEnableVisualReview;
         public final ModConfigSpec.BooleanValue preferResponsesApi;
+        public final ModConfigSpec.BooleanValue localMcpMode;
+        public final ModConfigSpec.IntValue localMcpPort;
+        public final ModConfigSpec.ConfigValue<String> localMcpToken;
 
         public Client(ModConfigSpec.Builder builder) {
             builder.comment("SmartBuilder AI Client Settings (OpenAI-compatible Chat Completions API)")
@@ -80,6 +83,18 @@ public class SmartBuilderConfig {
             preferResponsesApi = builder
                     .comment("Prefer OpenAI Responses API (/v1/responses) for GPT-5/GPT-6/o-series models to enable high server-side prompt cache hits (automatically falls back to /v1/chat/completions if unsupported)")
                     .define("preferResponsesApi", true);
+
+            localMcpMode = builder
+                    .comment("Use built-in local MCP server mode instead of direct API calls so desktop agents (Antigravity, Cursor, Claude Code) can build directly using their own quota")
+                    .define("localMcpMode", false);
+
+            localMcpPort = builder
+                    .comment("Loopback port (127.0.0.1) for the built-in local MCP HTTP server (range 1024-65535)")
+                    .defineInRange("localMcpPort", 25585, 1024, 65535);
+
+            localMcpToken = builder
+                    .comment("Optional Bearer token required by the local MCP server (leave empty for loopback-only access without token)")
+                    .define("localMcpToken", "");
 
             builder.pop();
         }

@@ -28,7 +28,10 @@ public class SmartBuilderClient {
         MinecraftForge.EVENT_BUS.addListener(SelectionRenderer::onRenderLevelStage);
         MinecraftForge.EVENT_BUS.addListener(SmartBuilderClient::onLeftClickEmpty);
         MinecraftForge.EVENT_BUS.addListener((net.minecraftforge.event.TickEvent.ClientTickEvent event) -> {
-            if (event.phase == net.minecraftforge.event.TickEvent.Phase.END) com.smartbuilder.client.ClientMaterialLibrary.tick();
+            if (event.phase == net.minecraftforge.event.TickEvent.Phase.END) {
+                com.smartbuilder.client.ClientMaterialLibrary.tick();
+                com.smartbuilder.ai.mcp.LocalMcpServer.tickSyncWithConfig();
+            }
         });
         MinecraftForge.EVENT_BUS.addListener((net.minecraftforge.event.TickEvent.RenderTickEvent event) -> {
             if (event.phase == net.minecraftforge.event.TickEvent.Phase.END) PonderSessionState.processActivePendingCapture();
