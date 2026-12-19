@@ -110,7 +110,7 @@ public class SmartBuilderConfig {
     public static final int MASTER_MAX_OUTER_VOLUME_LIMIT = 134_217_728;
     public static final int MASTER_MAX_INNER_VOLUME_MIN = 8;
     public static final int MASTER_MAX_INNER_VOLUME_LIMIT = 67_108_864;
-    public static final int HIGH_MEMORY_VOLUME_WARN = 33_554_432;
+    public static final int HIGH_MEMORY_VOLUME_WARN = 67_108_864;
 
     public static class Common {
         public final ModConfigSpec.IntValue maxOuterVolume;
