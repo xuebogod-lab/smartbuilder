@@ -390,6 +390,10 @@ public final class RhinoModuleExecutor {
             return siteView == null ? null : siteView.upstreamVoxels().get(pos);
         }
 
+        @Nullable String acceptedOwnerAt(BlockPos pos) {
+            return siteView == null ? null : siteView.ownerAt(pos);
+        }
+
         @Nullable MasterPlan.AnchorSpec upstreamAnchor(String name) {
             return siteView == null ? null : siteView.getAnchor(name);
         }
@@ -613,11 +617,55 @@ public final class RhinoModuleExecutor {
             NativeObject block = new NativeObject();
             block.put("shape", block, voxel.shape().name().toLowerCase(Locale.ROOT));
             block.put("tag", block, voxel.partTag());
+            block.put("stepId", block, c.acceptedOwnerAt(pos));
+            block.put("isAir", block, voxel.shape() == BlockShape.AIR);
             block.put("facing", block, voxel.facing() == null ? null : voxel.facing().getName());
             block.put("axis", block, voxel.axis() == null ? null : voxel.axis().getName());
             block.put("topHalf", block, voxel.topHalf());
             block.put("openOrHanging", block, voxel.openOrHanging());
             return block;
+        });
+
+        def(scope, "acceptedStepAt", a -> c.acceptedOwnerAt(new BlockPos(toInt(a, 0), toInt(a, 1), toInt(a, 2))));
+
+        def(scope, "listSteps", a -> {
+            Object[] arr = c.siteView == null ? new Object[0] : c.siteView.upstreamStepOrder().toArray();
+            return cx.newArray(scope, arr);
+        });
+
+        def(scope, "stepBounds", a -> {
+            if (c.siteView == null) return null;
+            String stepId = toStr(a, 0, "");
+            MasterPlan.ModuleBounds b = c.siteView.upstreamBounds().get(stepId);
+            if (b == null) return null;
+            NativeObject obj = new NativeObject();
+            obj.put("stepId", obj, stepId);
+            obj.put("minX", obj, b.minX());
+            obj.put("maxX", obj, b.maxX());
+            obj.put("minY", obj, b.minY());
+            obj.put("maxY", obj, b.maxY());
+            obj.put("minZ", obj, b.minZ());
+            obj.put("maxZ", obj, b.maxZ());
+            return obj;
+        });
+
+        def(scope, "listAnchors", a -> {
+            Map<String, MasterPlan.AnchorSpec> merged = new LinkedHashMap<>();
+            if (c.siteView != null) merged.putAll(c.siteView.upstreamAnchors());
+            merged.putAll(c.declaredAnchors);
+            Object[] items = new Object[merged.size()];
+            int i = 0;
+            for (MasterPlan.AnchorSpec spec : merged.values()) {
+                NativeObject obj = new NativeObject();
+                obj.put("name", obj, spec.name());
+                obj.put("x", obj, spec.x());
+                obj.put("y", obj, spec.y());
+                obj.put("z", obj, spec.z());
+                obj.put("role", obj, spec.role());
+                obj.put("facing", obj, spec.facing());
+                items[i++] = obj;
+            }
+            return cx.newArray(scope, items);
         });
 
         def(scope, "anchor", a -> {

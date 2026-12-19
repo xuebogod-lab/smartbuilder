@@ -18,7 +18,7 @@ import java.util.Set;
 public final class LocalMcpProtocol {
     public static final String PROTOCOL_VERSION = "2025-03-26";
     public static final String SERVER_NAME = "smartbuilder";
-    public static final String SERVER_VERSION = "1.3.4.4";
+    public static final String SERVER_VERSION = "1.3.4.5";
 
     private static final Gson GSON = new GsonBuilder().disableHtmlEscaping().create();
 
@@ -95,7 +95,8 @@ public final class LocalMcpProtocol {
         };
     }
 
-    private JsonObject handleToolCall(String name, JsonObject args) {
+    private JsonObject handleToolCall(String name, JsonObject rawArgs) {
+        JsonObject args = McpJson.sanitizeObject(rawArgs);
         try {
             switch (name) {
                 case "smartbuilder_status" -> {
@@ -106,20 +107,22 @@ public final class LocalMcpProtocol {
                 }
                 case "smartbuilder_query" -> {
                     JsonObject action = args.deepCopy();
-                    String sub = optString(action, "action", "");
+                    String sub = McpJson.optString(action, "action", "");
                     if (!Set.of("terrain", "world", "survey", "find_materials", "inspect",
-                            "read_script", "list_files", "read_file", "versions", "compare_version", "batch").contains(sub)) {
+                            "read_script", "list_files", "read_file", "versions", "compare_version",
+                            "site_map", "audit", "batch").contains(sub)) {
                         return textToolResult("Invalid query action '" + sub
-                                + "'. Use one of: terrain, world, survey, find_materials, inspect, read_script, list_files, read_file, versions, compare_version, batch.", true);
+                                + "'. Use one of: site_map, audit, terrain, world, survey, find_materials, inspect, read_script, list_files, read_file, versions, compare_version, batch.", true);
                     }
                     return formatStepResult(bridge.executeTool(action));
                 }
                 case "smartbuilder_build" -> {
                     JsonObject action = args.deepCopy();
-                    String sub = optString(action, "action", "build");
-                    if (!Set.of("build", "revise", "repaint", "edit_scene", "restore_version").contains(sub)) {
+                    String sub = McpJson.optString(action, "action", "build");
+                    if (!Set.of("build", "revise", "repaint", "edit_scene", "restore_version",
+                            "remove_step", "reorder_steps").contains(sub)) {
                         return textToolResult("Invalid build action '" + sub
-                                + "'. Use one of: build, revise, repaint, edit_scene, restore_version.", true);
+                                + "'. Use one of: build, revise, repaint, edit_scene, restore_version, remove_step, reorder_steps.", true);
                     }
                     action.addProperty("action", sub);
                     return formatStepResult(bridge.executeTool(action));
@@ -131,12 +134,15 @@ public final class LocalMcpProtocol {
                 }
                 case "smartbuilder_view" -> {
                     JsonObject action = args.deepCopy();
-                    String mode = optString(action, "mode", "ponder").toLowerCase();
+                    String mode = McpJson.optString(action, "mode", "ponder").toLowerCase();
+                    String preset = McpJson.optString(action, "camera_preset", "").toUpperCase();
                     action.remove("mode");
                     if ("projection".equals(mode)) {
                         action.addProperty("action", "projection");
                     } else if ("reference".equals(mode)) {
                         action.addProperty("action", "reference");
+                    } else if ("anchor_closeups".equals(mode) || "ANCHOR_CLOSEUPS".equals(preset)) {
+                        action.addProperty("action", "anchor_closeups");
                     } else {
                         action.addProperty("action", "view");
                     }
@@ -241,7 +247,7 @@ public final class LocalMcpProtocol {
 
         JsonObject queryProps = new JsonObject();
         queryProps.add("action", enumProp("Read-only query action",
-                List.of("terrain", "world", "survey", "find_materials", "inspect",
+                List.of("site_map", "audit", "terrain", "world", "survey", "find_materials", "inspect",
                         "read_script", "list_files", "read_file", "versions", "compare_version", "batch")));
         queryProps.add("min_x", intProp("Optional region min X (local coordinates)"));
         queryProps.add("max_x", intProp("Optional region max X"));
@@ -249,6 +255,8 @@ public final class LocalMcpProtocol {
         queryProps.add("max_y", intProp("Optional region max Y (world tool)"));
         queryProps.add("min_z", intProp("Optional region min Z"));
         queryProps.add("max_z", intProp("Optional region max Z"));
+        queryProps.add("step", intProp("Sampling stride for site_map (auto-fits ~41x41 when omitted)"));
+        queryProps.add("include_elevation", boolProp("Include relative elevation grid in site_map (default true)"));
         queryProps.add("x", intProp("Single block X (world tool)"));
         queryProps.add("y", intProp("Single block Y (world tool)"));
         queryProps.add("z", intProp("Single block Z (world tool)"));
@@ -265,33 +273,55 @@ public final class LocalMcpProtocol {
         queryProps.add("offset", intProp("Pagination offset"));
         queryProps.add("version", intProp("Historical version number (compare_version)"));
         queryProps.add("refresh", boolProp("Force fresh result instead of cached read"));
-        queryProps.add("queries", arrProp("Batch of 1..5 query objects (batch action)"));
+        queryProps.add("queries", arrOf("Batch of 1..5 query objects (batch action)", objProp("Query object with 'action' and tool parameters")));
         tools.add(tool("smartbuilder_query",
-                "Run read-only site/terrain/world/material/script/archive queries against the active Minecraft selection.",
+                "Run read-only site_map, audit, terrain, world, survey, material, script, or archive queries against the active Minecraft selection.",
                 schema(queryProps, List.of("action"))));
 
         JsonObject buildProps = new JsonObject();
         buildProps.add("action", enumProp("Construction action (defaults to 'build')",
-                List.of("build", "revise", "repaint", "edit_scene", "restore_version")));
-        buildProps.add("step", objProp("Step metadata: {id, name?, purpose?, depends_on?, input_anchors?, output_anchors?, camera_preset?, terrain_constraint?}"));
-        buildProps.add("step_id", strProp("Existing step ID for revise/repaint/restore_version"));
+                List.of("build", "revise", "repaint", "edit_scene", "restore_version", "remove_step", "reorder_steps")));
+        JsonObject stepSchemaProps = new JsonObject();
+        stepSchemaProps.add("id", strProp("Unique lowercase snake_case step ID"));
+        stepSchemaProps.add("purpose", strProp("Brief description of what this step builds"));
+        stepSchemaProps.add("depends_on", arrOf("Upstream step IDs", strProp("Step ID")));
+        stepSchemaProps.add("camera_preset", strProp("Default camera preset"));
+        buildProps.add("step", objWithProps("Step metadata for build", stepSchemaProps));
+        buildProps.add("step_id", strProp("Existing step ID for revise/repaint/restore_version/remove_step"));
         buildProps.add("script", strProp("Executable Rhino ES6 JavaScript using SmartBuilder's Voxel & Site API"));
         buildProps.add("file", strProp("Saved script filename to patch with edits"));
-        buildProps.add("edits", arrProp("Line replacement edits: [{start_line, end_line, replace}]"));
-        buildProps.add("use", arrProp("Shared JS library names to import before script runs"));
+        JsonObject editItemProps = new JsonObject();
+        editItemProps.add("start_line", intProp("1-based inclusive start line"));
+        editItemProps.add("end_line", intProp("1-based inclusive end line"));
+        editItemProps.add("replace", strProp("Replacement text"));
+        buildProps.add("edits", arrOf("Line replacement edits", objWithProps("Line edit hunk", editItemProps)));
+        buildProps.add("use", arrOf("Shared JS library names to import before script runs", strProp("Library name")));
         buildProps.add("palette", objProp("Semantic tag -> {color:'#RRGGBB', texture:'stone|wood|plaster|metal|glass|leaves|wool', variation?:boolean}"));
         buildProps.add("exact", objProp("Semantic tag -> exact block ID (e.g. 'minecraft:stone_bricks')"));
-        buildProps.add("changes", arrProp("For edit_scene: 1..5 atomic layer revisions"));
+        JsonObject changeItemProps = new JsonObject();
+        changeItemProps.add("step_id", strProp("Accepted step ID to revise"));
+        changeItemProps.add("script", strProp("Replacement Rhino JS script"));
+        changeItemProps.add("file", strProp("Saved script filename to patch"));
+        changeItemProps.add("edits", arrOf("Line edits", objWithProps("Line edit hunk", editItemProps)));
+        changeItemProps.add("use", arrOf("Shared JS libraries", strProp("Library name")));
+        changeItemProps.add("palette", objProp("Optional palette updates"));
+        changeItemProps.add("exact", objProp("Optional exact block pins"));
+        buildProps.add("changes", arrOf("For edit_scene: 1..5 atomic layer revisions", objWithProps("Atomic layer revision", changeItemProps)));
+        buildProps.add("order", arrOf("For reorder_steps: bottom-to-top list of step IDs", strProp("Step ID")));
+        buildProps.add("insert_before", strProp("Optional step ID: place newly built step immediately beneath it"));
+        buildProps.add("insert_after", strProp("Optional step ID: place newly built step immediately above it"));
+        buildProps.add("dry_run", boolProp("Test script without mutating the scene; returns Overlap check, Anchor check, bounds, and material report"));
         buildProps.add("version", intProp("Historical version number for restore_version"));
         buildProps.add("plan", objProp("Optional updated plan: {title, summary, global_style, layout, shared_part_tags}"));
-        buildProps.add("capture", boolProp("Attach Ponder screenshot after committing (default true)"));
+        buildProps.add("capture", boolProp("Attach Ponder screenshot after committing (default false in MCP mode)"));
+        buildProps.add("inline_image", boolProp("Include base64 image in MCP response (default true; false saves to disk path only)"));
         buildProps.add("camera_preset", strProp("Optional camera preset for post-edit capture"));
         buildProps.add("yaw", numProp("Optional camera yaw"));
         buildProps.add("pitch", numProp("Optional camera pitch"));
         buildProps.add("zoom", numProp("Optional camera zoom"));
         buildProps.add("focus", objProp("Optional camera focus: {x, y, z, radius}"));
         tools.add(tool("smartbuilder_build",
-                "Execute Rhino JS construction in Minecraft, compile real modpack/vanilla blocks, update the live 3D Ponder preview, and optionally return a rendered screenshot.",
+                "Execute Rhino JS construction in Minecraft, compile real modpack/vanilla blocks, audit overlaps/anchors, manage layer order, and update the live 3D Ponder preview.",
                 schema(buildProps, List.of())));
 
         JsonObject libProps = new JsonObject();
@@ -302,28 +332,43 @@ public final class LocalMcpProtocol {
                 schema(libProps, List.of("name", "script"))));
 
         JsonObject viewProps = new JsonObject();
-        viewProps.add("mode", enumProp("View mode (default 'ponder')", List.of("ponder", "projection", "reference")));
+        viewProps.add("mode", enumProp("View mode (default 'ponder')", List.of("ponder", "projection", "reference", "anchor_closeups")));
         viewProps.add("step_id", strProp("Optional step ID to focus on"));
-        viewProps.add("camera_preset", strProp("Preset: OBLIQUE_OVERVIEW, BACK_OVERVIEW, TOP_DOWN, FULL_PANORAMA, etc."));
-        viewProps.add("cameras", arrProp("1..4 camera objects to stitch into a multi-panel grid"));
+        viewProps.add("anchors", arrOf("For anchor_closeups: up to 4 anchor names (defaults to flagged anchors first)", strProp("Anchor name")));
+        viewProps.add("camera_preset", strProp("Preset: OBLIQUE_OVERVIEW, BACK_OVERVIEW, TOP_DOWN, FULL_PANORAMA, ANCHOR_CLOSEUPS, etc."));
+        JsonObject camItemProps = new JsonObject();
+        camItemProps.add("step_id", strProp("Optional step ID"));
+        camItemProps.add("camera_preset", strProp("Optional preset"));
+        camItemProps.add("yaw", numProp("Orbit yaw in degrees"));
+        camItemProps.add("pitch", numProp("Orbit pitch in degrees"));
+        camItemProps.add("zoom", numProp("Zoom factor"));
+        camItemProps.add("focus", objProp("Optional focus: {x, y, z, radius}"));
+        camItemProps.add("position", arrOf("Eye [x, y, z]", numProp("Coordinate")));
+        camItemProps.add("look_at", arrOf("Target [x, y, z]", numProp("Coordinate")));
+        camItemProps.add("fov", numProp("FOV in degrees"));
+        camItemProps.add("include_terrain", boolProp("Include surrounding world terrain"));
+        camItemProps.add("original", boolProp("Show untouched original world"));
+        viewProps.add("cameras", arrOf("1..4 camera objects to stitch into a multi-panel grid", objWithProps("Camera spec", camItemProps)));
         viewProps.add("yaw", numProp("Orbit yaw in degrees"));
         viewProps.add("pitch", numProp("Orbit pitch in degrees"));
         viewProps.add("zoom", numProp("Zoom factor"));
         viewProps.add("focus", objProp("Optional local focus box: {x, y, z, radius}"));
-        viewProps.add("position", arrProp("Optional perspective camera eye [x, y, z]"));
-        viewProps.add("look_at", arrProp("Optional perspective look-at target [x, y, z]"));
+        viewProps.add("position", arrOf("Optional perspective camera eye [x, y, z]", numProp("Coordinate")));
+        viewProps.add("look_at", arrOf("Optional perspective look-at target [x, y, z]", numProp("Coordinate")));
         viewProps.add("fov", numProp("Optional perspective FOV"));
         viewProps.add("include_terrain", boolProp("Include surrounding real world terrain (default true)"));
         viewProps.add("original", boolProp("Show untouched original world (world-reference mode)"));
+        viewProps.add("refresh", boolProp("Bypass duplicate-view cache and capture fresh screenshot"));
+        viewProps.add("inline_image", boolProp("Include base64 image in MCP response (default true; false saves to disk path only)"));
         viewProps.add("clip_above_y", intProp("Cutaway clip above local Y"));
         viewProps.add("clip_min_x", intProp("Cutaway clip below local X"));
         viewProps.add("clip_max_x", intProp("Cutaway clip above local X"));
         viewProps.add("clip_min_z", intProp("Cutaway clip below local Z"));
         viewProps.add("clip_max_z", intProp("Cutaway clip above local Z"));
-        viewProps.add("faces", arrProp("For projection mode: 1..4 of south, east, north, west, top"));
+        viewProps.add("faces", arrOf("For projection mode: 1..4 of south, east, north, west, top", strProp("Face name")));
         viewProps.add("compare_reference", boolProp("For projection mode: place player reference beside projection"));
         tools.add(tool("smartbuilder_view",
-                "Render 3D Ponder screenshots, orthographic voxel projections, or recall the player's attached reference image.",
+                "Render 3D Ponder screenshots, eye-level anchor closeups, orthographic voxel projections, or recall the player's attached reference image.",
                 schema(viewProps, List.of())));
 
         JsonObject finishProps = new JsonObject();
@@ -394,10 +439,22 @@ public final class LocalMcpProtocol {
         return o;
     }
 
+    private static JsonObject objWithProps(String desc, JsonObject properties) {
+        JsonObject o = objProp(desc);
+        o.add("properties", properties);
+        return o;
+    }
+
     private static JsonObject arrProp(String desc) {
         JsonObject o = new JsonObject();
         o.addProperty("type", "array");
         o.addProperty("description", desc);
+        return o;
+    }
+
+    private static JsonObject arrOf(String desc, JsonObject items) {
+        JsonObject o = arrProp(desc);
+        o.add("items", items);
         return o;
     }
 

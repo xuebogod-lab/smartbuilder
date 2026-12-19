@@ -1,5 +1,6 @@
 package com.smartbuilder.ai.master;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -8,6 +9,9 @@ import com.smartbuilder.ai.ModpackBlockMatcher;
 import com.smartbuilder.ai.OpenAiArchitectClient;
 import com.smartbuilder.ai.SmartBuilderDebugLog;
 import com.smartbuilder.ai.VoxelScriptEngine;
+import com.smartbuilder.ai.mcp.McpJson;
+import com.smartbuilder.ai.mcp.SiteMapRenderer;
+import com.smartbuilder.ai.mcp.SpatialAudit;
 import com.smartbuilder.data.SelectionBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.player.Player;
@@ -147,6 +151,8 @@ public final class MasterArchitectOrchestrator {
     private int lastReportedSceneVersion = -1;
     private String lastReportedLibrariesSignature = "";
     private int interactiveTurn = 0;
+    private int mcpShotSeq = 0;
+    private boolean bypassViewDedup = false;
     private String cachedSiteSummary = "";
     private boolean interactiveInitialized = false;
     private boolean stoppedEarly = false;
@@ -224,6 +230,9 @@ public final class MasterArchitectOrchestrator {
     public String taskId() { return taskId; }
     public String projectId() { return projectId; }
     public SelectionBox innerBox() { return innerBox; }
+    public TerrainSnapshot terrain() { return terrain; }
+    @Nullable public WorldReference worldReference() { return world; }
+    @Nullable public Path workspaceDirectory() { return workspace.directory(); }
     public int sceneVersion() { return sceneVersion; }
     public List<String> acceptedSteps() { return List.copyOf(acceptedOrder); }
     public String title() { return currentPlan.title(); }
@@ -267,6 +276,419 @@ public final class MasterArchitectOrchestrator {
 
     public synchronized String interactiveGuide() {
         return buildDecisionPrompt();
+    }
+
+    public synchronized String mcpGuide() {
+        return """
+                === SMARTBUILDER AGENT-NATIVE MCP v2 ===
+                You control a live layered voxel scene inside Minecraft (local coordinates 0..SX-1, 0..SY-1, 0..SZ-1).
+                Workflow & tools:
+                - Orient fast: smartbuilder_query(action:"site_map") returns a compact ASCII feature & elevation map, step bounds, and anchors.
+                - Inspect layers & collisions: smartbuilder_query(action:"audit") lists the bottom->top layer stack, cross-layer overwrites, and anchor obstructions.
+                - Safe trial before big ground/road passes: pass dry_run:true to smartbuilder_build(action:"build"|"revise") to see Overlap check, Anchor check, bounds, and material fallbacks WITHOUT modifying the scene.
+                - Layer stacking control: use insert_before / insert_after on build, smartbuilder_build(action:"reorder_steps", order:[...]) to put terrain/terraces under buildings, or smartbuilder_build(action:"remove_step", step_id:"...") to delete obsolete steps.
+                - Atomic multi-step edits: smartbuilder_build(action:"edit_scene", changes:[{step_id, script|file+edits, use, palette, exact}]).
+                - Visual review: capture defaults to FALSE on MCP build/revise to save context & time. Inspect milestones with smartbuilder_view(mode:"anchor_closeups") for eye-level 2x2 doorway/stair closeups (prioritizes flagged anchors), or mode:"ponder" with cameras:[...]. Pass inline_image:false to save shots to disk without embedding base64.
+                - Every build/revise receipt reports objective Overlap check & Anchor check facts (advisory only — you decide what to fix).
+                - Walkable/doorway anchors use PLAYER FOOT Y. Keep >=2 blocks headroom above foot Y.
+                - Finish with smartbuilder_finish(summary) when satisfied.
+
+                """ + drawingApi();
+    }
+
+    public synchronized ToolStepResult executeMcpAction(JsonObject rawAction) {
+        if (!interactiveInitialized) {
+            initializeInteractiveSession(currentRequest, referenceImage);
+        }
+        JsonObject action = McpJson.sanitizeObject(rawAction);
+        nextImage = null;
+        nextOverview = false;
+        String tool = text(action, "action", "");
+        boolean isConstruction = "build".equals(tool) || "revise".equals(tool) || "repaint".equals(tool)
+                || "edit_scene".equals(tool) || "restore_version".equals(tool)
+                || "remove_step".equals(tool) || "reorder_steps".equals(tool);
+        boolean dryRun = Boolean.TRUE.equals(booleanValue(action, "dry_run"));
+        if (isConstruction && !dryRun) {
+            interactiveTurn++;
+        }
+        int turn = Math.max(1, interactiveTurn);
+        // Default capture=false for MCP construction actions to eliminate wasted intermediate screenshots.
+        if (("build".equals(tool) || "revise".equals(tool) || "repaint".equals(tool)
+                || "edit_scene".equals(tool) || "restore_version".equals(tool))
+                && !action.has("capture")) {
+            action.addProperty("capture", false);
+        }
+        boolean wantForceView = Boolean.TRUE.equals(booleanValue(action, "refresh"))
+                || Boolean.TRUE.equals(booleanValue(action, "force"));
+        boolean inlineImage = !Boolean.FALSE.equals(booleanValue(action, "inline_image"));
+
+        boolean ok = true;
+        boolean finished = false;
+        String receipt;
+        String playerStatus;
+        try {
+            if ("site_map".equals(tool)) {
+                receipt = SiteMapRenderer.render(innerBox, terrain, world, store, action);
+                playerStatus = "本地 Agent 已生成场地俯视图。";
+            } else if ("audit".equals(tool)) {
+                receipt = SpatialAudit.formatSceneAudit(store, innerBox, terrain, world);
+                playerStatus = "本地 Agent 已执行空间覆盖与锚点体检。";
+            } else if ("remove_step".equals(tool)) {
+                receipt = removeStep(action);
+                playerStatus = "本地 Agent 已移除步骤「" + actionStepId(action) + "」。";
+            } else if ("reorder_steps".equals(tool)) {
+                receipt = reorderSteps(action);
+                playerStatus = "本地 Agent 已重排图层顺序。";
+            } else if ("anchor_closeups".equals(tool)) {
+                boolean prev = bypassViewDedup;
+                bypassViewDedup = wantForceView;
+                try {
+                    receipt = captureAnchorCloseups(action);
+                } finally {
+                    bypassViewDedup = prev;
+                }
+                playerStatus = nextImage != null ? "已拍摄入口/锚点近景拼图。" : "当前没有可拍摄的入口锚点。";
+            } else if (dryRun && ("build".equals(tool) || "revise".equals(tool))) {
+                receipt = dryRunEdit(action, tool, turn);
+                playerStatus = "本地 Agent 试跑完成（未改动场景）。";
+            } else if ("build".equals(tool) || "revise".equals(tool)) {
+                if (action.has("plan") && action.get("plan").isJsonObject()) {
+                    applyPlanUpdate(action.getAsJsonObject("plan"));
+                }
+                int priorScene = sceneVersion;
+                receipt = runMcpBuildOrRevise(action, tool, turn);
+                playerStatus = sceneVersion != priorScene
+                        ? "本地 Agent 已交付步骤（场景 v" + sceneVersion + "）。"
+                        : "本地 Agent 已执行施工工具。";
+            } else if ("edit_scene".equals(tool)) {
+                if (action.has("plan") && action.get("plan").isJsonObject()) {
+                    applyPlanUpdate(action.getAsJsonObject("plan"));
+                }
+                receipt = editScene(action, turn) + "\n"
+                        + SpatialAudit.auditCompositeOverlaps(store).formatLine() + "\n"
+                        + SpatialAudit.auditAnchors(innerBox, terrain, world,
+                        store.getAcceptedAnchorsSnapshot(), store.compositeCompiledBlocks(false)).formatLine();
+                playerStatus = "本地 Agent 已合并关联建筑修改，正在更新预览。";
+            } else if ("view".equals(tool)) {
+                boolean prev = bypassViewDedup;
+                bypassViewDedup = wantForceView;
+                try {
+                    receipt = views(action);
+                } finally {
+                    bypassViewDedup = prev;
+                }
+                playerStatus = nextImage != null ? "已拍摄场景，正在检查。" : "当前视角无法截图。";
+            } else {
+                // Delegate remaining standard actions (finish, repaint, restore_version, query, batch, write_library, projection, reference)
+                ToolStepResult delegated = executeInteractiveAction(action);
+                String finalReceipt = delegated.receipt();
+                String finalImg = delegated.imageBase64();
+                if (finalImg != null && !finalImg.isBlank()) {
+                    Path saved = saveMcpImage(finalImg);
+                    if (saved != null) {
+                        finalReceipt += "\nSaved image: " + saved;
+                    }
+                    if (!inlineImage) {
+                        finalImg = null;
+                    }
+                }
+                return new ToolStepResult(delegated.ok(), delegated.finished(), finalReceipt,
+                        delegated.playerStatus(), finalImg, delegated.sceneVersion(),
+                        delegated.acceptedSteps(), delegated.totalBlocks(), delegated.title());
+            }
+        } catch (RuntimeException ex) {
+            ok = false;
+            receipt = "Tool rejected: " + abbreviated(ex.getMessage(), 1800);
+            playerStatus = "本地 Agent 指令未执行，已保留原场景：" + abbreviated(ex.getMessage(), 110);
+        }
+        String rawImg = nextImage;
+        boolean overview = nextOverview;
+        nextImage = null;
+        nextOverview = false;
+        String encodedImg = null;
+        if (rawImg != null && !rawImg.isBlank()) {
+            encodedImg = rawImg.equals(referenceImage) ? rawImg : PonderUpload.encode(rawImg, !overview);
+            Path saved = saveMcpImage(encodedImg);
+            if (saved != null) {
+                receipt += "\nSaved image: " + saved;
+            }
+            if (!inlineImage) {
+                encodedImg = null;
+            }
+        }
+        workspace.write("mcp-%03d-%s.txt".formatted(turn, tool.isEmpty() ? "unknown" : tool), receipt);
+        report("[本地Agent] " + playerStatus);
+        int totalBlocks = store.compositeCompiledBlocks(false).size();
+        return new ToolStepResult(ok, finished, receipt, playerStatus, encodedImg, sceneVersion,
+                List.copyOf(acceptedOrder), totalBlocks, currentPlan.title());
+    }
+
+    @Nullable
+    private Path saveMcpImage(String base64) {
+        try {
+            byte[] bytes = java.util.Base64.getDecoder().decode(base64);
+            String ext = base64.startsWith("/9j/") ? "jpg" : "png";
+            return workspace.writeBinary("mcp-shot-%03d.%s".formatted(++mcpShotSeq, ext), bytes);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private String runMcpBuildOrRevise(JsonObject action, String tool, int turn) {
+        String id = targetId(action);
+        int version = startingLayerVersion + turn * 32 + 1;
+        String insertBefore = text(action, "insert_before", "");
+        String insertAfter = text(action, "insert_after", "");
+        boolean building = "build".equals(tool);
+        String receipt;
+        try {
+            stageSource(action, id, version);
+            receipt = construct(action, tool, turn);
+        } catch (RuntimeException error) {
+            throw editError(id, error);
+        }
+        if (building && (!insertBefore.isEmpty() || !insertAfter.isEmpty())) {
+            String target = !insertBefore.isEmpty() ? insertBefore : insertAfter;
+            if (acceptedOrder.contains(target) && !target.equals(id)) {
+                List<String> reordered = new ArrayList<>();
+                for (String s : acceptedOrder) {
+                    if (s.equals(id)) continue;
+                    if (!insertBefore.isEmpty() && s.equals(target)) {
+                        reordered.add(id);
+                    }
+                    reordered.add(s);
+                    if (insertBefore.isEmpty() && s.equals(target)) {
+                        reordered.add(id);
+                    }
+                }
+                applyLayerOrder(reordered);
+                sceneVersion++;
+                observations.clear();
+                saveProject(null, "Placed " + id + (insertBefore.isEmpty() ? " after " : " before ") + target, false);
+                publishCurrentPreview();
+                receipt += "\nLayer order updated (bottom -> top): " + acceptedOrder;
+            }
+        }
+        LayeredVoxelStore.ModuleLayer committed = store.getAcceptedLayer(id);
+        if (committed != null) {
+            receipt += "\n" + SpatialAudit.auditCandidateOverlaps(store, id, committed.voxels()).formatLine();
+        }
+        receipt += "\n" + SpatialAudit.auditAnchors(innerBox, terrain, world,
+                store.getAcceptedAnchorsSnapshot(), store.compositeCompiledBlocks(false)).formatLine();
+        return receipt;
+    }
+
+    private String dryRunEdit(JsonObject action, String tool, int turn) {
+        String id = targetId(action);
+        boolean building = "build".equals(tool);
+        JsonObject specification = action.has("step") ? action.getAsJsonObject("step")
+                : action.has("module") ? action.getAsJsonObject("module") : null;
+        if (specification != null) specification.addProperty("id", id);
+        var draft = drafts.get(id);
+        MasterPlan.ModuleSpec prior = draft == null ? acceptedSpecs.get(id) : draft.spec();
+        if (building && specification == null) {
+            specification = new JsonObject();
+            specification.addProperty("id", id);
+        }
+        String supportMode = draft == null ? declaredSupportModes.getOrDefault(id, "") : draft.supportMode();
+        MasterPlan.ModuleSpec module = prior;
+        if (specification != null) {
+            JsonObject constraint = specification.has("terrain_constraint")
+                    ? specification.getAsJsonObject("terrain_constraint") : new JsonObject();
+            supportMode = text(constraint, "support_mode", supportMode);
+            module = parseStep(specification, constraint, supportMode, prior);
+        }
+        if (module == null) throw new IllegalArgumentException("Unknown step: " + id);
+
+        if (action.has("edits")) {
+            action.addProperty("script", source(id, action).replaceLines(action));
+            action.remove("edits");
+        } else if (!action.has("script") && action.has("file")) {
+            var srcDraft = source(id, action);
+            action.addProperty("script", srcDraft.source());
+        }
+        if (!action.has("script")) {
+            throw new IllegalArgumentException("dry_run requires script, or file and edits.");
+        }
+        int version = startingLayerVersion + turn * 32 + 1;
+        var base = draft == null ? store.getAcceptedLayer(id) : draft.layer();
+        PreparedEdit edit = prepareEdit(store, action, module, base, supportMode, version, false);
+        var overlap = SpatialAudit.auditCandidateOverlaps(store, id, edit.layer().voxels());
+
+        LayeredVoxelStore sim = new LayeredVoxelStore(terrain);
+        for (LayeredVoxelStore.ModuleLayer l : store.getAcceptedLayersSnapshot().values()) {
+            sim.commitCandidate(l);
+        }
+        sim.commitCandidate(edit.layer());
+        var anchorAudit = SpatialAudit.auditAnchors(innerBox, terrain, world,
+                sim.getAcceptedAnchorsSnapshot(), sim.compositeCompiledBlocks(false));
+        MasterPlan.ModuleBounds b = LayeredVoxelStore.computeLayerBounds(edit.layer().voxels());
+        return "[DRY RUN — scene unchanged] " + id
+                + " blocks=" + edit.layer().voxels().size()
+                + " bounds=" + b.toShortString()
+                + " clipped=" + edit.clipped()
+                + "\n" + overlap.formatLine()
+                + "\n" + anchorAudit.formatLine()
+                + "\n" + abbreviated(edit.paint().report(), 2000);
+    }
+
+    private String removeStep(JsonObject action) {
+        String id = targetId(action);
+        boolean existed = acceptedOrder.contains(id) || store.getAcceptedLayer(id) != null || drafts.containsKey(id);
+        if (!existed) {
+            throw new IllegalArgumentException("Unknown step: " + id);
+        }
+        store.removeAcceptedLayer(id);
+        acceptedOrder.remove(id);
+        acceptedSpecs.remove(id);
+        declaredSupportModes.remove(id);
+        moduleReviews.remove(id);
+        pendingReasons.remove(id);
+        activeLayerFiles.remove(id);
+        drafts.remove(id);
+        draftFiles.remove(id);
+        memory.changed(id);
+        sceneVersion++;
+        observations.clear();
+        workspace.write("layout-modules.json", AgentWorkspace.json(acceptedSpecs));
+        if (archive != null) {
+            saveProject(null, "Removed step " + id, false);
+        }
+        publishCurrentPreview();
+        return "Removed step '" + id + "'. Remaining order (bottom -> top): " + acceptedOrder
+                + "\n" + SpatialAudit.auditAnchors(innerBox, terrain, world,
+                store.getAcceptedAnchorsSnapshot(), store.compositeCompiledBlocks(false)).formatLine();
+    }
+
+    private String reorderSteps(JsonObject action) {
+        JsonArray arr = McpJson.optArray(action, "order");
+        if (arr == null || arr.isEmpty()) {
+            throw new IllegalArgumentException("reorder_steps requires a non-empty 'order' array of step IDs.");
+        }
+        List<String> requested = new ArrayList<>();
+        for (JsonElement el : arr) {
+            if (el.isJsonPrimitive()) {
+                String id = el.getAsString().trim();
+                if (!id.isEmpty()) requested.add(id);
+            }
+        }
+        List<String> newOrder = applyLayerOrder(requested);
+        sceneVersion++;
+        observations.clear();
+        workspace.write("layout-modules.json", AgentWorkspace.json(acceptedSpecs));
+        if (archive != null) {
+            saveProject(null, "Reordered steps " + newOrder, false);
+        }
+        publishCurrentPreview();
+        return "Reordered steps (bottom -> top): " + newOrder + "\n"
+                + SpatialAudit.formatSceneAudit(store, innerBox, terrain, world);
+    }
+
+    private List<String> applyLayerOrder(List<String> requested) {
+        List<String> newOrder = store.reorderAcceptedLayers(requested);
+        acceptedOrder.clear();
+        acceptedOrder.addAll(newOrder);
+        Map<String, MasterPlan.ModuleSpec> newSpecs = new LinkedHashMap<>();
+        Map<String, MasterProjectArchive.LayerRef> newActive = new LinkedHashMap<>();
+        for (String id : newOrder) {
+            if (acceptedSpecs.containsKey(id)) newSpecs.put(id, acceptedSpecs.get(id));
+            if (activeLayerFiles.containsKey(id)) newActive.put(id, activeLayerFiles.get(id));
+        }
+        acceptedSpecs.clear();
+        acceptedSpecs.putAll(newSpecs);
+        activeLayerFiles.clear();
+        activeLayerFiles.putAll(newActive);
+        return newOrder;
+    }
+
+    private String captureAnchorCloseups(JsonObject action) {
+        Map<String, MasterPlan.AnchorSpec> allAnchors = store.getAcceptedAnchorsSnapshot();
+        if (allAnchors.isEmpty()) {
+            return "No declared anchors to photograph.";
+        }
+        Map<BlockPos, BlockState> composite = store.compositeCompiledBlocks(false);
+        SpatialAudit.AnchorAuditReport audit = SpatialAudit.auditAnchors(innerBox, terrain, world, allAnchors, composite);
+        List<MasterPlan.AnchorSpec> selected = new ArrayList<>();
+        Set<String> seen = new LinkedHashSet<>();
+
+        JsonArray requestedNames = McpJson.optArray(action, "anchors");
+        if (requestedNames != null && !requestedNames.isEmpty()) {
+            for (JsonElement el : requestedNames) {
+                if (selected.size() >= 4) break;
+                if (!el.isJsonPrimitive()) continue;
+                String name = el.getAsString().trim();
+                MasterPlan.AnchorSpec spec = allAnchors.get(name);
+                if (spec != null && seen.add(name)) {
+                    selected.add(spec);
+                }
+            }
+        } else {
+            for (SpatialAudit.AnchorIssue issue : audit.issues()) {
+                if (selected.size() >= 4) break;
+                if (seen.add(issue.anchor().name())) {
+                    selected.add(issue.anchor());
+                }
+            }
+            for (MasterPlan.AnchorSpec a : allAnchors.values()) {
+                if (selected.size() >= 4) break;
+                String role = a.role() == null ? "" : a.role().toLowerCase(Locale.ROOT);
+                if (role.contains("landmark") || role.contains("roof") || role.contains("chimney")) continue;
+                if (seen.add(a.name())) {
+                    selected.add(a);
+                }
+            }
+            if (selected.isEmpty()) {
+                for (MasterPlan.AnchorSpec a : allAnchors.values()) {
+                    if (selected.size() >= 4) break;
+                    if (seen.add(a.name())) selected.add(a);
+                }
+            }
+        }
+        if (selected.isEmpty()) {
+            return "No matching anchors found. Available: " + allAnchors.keySet();
+        }
+
+        JsonArray cameras = new JsonArray();
+        StringBuilder captions = new StringBuilder();
+        captions.append(audit.formatLine()).append('\n');
+        for (int i = 0; i < selected.size(); i++) {
+            MasterPlan.AnchorSpec a = selected.get(i);
+            String facing = a.facing() == null ? "south" : a.facing().toLowerCase(Locale.ROOT);
+            double dx = 0, dz = 1;
+            switch (facing) {
+                case "north" -> { dx = 0; dz = -1; }
+                case "south" -> { dx = 0; dz = 1; }
+                case "east" -> { dx = 1; dz = 0; }
+                case "west" -> { dx = -1; dz = 0; }
+                default -> { dx = 0; dz = 1; }
+            }
+            double side = (i % 2 == 0) ? 2.0 : -2.0;
+            double lx = -dz * side;
+            double lz = dx * side;
+            double eyeX = a.x() + 0.5 + dx * 6.5 + lx;
+            double eyeY = a.y() + 3.0;
+            double eyeZ = a.z() + 0.5 + dz * 6.5 + lz;
+            double lookX = a.x() + 0.5;
+            double lookY = a.y() + 1.2;
+            double lookZ = a.z() + 0.5;
+
+            JsonObject cam = new JsonObject();
+            JsonArray pos = new JsonArray();
+            pos.add(eyeX); pos.add(eyeY); pos.add(eyeZ);
+            JsonArray look = new JsonArray();
+            look.add(lookX); look.add(lookY); look.add(lookZ);
+            cam.add("position", pos);
+            cam.add("look_at", look);
+            cam.addProperty("fov", 58.0);
+            cam.addProperty("include_terrain", true);
+            cameras.add(cam);
+            captions.append("Anchor ").append(i + 1).append(": ").append(a.name())
+                    .append(" (").append(a.x()).append(',').append(a.y()).append(',').append(a.z())
+                    .append(' ').append(facing).append(")\n");
+        }
+        JsonObject synth = new JsonObject();
+        synth.add("cameras", cameras);
+        return captions + views(synth);
     }
 
     public synchronized String interactiveSiteSummary() {
@@ -988,6 +1410,8 @@ public final class MasterArchitectOrchestrator {
                 yield world.query(action);
             }
             case "survey" -> SiteSurvey.describe(action, innerBox, terrain, store.compositeCompiledBlocks(false), world);
+            case "site_map" -> SiteMapRenderer.render(innerBox, terrain, world, store, action);
+            case "audit" -> SpatialAudit.formatSceneAudit(store, innerBox, terrain, world);
             default -> throw new IllegalArgumentException("Not a read-only tool: " + tool);
         };
     }
@@ -1320,7 +1744,7 @@ public final class MasterArchitectOrchestrator {
         var layer = draft == null ? store.getAcceptedLayer(id) : draft.layer();
         if (!id.isBlank() && layer == null) throw new IllegalArgumentException("Unknown step: " + id);
         String key = (original ? "original/" : finalReview ? "finish-view/" : "view/") + id + "/" + preset + "/" + yaw + "/" + pitch + "/" + zoom + "/" + focus + "/" + view;
-        if (observations.contains(key)) return "This view was already requested for the current scene. Change the angle or decide the next action.";
+        if (!bypassViewDedup && observations.contains(key)) return "This view was already requested for the current scene. Change the angle or decide the next action.";
         store.setActiveCandidate(draft == null ? null : draft.layer());
         Map<BlockPos, BlockState> blocks = original ? Map.of() : store.compositeCompiledBlocks(draft != null);
         store.setActiveCandidate(null);
@@ -1823,7 +2247,11 @@ public final class MasterArchitectOrchestrator {
                 RHINO VOXEL & SITE API:
                 - Read-only site & upstream queries:
                   * groundY(x, z) -> current effective ground Y (includes accepted work from other steps)
-                  * acceptedAt(x, y, z) -> {shape, tag, facing, axis, topHalf, openOrHanging} of another accepted step's edit, or null if none
+                  * acceptedAt(x, y, z) -> {shape, tag, stepId, isAir, facing, axis, topHalf, openOrHanging} of another accepted step's edit, or null if none
+                  * acceptedStepAt(x, y, z) -> owning stepId string of another accepted step at (x,y,z), or null
+                  * listSteps() -> array of accepted upstream step IDs in bottom->top stack order
+                  * stepBounds(stepId) -> {stepId, minX, maxX, minY, maxY, minZ, maxZ} of an accepted upstream step, or null
+                  * listAnchors() -> array of {name, x, y, z, role, facing} across upstream + current step
                   * origGroundY(x, z) -> original untouched terrain Y (-1 if unknown support)
                   * hasSupport(x, z) -> 1 if known solid support, 0 otherwise
                   * isWater(x, z) -> 1 if water, 0 otherwise

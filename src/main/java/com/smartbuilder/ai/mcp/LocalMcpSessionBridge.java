@@ -75,7 +75,7 @@ public interface LocalMcpSessionBridge {
         public String getGuideText() {
             PonderSessionState session = requireActiveSession();
             MasterArchitectOrchestrator orch = session.ensureMcpOrchestrator();
-            return orch.interactiveGuide()
+            return orch.mcpGuide()
                     + "\n\n=== CURRENT SCENE ===\n" + orch.interactiveSceneSummary()
                     + "\n\n=== SITE TERRAIN SUMMARY (ground Y, not foot Y) ===\n" + orch.interactiveSiteSummary();
         }
@@ -84,7 +84,7 @@ public interface LocalMcpSessionBridge {
         public MasterArchitectOrchestrator.ToolStepResult executeTool(JsonObject action) {
             PonderSessionState session = requireActiveSession();
             MasterArchitectOrchestrator orch = session.ensureMcpOrchestrator();
-            MasterArchitectOrchestrator.ToolStepResult result = orch.executeInteractiveAction(action);
+            MasterArchitectOrchestrator.ToolStepResult result = orch.executeMcpAction(action);
             if (result.finished()) {
                 session.onMcpBuildFinished(result);
             }
@@ -103,7 +103,7 @@ public interface LocalMcpSessionBridge {
 
     static MasterArchitectOrchestrator.ToolStepResult fromOrchestrator(
             MasterArchitectOrchestrator orch, JsonObject action, @Nullable Runnable onFinish) {
-        MasterArchitectOrchestrator.ToolStepResult result = orch.executeInteractiveAction(action);
+        MasterArchitectOrchestrator.ToolStepResult result = orch.executeMcpAction(action);
         if (result.finished() && onFinish != null) {
             onFinish.run();
         }

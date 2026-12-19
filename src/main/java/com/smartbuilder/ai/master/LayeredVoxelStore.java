@@ -133,6 +133,61 @@ public final class LayeredVoxelStore {
     }
 
     /**
+     * Reorders accepted layers bottom-to-top. Layers named in requestedOrder come first in that order;
+     * any remaining accepted layers follow in their prior relative order.
+     */
+    public synchronized List<String> reorderAcceptedLayers(List<String> requestedOrder) {
+        LinkedHashMap<String, ModuleLayer> reordered = new LinkedHashMap<>();
+        if (requestedOrder != null) {
+            for (String id : requestedOrder) {
+                if (id != null && acceptedLayers.containsKey(id) && !reordered.containsKey(id)) {
+                    reordered.put(id, acceptedLayers.get(id));
+                }
+            }
+        }
+        for (Map.Entry<String, ModuleLayer> entry : acceptedLayers.entrySet()) {
+            reordered.putIfAbsent(entry.getKey(), entry.getValue());
+        }
+        acceptedLayers.clear();
+        acceptedLayers.putAll(reordered);
+        return List.copyOf(acceptedLayers.keySet());
+    }
+
+    /**
+     * Computes tight inclusive local bounds over non-AIR voxels (falling back to all voxels if air-only).
+     */
+    public static MasterPlan.ModuleBounds computeLayerBounds(Map<BlockPos, TaggedVoxel> voxels) {
+        if (voxels == null || voxels.isEmpty()) {
+            return new MasterPlan.ModuleBounds(0, 0, 0, 0, 0, 0);
+        }
+        int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
+        int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
+        boolean foundNonAir = false;
+        for (Map.Entry<BlockPos, TaggedVoxel> e : voxels.entrySet()) {
+            if (e.getValue() == null || e.getValue().shape() == BlockShape.AIR) continue;
+            BlockPos p = e.getKey();
+            foundNonAir = true;
+            if (p.getX() < minX) minX = p.getX();
+            if (p.getY() < minY) minY = p.getY();
+            if (p.getZ() < minZ) minZ = p.getZ();
+            if (p.getX() > maxX) maxX = p.getX();
+            if (p.getY() > maxY) maxY = p.getY();
+            if (p.getZ() > maxZ) maxZ = p.getZ();
+        }
+        if (!foundNonAir) {
+            for (BlockPos p : voxels.keySet()) {
+                if (p.getX() < minX) minX = p.getX();
+                if (p.getY() < minY) minY = p.getY();
+                if (p.getZ() < minZ) minZ = p.getZ();
+                if (p.getX() > maxX) maxX = p.getX();
+                if (p.getY() > maxY) maxY = p.getY();
+                if (p.getZ() > maxZ) maxZ = p.getZ();
+            }
+        }
+        return new MasterPlan.ModuleBounds(minX, minY, minZ, maxX, maxY, maxZ);
+    }
+
+    /**
      * Produces the merged whitebox TaggedVoxel map across all accepted layers + optional candidate.
      * If a candidate exists for an already-accepted moduleId, it replaces that module's old layer
      * cleanly (retracting shortened eaves / removed blocks!).
@@ -209,22 +264,27 @@ public final class LayeredVoxelStore {
      */
     public synchronized LayeredSiteView createReadOnlyUpstreamView(String excludeModuleId) {
         Map<BlockPos, TaggedVoxel> upstream = new HashMap<>();
-        for (ModuleLayer layer : acceptedLayers.values()) {
-            if (layer.moduleId().equals(excludeModuleId)) continue;
-            upstream.putAll(layer.voxels());
-        }
+        Map<BlockPos, String> owners = new HashMap<>();
+        Map<String, MasterPlan.ModuleBounds> bounds = new LinkedHashMap<>();
         Map<String, MasterPlan.AnchorSpec> anchors = new LinkedHashMap<>();
         for (ModuleLayer layer : acceptedLayers.values()) {
             if (layer.moduleId().equals(excludeModuleId)) continue;
+            upstream.putAll(layer.voxels());
+            for (BlockPos p : layer.voxels().keySet()) {
+                owners.put(p, layer.moduleId());
+            }
+            bounds.put(layer.moduleId(), computeLayerBounds(layer.voxels()));
             anchors.putAll(layer.measuredAnchors());
         }
-        return new LayeredSiteView(terrain, upstream, anchors);
+        return new LayeredSiteView(terrain, upstream, anchors, owners, bounds);
     }
 
     public static final class LayeredSiteView {
         private final TerrainSnapshot terrain;
         private final Map<BlockPos, TaggedVoxel> upstreamVoxels;
         private final Map<String, MasterPlan.AnchorSpec> upstreamAnchors;
+        private final Map<BlockPos, String> upstreamOwners;
+        private final Map<String, MasterPlan.ModuleBounds> upstreamBounds;
         private final Map<Long, Integer> effectiveGroundCache = new HashMap<>();
 
         public LayeredSiteView(
@@ -232,14 +292,29 @@ public final class LayeredVoxelStore {
                 Map<BlockPos, TaggedVoxel> upstreamVoxels,
                 Map<String, MasterPlan.AnchorSpec> upstreamAnchors
         ) {
+            this(terrain, upstreamVoxels, upstreamAnchors, Map.of(), Map.of());
+        }
+
+        public LayeredSiteView(
+                TerrainSnapshot terrain,
+                Map<BlockPos, TaggedVoxel> upstreamVoxels,
+                Map<String, MasterPlan.AnchorSpec> upstreamAnchors,
+                Map<BlockPos, String> upstreamOwners,
+                Map<String, MasterPlan.ModuleBounds> upstreamBounds
+        ) {
             this.terrain = terrain;
             this.upstreamVoxels = Collections.unmodifiableMap(upstreamVoxels);
             this.upstreamAnchors = Collections.unmodifiableMap(upstreamAnchors);
+            this.upstreamOwners = Collections.unmodifiableMap(upstreamOwners);
+            this.upstreamBounds = Collections.unmodifiableMap(new LinkedHashMap<>(upstreamBounds));
         }
 
         public TerrainSnapshot terrain() { return terrain; }
         public Map<BlockPos, TaggedVoxel> upstreamVoxels() { return upstreamVoxels; }
         public Map<String, MasterPlan.AnchorSpec> upstreamAnchors() { return upstreamAnchors; }
+        @Nullable public String ownerAt(BlockPos pos) { return upstreamOwners.get(pos); }
+        public Map<String, MasterPlan.ModuleBounds> upstreamBounds() { return upstreamBounds; }
+        public List<String> upstreamStepOrder() { return List.copyOf(upstreamBounds.keySet()); }
 
         @Nullable
         public MasterPlan.AnchorSpec getAnchor(String name) {

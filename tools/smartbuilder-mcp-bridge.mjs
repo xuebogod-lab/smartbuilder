@@ -3,7 +3,7 @@ import readline from "node:readline";
 
 const PROTOCOL_VERSION = "2025-03-26";
 const SERVER_NAME = "smartbuilder";
-const SERVER_VERSION = "1.3.4.4";
+const SERVER_VERSION = "1.3.4.5";
 const MCP_URL = (process.env.SMARTBUILDER_MCP_URL || "http://127.0.0.1:25585/mcp").trim();
 const MCP_TOKEN = (process.env.SMARTBUILDER_MCP_TOKEN || "").trim();
 
@@ -30,6 +30,8 @@ const TOOLS = [
         action: {
           type: "string",
           enum: [
+            "site_map",
+            "audit",
             "terrain",
             "world",
             "survey",
@@ -50,6 +52,8 @@ const TOOLS = [
         max_y: { type: "integer", description: "Optional region max Y (world tool)" },
         min_z: { type: "integer", description: "Optional region min Z" },
         max_z: { type: "integer", description: "Optional region max Z" },
+        step: { type: "integer", description: "Sampling stride for site_map (auto-fits ~41x41)" },
+        include_elevation: { type: "boolean", description: "Include relative elevation grid in site_map (default true)" },
         x: { type: "integer", description: "Single block X (world tool)" },
         y: { type: "integer", description: "Single block Y (world tool)" },
         z: { type: "integer", description: "Single block Z (world tool)" },
@@ -80,14 +84,14 @@ const TOOLS = [
       properties: {
         action: {
           type: "string",
-          enum: ["build", "revise", "repaint", "edit_scene", "restore_version"],
+          enum: ["build", "revise", "repaint", "edit_scene", "restore_version", "remove_step", "reorder_steps"],
           description: "Construction action (defaults to 'build')"
         },
         step: {
           type: "object",
-          description: "Step metadata: {id, name?, purpose?, depends_on?, input_anchors?, output_anchors?, camera_preset?, terrain_constraint?}"
+          description: "Step metadata: {id, name?, purpose?, depends_on?, camera_preset?}"
         },
-        step_id: { type: "string", description: "Existing step ID for revise/repaint/restore_version" },
+        step_id: { type: "string", description: "Existing step ID for revise/repaint/restore_version/remove_step" },
         script: { type: "string", description: "Executable Rhino ES6 JavaScript using SmartBuilder's Voxel & Site API" },
         file: { type: "string", description: "Saved script filename to patch with edits" },
         edits: { type: "array", description: "Line replacement edits: [{start_line, end_line, replace}]" },
@@ -95,9 +99,14 @@ const TOOLS = [
         palette: { type: "object", description: "Semantic tag -> {color:'#RRGGBB', texture:'stone|wood|plaster|metal|glass|leaves|wool', variation?:boolean}" },
         exact: { type: "object", description: "Semantic tag -> exact block ID (e.g. 'minecraft:stone_bricks')" },
         changes: { type: "array", description: "For edit_scene: 1..5 atomic layer revisions" },
+        order: { type: "array", description: "For reorder_steps: bottom-to-top list of step IDs" },
+        insert_before: { type: "string", description: "Optional step ID: place newly built step beneath it" },
+        insert_after: { type: "string", description: "Optional step ID: place newly built step above it" },
+        dry_run: { type: "boolean", description: "Simulate without mutating scene; return overlap & anchor checks" },
         version: { type: "integer", description: "Historical version number for restore_version" },
         plan: { type: "object", description: "Optional updated plan: {title, summary, global_style, layout, shared_part_tags}" },
-        capture: { type: "boolean", description: "Attach Ponder screenshot after committing (default true)" },
+        capture: { type: "boolean", description: "Attach Ponder screenshot after committing (default false in MCP mode)" },
+        inline_image: { type: "boolean", description: "Include base64 image in MCP response (default true)" },
         camera_preset: { type: "string", description: "Optional camera preset for post-edit capture" },
         yaw: { type: "number", description: "Optional camera yaw" },
         pitch: { type: "number", description: "Optional camera pitch" },
@@ -126,9 +135,10 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        mode: { type: "string", enum: ["ponder", "projection", "reference"], description: "View mode (default 'ponder')" },
+        mode: { type: "string", enum: ["ponder", "projection", "reference", "anchor_closeups"], description: "View mode (default 'ponder')" },
         step_id: { type: "string", description: "Optional step ID to focus on" },
-        camera_preset: { type: "string", description: "Preset: OBLIQUE_OVERVIEW, BACK_OVERVIEW, TOP_DOWN, FULL_PANORAMA, etc." },
+        anchors: { type: "array", description: "For anchor_closeups: up to 4 anchor names" },
+        camera_preset: { type: "string", description: "Preset: OBLIQUE_OVERVIEW, BACK_OVERVIEW, TOP_DOWN, FULL_PANORAMA, ANCHOR_CLOSEUPS, etc." },
         cameras: { type: "array", description: "1..4 camera objects to stitch into a multi-panel grid" },
         yaw: { type: "number", description: "Orbit yaw in degrees" },
         pitch: { type: "number", description: "Orbit pitch in degrees" },
@@ -139,6 +149,8 @@ const TOOLS = [
         fov: { type: "number", description: "Optional perspective FOV" },
         include_terrain: { type: "boolean", description: "Include surrounding real world terrain (default true)" },
         original: { type: "boolean", description: "Show untouched original world (world-reference mode)" },
+        refresh: { type: "boolean", description: "Bypass duplicate-view cache and capture fresh screenshot" },
+        inline_image: { type: "boolean", description: "Include base64 image in MCP response (default true)" },
         clip_above_y: { type: "integer", description: "Cutaway clip above local Y" },
         clip_min_x: { type: "integer", description: "Cutaway clip below local X" },
         clip_max_x: { type: "integer", description: "Cutaway clip above local X" },
@@ -223,6 +235,31 @@ async function handleMessage(raw) {
   }
 
   if (method === "tools/list") {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1500);
+    const headers = { "Content-Type": "application/json", Accept: "application/json" };
+    if (MCP_TOKEN) {
+      headers.Authorization = `Bearer ${MCP_TOKEN}`;
+    }
+    try {
+      const resp = await fetch(MCP_URL, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(msg),
+        signal: controller.signal
+      });
+      if (resp.ok) {
+        const live = await resp.json();
+        if (live && live.result && Array.isArray(live.result.tools)) {
+          send(live);
+          return;
+        }
+      }
+    } catch {
+      // Offline or unreachable — fall back cleanly to static TOOLS schema
+    } finally {
+      clearTimeout(timer);
+    }
     send({ jsonrpc: "2.0", id, result: { tools: TOOLS } });
     return;
   }

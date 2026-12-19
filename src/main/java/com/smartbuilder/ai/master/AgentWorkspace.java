@@ -34,6 +34,24 @@ final class AgentWorkspace {
         return GSON.toJson(value);
     }
 
+    @Nullable Path directory() {
+        return directory;
+    }
+
+    @Nullable Path writeBinary(String name, byte[] bytes) {
+        if (directory == null || writeFailed || bytes == null) return null;
+        try {
+            Files.createDirectories(directory);
+            Path path = directory.resolve(name);
+            Files.write(path, bytes);
+            return path.toAbsolutePath();
+        } catch (IOException | IllegalArgumentException e) {
+            writeFailed = true;
+            SmartBuilderDebugLog.logError("Could not save binary artifact " + name + " in " + directory, e);
+            return null;
+        }
+    }
+
     void write(String name, String content) {
         save(name, path -> Files.writeString(path, content));
     }
