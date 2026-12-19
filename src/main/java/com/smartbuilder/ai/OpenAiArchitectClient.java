@@ -17,7 +17,6 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.ConnectException;
 import java.net.NoRouteToHostException;
-import java.net.ProxySelector;
 import java.net.URI;
 import java.net.UnknownHostException;
 import java.net.http.HttpClient;
@@ -181,9 +180,11 @@ public class OpenAiArchitectClient {
 
     private static final ExecutorService IO_EXECUTOR = createIoExecutor();
 
+    private static final SystemProxySelector PROXY_SELECTOR = SystemProxySelector.createDefault();
+
     private static final HttpClient HTTP_CLIENT = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(15))
-            .proxy(ProxySelector.getDefault())
+            .proxy(PROXY_SELECTOR)
             .followRedirects(HttpClient.Redirect.NORMAL)
             .executor(IO_EXECUTOR)
             .build();
@@ -706,8 +707,10 @@ public class OpenAiArchitectClient {
 
         return CompletableFuture.supplyAsync(() -> {
             try {
-                SmartBuilderDebugLog.logInfo("Fetching provider models from " + modelsUrl);
-                HttpRequest.Builder reqBuilder = HttpRequest.newBuilder(URI.create(modelsUrl))
+                URI modelsUri = URI.create(modelsUrl);
+                SmartBuilderDebugLog.logInfo("Fetching provider models from " + modelsUrl
+                        + " (proxy=" + PROXY_SELECTOR.describeRoute(modelsUri) + ")");
+                HttpRequest.Builder reqBuilder = HttpRequest.newBuilder(modelsUri)
                         .timeout(Duration.ofSeconds(15))
                         .header("Accept", "application/json")
                         .header("User-Agent", USER_AGENT)
@@ -1404,7 +1407,10 @@ public class OpenAiArchitectClient {
             AtomicReference<CompletableFuture<HttpResponse<InputStream>>> httpFutureRef
     ) {
         if (request.isCancelled()) throw new CancellationException();
-        HttpRequest.Builder reqBuilder = HttpRequest.newBuilder(URI.create(endpoint))
+        URI endpointUri = URI.create(endpoint);
+        SmartBuilderDebugLog.logInfo("HTTP POST " + endpoint
+                + " (proxy=" + PROXY_SELECTOR.describeRoute(endpointUri) + ")");
+        HttpRequest.Builder reqBuilder = HttpRequest.newBuilder(endpointUri)
                 .timeout(Duration.ofSeconds(effectiveTimeoutSec))
                 .header("Content-Type", "application/json; charset=UTF-8")
                 .header("Accept", acceptHeader)
