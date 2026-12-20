@@ -599,8 +599,9 @@ public class PonderPreviewScreen extends DraftInputScreen {
         endpointInput.setHint(Component.translatable("screen.smartbuilder.ponder.hint_endpoint"));
 
         apiKeyInput = inputBox(apiKeyInput, sx, sy + 40, sw, 16,
-                Component.translatable("screen.smartbuilder.ponder.label_apikey"), 256, SmartBuilderConfig.CLIENT.apiKey.get());
+                Component.translatable("screen.smartbuilder.ponder.label_apikey"), 4096, SmartBuilderConfig.getDecryptedApiKey());
         apiKeyInput.setHint(Component.translatable("screen.smartbuilder.ponder.hint_apikey"));
+        apiKeyInput.setFormatter((text, offset) -> Component.literal("*".repeat(text.length())).getVisualOrderText());
 
         cachedProviderCatalog = OpenAiArchitectClient.getCachedCatalog(endpointInput.getValue());
         if (cachedProviderCatalog != null && !cachedProviderCatalog.models().isEmpty()) {
@@ -642,7 +643,7 @@ public class PonderPreviewScreen extends DraftInputScreen {
                 Component.translatable("screen.smartbuilder.ponder.save_settings"),
                 b -> {
                     SmartBuilderConfig.CLIENT.apiEndpoint.set(endpointInput.getValue().trim());
-                    SmartBuilderConfig.CLIENT.apiKey.set(apiKeyInput.getValue().trim());
+                    SmartBuilderConfig.setEncryptedApiKey(apiKeyInput.getValue());
                     SmartBuilderConfig.CLIENT.modelName.set(modelInput.getValue().trim());
                     SmartBuilderConfig.CLIENT.reasoningEffort.set(reasoningInput.getValue().trim());
                     SmartBuilderConfig.CLIENT_SPEC.save();

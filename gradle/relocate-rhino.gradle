@@ -1,0 +1,53 @@
+import org.gradle.api.DefaultTask
+import org.gradle.api.file.ConfigurableFileCollection
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.tasks.Classpath
+import org.gradle.api.tasks.InputFile
+import org.gradle.api.tasks.OutputFile
+import org.gradle.api.tasks.TaskAction
+import org.gradle.process.ExecOperations
+
+import javax.inject.Inject
+
+abstract class RelocateRhinoJarTask extends DefaultTask {
+    @InputFile
+    abstract RegularFileProperty getInputJar()
+
+    @InputFile
+    abstract RegularFileProperty getRhinoJar()
+
+    @InputFile
+    abstract RegularFileProperty getToolSource()
+
+    @Classpath
+    abstract ConfigurableFileCollection getAsmClasspath()
+
+    @OutputFile
+    abstract RegularFileProperty getOutputJar()
+
+    @Inject
+    abstract ExecOperations getExecOperations()
+
+    @TaskAction
+    void relocate() {
+        File outFile = outputJar.get().asFile
+        outFile.parentFile.mkdirs()
+
+        String os = System.getProperty('os.name', '').toLowerCase(Locale.ROOT)
+        String javaBin = os.startsWith('windows') ? 'java.exe' : 'java'
+        String javaExe = new File(new File(System.getProperty('java.home'), 'bin'), javaBin).absolutePath
+
+        execOperations.exec { spec ->
+            spec.commandLine(
+                    javaExe,
+                    '-cp', asmClasspath.asPath,
+                    toolSource.get().asFile.absolutePath,
+                    inputJar.get().asFile.absolutePath,
+                    rhinoJar.get().asFile.absolutePath,
+                    outFile.absolutePath
+            )
+        }
+    }
+}
+
+ext.RelocateRhinoJarTask = RelocateRhinoJarTask

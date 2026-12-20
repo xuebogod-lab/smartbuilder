@@ -8,6 +8,7 @@ import com.smartbuilder.item.BuilderWandItem;
 import com.smartbuilder.item.MasterBuilderWandItem;
 import io.netty.buffer.ByteBuf;
 import net.minecraft.ChatFormatting;
+import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
@@ -17,7 +18,9 @@ import net.minecraft.world.item.ItemStack;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -47,19 +50,44 @@ public record CreateBlueprintPayload(BlueprintData blueprint) implements CustomP
             if (!(context.player() instanceof ServerPlayer player)) {
                 return;
             }
+            int minPerm = SmartBuilderConfig.COMMON.blueprintPermissionLevel.get();
+            boolean requireCreative = SmartBuilderConfig.COMMON.requireCreativeForBlueprints.get();
+            boolean isCreative = player.isCreative();
+            int permLevel = player.hasPermissions(4) ? 4
+                    : player.hasPermissions(3) ? 3
+                    : player.hasPermissions(2) ? 2
+                    : player.hasPermissions(1) ? 1 : 0;
+            String authError = checkAuthorization(permLevel, isCreative, minPerm, requireCreative);
+            if (authError != null) {
+                reject(player, authError);
+                return;
+            }
             int maxVolume = resolveAllowedVolume(player);
             if (maxVolume <= 0) {
-                SmartBuilderMod.LOGGER.warn("Rejected blueprint creation from {} without a Builder Wand equipped", player.getUUID());
+                reject(player, "without a Builder Wand equipped");
                 return;
             }
             if (!tryConsumeCooldown(player.getUUID(), System.nanoTime())) {
-                SmartBuilderMod.LOGGER.warn("Rate-limited blueprint creation from {}", player.getUUID());
+                reject(player, "rate-limited (please wait 1 second)");
                 return;
             }
+            boolean opCreative = isCreative && permLevel >= 2;
             BlueprintData data = sanitizeTitle(payload.blueprint());
-            String error = validateBlueprint(data, maxVolume);
+            String originError = validateOrigin(
+                    data.origin(), data.sizeX(), data.sizeY(), data.sizeZ(),
+                    player.getX(), player.getY(), player.getZ(),
+                    player.level().getMinBuildHeight(), player.level().getMaxBuildHeight(),
+                    SmartBuilderConfig.COMMON.maxBlueprintDistance.get(), opCreative
+            );
+            if (originError != null) {
+                reject(player, originError);
+                return;
+            }
+            Set<String> extraBlacklist = BlueprintBlockPolicy.parseBlacklist(
+                    SmartBuilderConfig.COMMON.blacklistedBlueprintBlocks.get());
+            String error = validateBlueprint(data, maxVolume, opCreative, extraBlacklist);
             if (error != null) {
-                SmartBuilderMod.LOGGER.warn("Rejected invalid blueprint from {}: {}", player.getUUID(), error);
+                reject(player, error);
                 return;
             }
             ItemStack blueprintStack = BlueprintItem.createStack(data);
@@ -116,8 +144,61 @@ public record CreateBlueprintPayload(BlueprintData blueprint) implements CustomP
         return new BlueprintData(trimmed, data.origin(), data.sizeX(), data.sizeY(), data.sizeZ(), data.changes());
     }
 
+    private static void reject(ServerPlayer player, String reason) {
+        SmartBuilderMod.LOGGER.warn("Rejected blueprint creation from {}: {}", player.getUUID(), reason);
+        player.displayClientMessage(
+                Component.translatable("message.smartbuilder.blueprint.rejected", reason)
+                        .withStyle(ChatFormatting.RED),
+                false
+        );
+    }
+
+    @Nullable
+    static String checkAuthorization(int playerPermLevel, boolean isCreative, int minPermLevel, boolean requireCreative) {
+        if (playerPermLevel < minPermLevel) {
+            return "insufficient permission level (" + playerPermLevel + " < " + minPermLevel + ")";
+        }
+        if (requireCreative && !isCreative && playerPermLevel < 2) {
+            return "creative mode or operator permission required";
+        }
+        return null;
+    }
+
+    @Nullable
+    static String validateOrigin(
+            BlockPos origin, int sizeX, int sizeY, int sizeZ,
+            double playerX, double playerY, double playerZ,
+            int minBuildY, int maxBuildY, int maxDistance, boolean opCreative
+    ) {
+        if (origin == null) {
+            return "missing blueprint origin";
+        }
+        if (origin.getY() < minBuildY || (long) origin.getY() + sizeY > maxBuildY) {
+            return "origin Y out of build height (" + origin.getY() + ".." + ((long) origin.getY() + sizeY - 1) + ")";
+        }
+        if (!opCreative) {
+            double clampedX = Math.max(origin.getX(), Math.min(playerX, origin.getX() + Math.max(0, sizeX - 1)));
+            double clampedY = Math.max(origin.getY(), Math.min(playerY, origin.getY() + Math.max(0, sizeY - 1)));
+            double clampedZ = Math.max(origin.getZ(), Math.min(playerZ, origin.getZ() + Math.max(0, sizeZ - 1)));
+            double dx = playerX - clampedX;
+            double dy = playerY - clampedY;
+            double dz = playerZ - clampedZ;
+            double distSq = dx * dx + dy * dy + dz * dz;
+            double maxSq = (double) maxDistance * maxDistance;
+            if (distSq > maxSq) {
+                return "blueprint origin too far from player (" + Math.round(Math.sqrt(distSq)) + " > " + maxDistance + ")";
+            }
+        }
+        return null;
+    }
+
     @Nullable
     static String validateBlueprint(@Nullable BlueprintData data, int maxVolume) {
+        return validateBlueprint(data, maxVolume, false, Set.of());
+    }
+
+    @Nullable
+    static String validateBlueprint(@Nullable BlueprintData data, int maxVolume, boolean opCreative, Set<String> extraBlacklist) {
         if (data == null || data.changes() == null || data.changes().isEmpty()) {
             return "empty changes";
         }
@@ -129,6 +210,7 @@ public record CreateBlueprintPayload(BlueprintData blueprint) implements CustomP
         if (volume > maxVolume || data.changes().size() > maxVolume) {
             return "volume/changes exceed limit (" + volume + " / " + data.changes().size() + " > " + maxVolume + ")";
         }
+        Set<String> validatedStates = new HashSet<>();
         for (BlueprintData.BlockChange change : data.changes()) {
             if (change == null) {
                 return "null block change";
@@ -141,6 +223,12 @@ public record CreateBlueprintPayload(BlueprintData blueprint) implements CustomP
             String state = change.blockState();
             if (state == null || state.isEmpty() || state.length() > BlueprintData.MAX_STATE_STRING_LENGTH) {
                 return "invalid block state";
+            }
+            if (validatedStates.add(state)) {
+                String stateError = BlueprintBlockPolicy.validateBlockState(state, opCreative, extraBlacklist);
+                if (stateError != null) {
+                    return stateError;
+                }
             }
         }
         return null;

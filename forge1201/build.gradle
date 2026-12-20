@@ -14,11 +14,14 @@ legacyForge {
     mods { smartbuilder { sourceSet sourceSets.main } }
 }
 repositories { mavenCentral() }
+configurations {
+    shadedRhino
+}
 dependencies {
     testImplementation 'org.junit.jupiter:junit-jupiter:5.10.3'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
     implementation 'org.mozilla:rhino:1.9.2'
-    jarJar 'org.mozilla:rhino:1.9.2'
+    shadedRhino 'org.mozilla:rhino:1.9.2'
 }
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
@@ -44,6 +47,18 @@ processResources {
             d.path = d.path.replace('/recipe/', '/recipes/').replace('/loot_table/', '/loot_tables/').replace('/tags/block/', '/tags/blocks/')
         }
     }
+}
+
+apply from: '../gradle/relocate-rhino.gradle'
+tasks.register('shadeRhinoJar', ext.RelocateRhinoJarTask) {
+    group = 'build'
+    description = 'Bundle and relocate Mozilla Rhino 1.9.2 into com.smartbuilder.shaded.mozilla.* for Forge 1.20.1'
+    dependsOn tasks.named('reobfJar')
+    inputJar.set(layout.buildDirectory.file("libs/${base.archivesName.get()}-${version}.jar"))
+    rhinoJar.set(layout.file(provider { configurations.shadedRhino.singleFile }))
+    toolSource.set(rootProject.layout.projectDirectory.file('gradle/RelocateRhino.java'))
+    asmClasspath.from(fileTree(new File(gradle.gradleHomeDir, 'lib')) { include 'asm-*.jar' })
+    outputJar.set(layout.buildDirectory.file("shaded/${base.archivesName.get()}-${version}.jar"))
 }
 
 sourceSets.test.compileClasspath += sourceSets.main.compileClasspath

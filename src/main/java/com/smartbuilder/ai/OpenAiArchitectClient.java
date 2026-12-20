@@ -187,8 +187,9 @@ public class OpenAiArchitectClient {
     }
 
     static String resolveApiKey(@Nullable String configuredKey, @Nullable String envKey) {
-        if (configuredKey != null && !configuredKey.isBlank()) {
-            return configuredKey.trim();
+        String decrypted = com.smartbuilder.config.ApiKeyVault.decrypt(configuredKey);
+        if (!decrypted.isEmpty()) {
+            return decrypted;
         }
         if (envKey != null && !envKey.isBlank()) {
             return envKey.trim();
@@ -843,7 +844,7 @@ public class OpenAiArchitectClient {
             @Nullable Consumer<String> progressCallback, String requestConversationId
     ) {
         String rawEndpoint = SmartBuilderConfig.CLIENT.apiEndpoint.get().trim();
-        String apiKey = resolveApiKey(SmartBuilderConfig.CLIENT.apiKey.get());
+        String apiKey = resolveApiKey(SmartBuilderConfig.getDecryptedApiKey());
         String model = SmartBuilderConfig.CLIENT.modelName.get().trim();
         String reasoningEffort = SmartBuilderConfig.CLIENT.reasoningEffort.get().trim();
         double temperature = SmartBuilderConfig.CLIENT.temperature.get();

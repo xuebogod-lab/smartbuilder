@@ -72,6 +72,9 @@ public final class RhinoModuleExecutor {
                                     LayeredVoxelStore.LayeredSiteView siteView, @Nullable WorldReference world) {
         ModuleCanvas canvas = new ModuleCanvas(module.bounds(), innerBox, siteView);
 
+        Thread currentThread = Thread.currentThread();
+        ClassLoader prevTccl = currentThread.getContextClassLoader();
+        currentThread.setContextClassLoader(RhinoModuleExecutor.class.getClassLoader());
         SandboxContext cx = (SandboxContext) CONTEXT_FACTORY.enterContext();
         try {
             cx.setInterpretedMode(true);
@@ -110,6 +113,7 @@ public final class RhinoModuleExecutor {
                     + " box for spans or ellipsoid for rounded solids/shells. Patch the expensive loop in the saved file.");
         } finally {
             Context.exit();
+            currentThread.setContextClassLoader(prevTccl);
         }
 
         com.smartbuilder.ai.VoxelScriptEngine.validateBeds(canvas.voxels);

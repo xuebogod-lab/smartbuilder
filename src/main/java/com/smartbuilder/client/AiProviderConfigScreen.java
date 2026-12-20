@@ -29,7 +29,7 @@ public final class AiProviderConfigScreen extends Screen {
 
     private final Screen parent;
     private String endpoint = SmartBuilderConfig.CLIENT.apiEndpoint.get();
-    private String apiKey = SmartBuilderConfig.CLIENT.apiKey.get();
+    private String apiKey = SmartBuilderConfig.getDecryptedApiKey();
     private String model = SmartBuilderConfig.CLIENT.modelName.get();
     private String effort = SmartBuilderConfig.CLIENT.reasoningEffort.get();
     private ProviderCatalog catalog;
@@ -202,7 +202,7 @@ public final class AiProviderConfigScreen extends Screen {
     private void save() {
         var config = SmartBuilderConfig.CLIENT;
         config.apiEndpoint.set(endpoint.trim());
-        config.apiKey.set(apiKey.trim());
+        SmartBuilderConfig.setEncryptedApiKey(apiKey);
         config.modelName.set(model.trim());
         config.reasoningEffort.set(effort.trim());
         SmartBuilderConfig.CLIENT_SPEC.save();

@@ -234,5 +234,10 @@
   "smartbuilder.configuration.masterMaxOuterVolume": "Master Wand Max Outer Volume",
   "smartbuilder.configuration.masterMaxInnerVolume": "Master Wand Max Inner Volume",
   "smartbuilder.configuration.cannonTicksPerBlock": "Standard Cannon Ticks Per Block",
-  "smartbuilder.configuration.creativeCannonBlocksPerTick": "Creative Cannon Blocks Per Tick"
+  "smartbuilder.configuration.creativeCannonBlocksPerTick": "Creative Cannon Blocks Per Tick",
+  "smartbuilder.configuration.blueprintPermissionLevel": "Blueprint Creation Min Permission Level",
+  "smartbuilder.configuration.requireCreativeForBlueprints": "Require Creative Mode For Blueprints",
+  "smartbuilder.configuration.maxBlueprintDistance": "Max Blueprint Distance (Blocks)",
+  "smartbuilder.configuration.blacklistedBlueprintBlocks": "Blacklisted Blueprint Blocks",
+  "message.smartbuilder.blueprint.rejected": "Blueprint rejected: %s"
 }

@@ -234,5 +234,10 @@
   "smartbuilder.configuration.masterMaxOuterVolume": "大师建筑杖外圈最大体积",
   "smartbuilder.configuration.masterMaxInnerVolume": "大师建筑杖内圈最大体积",
   "smartbuilder.configuration.cannonTicksPerBlock": "普通蓝图大炮发射间隔（Tick）",
-  "smartbuilder.configuration.creativeCannonBlocksPerTick": "创造蓝图大炮每 Tick 打印方块数"
+  "smartbuilder.configuration.creativeCannonBlocksPerTick": "创造蓝图大炮每 Tick 打印方块数",
+  "smartbuilder.configuration.blueprintPermissionLevel": "创建蓝图最低权限等级",
+  "smartbuilder.configuration.requireCreativeForBlueprints": "创建蓝图需要创造模式",
+  "smartbuilder.configuration.maxBlueprintDistance": "蓝图距玩家最大距离（格）",
+  "smartbuilder.configuration.blacklistedBlueprintBlocks": "蓝图禁止方块黑名单",
+  "message.smartbuilder.blueprint.rejected": "蓝图创建被拒绝：%s"
 }

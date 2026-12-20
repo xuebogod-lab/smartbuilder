@@ -833,6 +833,10 @@ public final class ModpackBlockMatcher {
     // Explicit furniture is separate from auto-paint candidates. Never expose arbitrary block entities.
     static final Map<String, Block> FURNITURE = furniture();
 
+    public static boolean isAllowedBlueprintBlockEntity(Block block) {
+        return block != null && (FURNITURE.containsValue(block) || block instanceof net.minecraft.world.level.block.BedBlock);
+    }
+
     private static Map<String, Block> furniture() {
         Map<String, Block> result = new java.util.TreeMap<>();
         for (Block block : List.of(Blocks.CAMPFIRE, Blocks.SOUL_CAMPFIRE, Blocks.STONECUTTER, Blocks.COMPOSTER,

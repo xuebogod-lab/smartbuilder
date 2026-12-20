@@ -120,12 +120,14 @@ neoForge {
 // "optional", meaning it will not be pulled by dependents of this mod.
 configurations {
     runtimeClasspath.extendsFrom localRuntime
+    shadedRhino
 }
 
 dependencies {
-    // Embedded sandboxed JavaScript engine (Mozilla Rhino 1.9.2) for Master Architect Agent
+    // Embedded sandboxed JavaScript engine (Mozilla Rhino 1.9.2), relocated into
+    // com.smartbuilder.shaded.mozilla.* in the release JAR to avoid split-package clashes with WorldEdit.
     implementation 'org.mozilla:rhino:1.9.2'
-    jarJar 'org.mozilla:rhino:1.9.2'
+    shadedRhino 'org.mozilla:rhino:1.9.2'
     additionalRuntimeClasspath 'org.mozilla:rhino:1.9.2'
 
     // Unit testing (JUnit 5) for Master Architect Agent acceptance scenarios
@@ -220,13 +222,26 @@ idea {
 
 sourceSets.main.java.srcDir 'neoforge1211/src/main/java'
 
+apply from: 'gradle/relocate-rhino.gradle'
+
+def shadeRhinoJar = tasks.register('shadeRhinoJar', ext.RelocateRhinoJarTask) {
+    group = 'build'
+    description = 'Bundle and relocate Mozilla Rhino 1.9.2 into com.smartbuilder.shaded.mozilla.*'
+    dependsOn tasks.named('jar')
+    inputJar.set(tasks.named('jar').flatMap { it.archiveFile })
+    rhinoJar.set(layout.file(provider { configurations.shadedRhino.singleFile }))
+    toolSource.set(rootProject.layout.projectDirectory.file('gradle/RelocateRhino.java'))
+    asmClasspath.from(fileTree(new File(gradle.gradleHomeDir, 'lib')) { include 'asm-*.jar' })
+    outputJar.set(layout.buildDirectory.file("shaded/${base.archivesName.get()}-${version}.jar"))
+}
+
 tasks.register('dualBuild', Sync) {
     group = 'build'
     description = 'Build and test both SmartBuilder targets; collect the two installable jars.'
-    dependsOn ':build', ':forge1201:build'
+    dependsOn ':build', ':shadeRhinoJar', ':forge1201:build', ':forge1201:shadeRhinoJar'
     into layout.buildDirectory.dir('dual')
-    from(tasks.named('jar'))
-    from(project(':forge1201').layout.buildDirectory.dir('libs')) { include "smartbuilder-forge-1.20.1-${mod_version}.jar" }
+    from(shadeRhinoJar.flatMap { it.outputJar })
+    from(project(':forge1201').tasks.named('shadeRhinoJar').flatMap { it.outputJar })
     doLast {
         def jars = destinationDir.listFiles().findAll { it.name.endsWith('.jar') }
         if (jars.size() != 2) throw new GradleException('Missing loader jar')
@@ -242,8 +257,13 @@ tasks.register('dualBuild', Sync) {
                 def text = { path -> new String(read(path), 'UTF-8') }
                 read(legacy ? 'META-INF/mods.toml' : 'META-INF/neoforge.mods.toml')
                 read('smartbuilder/skills/master-architect/SKILL.md')
-                def libs = new groovy.json.JsonSlurper().parseText(text('META-INF/jarjar/metadata.json'))
-                read(libs.jars.find { it.identifier.artifact == 'rhino' }.path)
+                def badEntries = zip.entries().collect { it.name }.findAll {
+                    it.startsWith('org/mozilla/') || it.startsWith('META-INF/jarjar/rhino')
+                }
+                if (badEntries) throw new GradleException("Unrelocated Rhino entries in ${jar.name}: ${badEntries.take(5)}")
+                read('com/smartbuilder/shaded/mozilla/javascript/Context.class')
+                read('META-INF/services/com.smartbuilder.shaded.mozilla.javascript.RegExpLoader')
+                read('com/smartbuilder/shaded/mozilla/javascript/resources/Messages.properties')
                 def entry = read('com/smartbuilder/SmartBuilderMod.class')
                 if (entry[7] != (legacy ? 61 : 65)) throw new GradleException("Wrong Java target: ${jar.name}")
                 def base = 'data/smartbuilder/'
@@ -258,6 +278,38 @@ tasks.register('dualBuild', Sync) {
                 sharedClasses << zip.entries().collect { it.name }.findAll {
                     it.startsWith('com/smartbuilder/ai/') && it.endsWith('.class') && !it.contains('$')
                 }.toSet()
+            }
+            // Isolated classloader smoke test for relocated Rhino (no external Rhino on classpath)
+            new java.net.URLClassLoader([jar.toURI().toURL()] as URL[], ClassLoader.getPlatformClassLoader()).withCloseable { cl ->
+                def prevTccl = Thread.currentThread().contextClassLoader
+                Thread.currentThread().contextClassLoader = cl
+                try {
+                    def ctxCls = cl.loadClass('com.smartbuilder.shaded.mozilla.javascript.Context')
+                    def scriptableCls = cl.loadClass('com.smartbuilder.shaded.mozilla.javascript.Scriptable')
+                    def cx = ctxCls.getMethod('enter').invoke(null)
+                    try {
+                        ctxCls.getMethod('setInterpretedMode', boolean).invoke(cx, true)
+                        ctxCls.getMethod('setLanguageVersion', int).invoke(cx, 200) // VERSION_ES6
+                        def scope = ctxCls.getMethod('initSafeStandardObjects').invoke(cx)
+                        def eval = ctxCls.getMethod('evaluateString', scriptableCls, String, String, int, Object)
+                        def result = eval.invoke(cx, scope, "const a = [1,2,3]; let s = 0; for (var x of a) s += x; /ab+c/.test('xabbc') ? s : -1;", 'smoke.js', 1, null)
+                        if (((Number) result).intValue() != 6) {
+                            throw new GradleException("Relocated Rhino smoke test failed on ${jar.name}: got ${result}")
+                        }
+                        try {
+                            eval.invoke(cx, scope, 'function (', 'err.js', 1, null)
+                            throw new GradleException("Expected syntax error in relocated Rhino smoke test on ${jar.name}")
+                        } catch (java.lang.reflect.InvocationTargetException expected) {
+                            if (expected.cause?.class?.name != 'com.smartbuilder.shaded.mozilla.javascript.EvaluatorException') {
+                                throw new GradleException("Unexpected exception loading Rhino Messages on ${jar.name}: ${expected.cause}", expected.cause)
+                            }
+                        }
+                    } finally {
+                        ctxCls.getMethod('exit').invoke(null)
+                    }
+                } finally {
+                    Thread.currentThread().contextClassLoader = prevTccl
+                }
             }
         }
         if (!sharedClasses[0] || sharedClasses[0] != sharedClasses[1]) throw new GradleException('AI classes differ between loaders')

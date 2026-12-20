@@ -337,8 +337,14 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
                 setChanged();
                 continue;
             }
-            // Containers can drop their contents from onRemove. Preserve existing block entities in place.
-            if (before.hasBlockEntity()) {
+            // Containers can drop their contents from onRemove. Preserve existing block entities and unbreakable blocks in place.
+            if (before.hasBlockEntity() || before.getDestroySpeed(level, targetPos) < 0.0f) {
+                pauseAt(STATUS_PROTECTED, Items.AIR);
+                return;
+            }
+            var extraBlacklist = com.smartbuilder.network.BlueprintBlockPolicy.parseBlacklist(
+                    SmartBuilderConfig.COMMON.blacklistedBlueprintBlocks.get());
+            if (!com.smartbuilder.network.BlueprintBlockPolicy.isAllowedForSurvival(target, extraBlacklist)) {
                 pauseAt(STATUS_PROTECTED, Items.AIR);
                 return;
             }
@@ -352,7 +358,7 @@ public class BlueprintCannonBlockEntity extends BlockEntity implements MenuProvi
                 }
                 mateBefore = level.getBlockState(mate.pos());
                 if (mateBefore == mate.state()) mate = null;
-                else if (mateBefore.hasBlockEntity()) {
+                else if (mateBefore.hasBlockEntity() || mateBefore.getDestroySpeed(level, mate.pos()) < 0.0f) {
                     pauseAt(STATUS_PROTECTED, Items.AIR);
                     return;
                 }

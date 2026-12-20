@@ -43,7 +43,7 @@ public class SmartBuilderConfig {
                     .define("apiEndpoint", "https://api.openai.com/v1/chat/completions");
 
             apiKey = builder
-                    .comment("API key for the AI provider (leave empty to fall back to the SMARTBUILDER_API_KEY environment variable, or for local Ollama if not required)")
+                    .comment("API key for the AI provider (automatically encrypted locally as dpapi:v1: on Windows or enc:v1: AES-256-GCM elsewhere; leave empty to fall back to the SMARTBUILDER_API_KEY environment variable)")
                     .define("apiKey", "");
 
             modelName = builder
@@ -98,6 +98,10 @@ public class SmartBuilderConfig {
         public final ModConfigSpec.IntValue masterMaxInnerVolume;
         public final ModConfigSpec.IntValue cannonTicksPerBlock;
         public final ModConfigSpec.IntValue creativeCannonBlocksPerTick;
+        public final ModConfigSpec.IntValue blueprintPermissionLevel;
+        public final ModConfigSpec.BooleanValue requireCreativeForBlueprints;
+        public final ModConfigSpec.IntValue maxBlueprintDistance;
+        public final ModConfigSpec.ConfigValue<String> blacklistedBlueprintBlocks;
 
         public Common(ModConfigSpec.Builder builder) {
             builder.comment("SmartBuilder Selection & Blueprint Cannon Settings")
@@ -131,7 +135,46 @@ public class SmartBuilderConfig {
                     .comment("How many blocks the Creative Blueprint Cannon prints per game tick (default 50 = 1000 blocks/sec, range 1-500)")
                     .defineInRange("creativeCannonBlocksPerTick", 50, 1, 500);
 
+            blueprintPermissionLevel = builder
+                    .comment("Minimum operator permission level required to create blueprints on the server (0 = everyone, 2 = op/command blocks, 4 = server owner)")
+                    .defineInRange("blueprintPermissionLevel", 0, 0, 4);
+
+            requireCreativeForBlueprints = builder
+                    .comment("If true, only players in Creative mode (or operators at level >= 2) may create blueprints on the server")
+                    .define("requireCreativeForBlueprints", false);
+
+            maxBlueprintDistance = builder
+                    .comment("Maximum allowed distance (blocks) between the player and a blueprint bounding box for non-operator survival players")
+                    .defineInRange("maxBlueprintDistance", 512, 32, 4096);
+
+            blacklistedBlueprintBlocks = builder
+                    .comment("Comma-separated block IDs or modid:* wildcards forbidden in non-operator blueprints and survival blueprint cannons (e.g. minecraft:diamond_block, somemod:*)")
+                    .define("blacklistedBlueprintBlocks", "");
+
             builder.pop();
         }
+    }
+
+    /** Reads the configured API key, decrypting it and transparently migrating legacy plaintext keys on disk. */
+    public static String getDecryptedApiKey() {
+        String raw = CLIENT.apiKey.get();
+        if (raw == null || raw.isBlank()) {
+            return "";
+        }
+        String decrypted = ApiKeyVault.decrypt(raw);
+        if (!ApiKeyVault.isEncrypted(raw) && !decrypted.isEmpty()) {
+            try {
+                CLIENT.apiKey.set(ApiKeyVault.encrypt(decrypted));
+                CLIENT_SPEC.save();
+            } catch (RuntimeException ignored) {
+                // Keep usable in memory even if the config file is read-only.
+            }
+        }
+        return decrypted;
+    }
+
+    /** Encrypts and stages a plaintext API key into the client configuration. Call {@code CLIENT_SPEC.save()} to persist. */
+    public static void setEncryptedApiKey(@org.jetbrains.annotations.Nullable String plaintext) {
+        CLIENT.apiKey.set(ApiKeyVault.encrypt(plaintext));
     }
 }
