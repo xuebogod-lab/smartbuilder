@@ -126,7 +126,7 @@ public final class MaterialCatalog {
         BlockShape shape = BlockShape.valueOf(requested.toUpperCase(Locale.ROOT));
         Scan scan = current;
         List<Row> rows = new ArrayList<>();
-        for (var e : ModpackBlockMatcher.materialPool(shape, scope, acquired)) {
+        for (var e : ModpackBlockMatcher.compatibleEntries(shape, scope, acquired)) {
             Row row = scan.rows.get(e.block());
             if (row == null) {
                 try {

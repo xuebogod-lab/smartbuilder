@@ -152,6 +152,9 @@ public final class ModpackBlockMatcher {
     private ModpackBlockMatcher() {}
 
     private static java.util.Iterator<Block> pending;
+    // Resolve tags and mod collision shapes once per index generation, on the loading thread.
+    private static final Set<Block> resources = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static final Set<Block> glassCubes = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     public static synchronized void invalidateTags() {
         initialized = false;
@@ -166,6 +169,8 @@ public final class ModpackBlockMatcher {
     static synchronized boolean advanceIndex(long deadline) {
         if (initialized) return true;
         if (pending == null) {
+            resources.clear();
+            glassCubes.clear();
             for (BlockShape shape : BlockShape.values()) {
                 BY_SHAPE.put(shape, new ArrayList<>());
                 EXTENDED_BY_SHAPE.put(shape, new ArrayList<>());
@@ -208,8 +213,17 @@ public final class ModpackBlockMatcher {
         String familyKey = extractMaterialFamily(id);
 
         var entry = new BlockEntry(block, id, familyKey, isVanilla, r, g, b, shape, feel);
+        if ((shape == BlockShape.BLOCK || shape == BlockShape.PILLAR) && isResource(entry)) resources.add(block);
+        if (shape == BlockShape.GLASS && feel == TextureFeel.GLASS && canPin(entry)
+                && Block.isShapeFullBlock(state.getCollisionShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO))) {
+            glassCubes.add(block);
+        }
         index(EXTENDED_BY_SHAPE, entry);
-        if (!isExcludedBlock(block, id)) index(BY_SHAPE, entry);
+        if (!isExcludedBlock(block, id) || (shape == BlockShape.BLOCK && luminous(entry)
+                && (id.getPath().endsWith("_froglight") || block == Blocks.SHROOMLIGHT || block == Blocks.GLOWSTONE)
+                && state.getFluidState().isEmpty() && canPin(entry))) {
+            index(BY_SHAPE, entry);
+        }
     }
 
     private static void index(Map<BlockShape, List<BlockEntry>> index, BlockEntry entry) {
@@ -293,6 +307,7 @@ public final class ModpackBlockMatcher {
         // Gather family candidates across all series-capable shapes used by this tag
         Set<BlockShape> familyShapes = new HashSet<>();
         for (BlockShape s : shapes) {
+            if (usageShape(partTag, s, preferredFeel) != s) continue;
             if (s == BlockShape.BLOCK || s == BlockShape.STAIRS || s == BlockShape.SLAB
                     || s == BlockShape.WALL || s == BlockShape.FENCE || s == BlockShape.TRAPDOOR
                     || s == BlockShape.DOOR || s == BlockShape.PILLAR) {
@@ -340,11 +355,12 @@ public final class ModpackBlockMatcher {
         }
 
         for (BlockShape shape : shapes) {
+            BlockShape use = usageShape(partTag, shape, preferredFeel);
             List<Block> chosen = matchBlocksByShapeInternal(
-                    shape, hexColor, preferredFeel, scope, acquiredBlocks, topK, preferTopFace, bestFamily, true);
+                    use, hexColor, preferredFeel, scope, acquiredBlocks, topK, preferTopFace, bestFamily, true);
             if (chosen.isEmpty()) {
                 scopeFallbacks.add(shape);
-                chosen = matchBlocksByShapeInternal(shape, hexColor, preferredFeel, Scope.ALL_VANILLA,
+                chosen = matchBlocksByShapeInternal(use, hexColor, preferredFeel, Scope.ALL_VANILLA,
                         Set.of(), topK, preferTopFace, null, true);
                 notes.append("; ").append(scope).append(" has no ").append(shape).append(" candidate, used ALL_VANILLA");
             }
@@ -367,6 +383,39 @@ public final class ModpackBlockMatcher {
 
         return new TagMaterialSelection(partTag, bestFamily != null ? bestFamily : "mixed", resolved, anyApprox,
                 Set.copyOf(scopeFallbacks), notes.toString());
+    }
+
+    // The catalog is for discovery. A natural resource can be searchable and pinnable
+    // without competing against brick or stone in a facade color match.
+    private static boolean isResource(BlockEntry e) {
+        String id = e.id().getPath();
+        if (id.startsWith("raw_") || id.endsWith("_ore") || id.startsWith("ore_")
+                || id.contains("_ore_") || id.equals("ancient_debris")) return true;
+        return e.block().defaultBlockState().getTags().anyMatch(tag -> {
+            String key = tag.location().getPath();
+            return key.equals("ores") || key.startsWith("ores/") || key.startsWith("storage_blocks/raw_");
+        });
+    }
+
+    private static boolean luminous(BlockEntry e) {
+        return e.block().defaultBlockState().getLightEmission() > 0;
+    }
+
+    private static synchronized List<BlockEntry> automaticPool(BlockShape shape, Scope scope, Set<Block> acquired) {
+        List<BlockEntry> candidates = materialPool(shape, scope, acquired);
+        if (shape == BlockShape.BLOCK || shape == BlockShape.PILLAR) {
+            candidates.removeIf(e -> resources.contains(e.block()) || luminous(e));
+        }
+        return candidates;
+    }
+
+    private static BlockShape usageShape(String tag, BlockShape shape, TextureFeel feel) {
+        if (shape != BlockShape.BLOCK) return shape;
+        if (feel == TextureFeel.GLASS) return BlockShape.GLASS;
+        String name = tag.toLowerCase(Locale.ROOT);
+        if (name.matches("(?:.*[_.:-])?(light|lights|lighting|lamp|lamps|glow|lantern|illumination)(?:[_.:-]\\d+)?")
+                || name.equals("照明") || name.equals("灯光")) return BlockShape.GLOW;
+        return shape;
     }
 
     private static boolean isExcludedBlock(Block block, ResourceLocation id) {
@@ -508,6 +557,7 @@ public final class ModpackBlockMatcher {
     ) {
         ensureInitialized();
 
+        if (shape == BlockShape.BLOCK && preferredFeel == TextureFeel.GLASS) shape = BlockShape.GLASS;
         if (shape == BlockShape.WATER) return List.of(Blocks.WATER);
         List<Block> special = specialCandidates(shape, hexColor);
         boolean limitedScope = scope == Scope.NATURAL || scope == Scope.ACQUIRED;
@@ -521,13 +571,13 @@ public final class ModpackBlockMatcher {
 
         int[] rgb = parseHexRgb(hexColor);
         List<BlockEntry> pool = coherentMaterial ? coherentMaterialPool(shape, scope, preferredFeel, acquiredBlocks)
-                : materialPool(shape, scope, acquiredBlocks);
+                : automaticPool(shape, scope, acquiredBlocks);
         if (limitedScope && !special.isEmpty()) {
             List<Block> allowed = special.stream().filter(block -> isInScope(block, scope, acquiredBlocks)).toList();
             if (!allowed.isEmpty()) return allowed;
         }
-        if (pool.isEmpty() && shape == BlockShape.PILLAR) pool = materialPool(BlockShape.BLOCK, scope, acquiredBlocks);
-        if (pool.isEmpty() && scope == Scope.SURVIVAL) pool = materialPool(shape, Scope.ALL_VANILLA, Set.of());
+        if (pool.isEmpty() && shape == BlockShape.PILLAR) pool = automaticPool(BlockShape.BLOCK, scope, acquiredBlocks);
+        if (pool.isEmpty() && scope == Scope.SURVIVAL) pool = automaticPool(shape, Scope.ALL_VANILLA, Set.of());
         if (pool.isEmpty()) return limitedScope ? List.of() : List.of(defaultFallback(shape));
 
         // Sort by sampled surface linear-RGB distance + texture feel + coherent family preference
@@ -549,7 +599,7 @@ public final class ModpackBlockMatcher {
     private static List<BlockEntry> coherentMaterialPool(
             BlockShape shape, Scope scope, TextureFeel preferredFeel, Set<Block> acquiredBlocks
     ) {
-        List<BlockEntry> pool = materialPool(shape, scope, acquiredBlocks);
+        List<BlockEntry> pool = automaticPool(shape, scope, acquiredBlocks);
         if (preferredFeel == TextureFeel.ANY) return pool;
 
         List<BlockEntry> matching = new ArrayList<>();
@@ -558,7 +608,7 @@ public final class ModpackBlockMatcher {
         }
         if (matching.isEmpty() && shape == BlockShape.PILLAR && preferredFeel == TextureFeel.STONE) {
             // Prefer a solid stone column built from cubes to a wooden log if the scope has no stone pillar.
-            List<BlockEntry> cubes = materialPool(BlockShape.BLOCK, scope, acquiredBlocks);
+            List<BlockEntry> cubes = automaticPool(BlockShape.BLOCK, scope, acquiredBlocks);
             for (BlockEntry cube : cubes) {
                 if (cube.feel() == preferredFeel) matching.add(cube);
             }
@@ -673,11 +723,20 @@ public final class ModpackBlockMatcher {
         };
     }
 
-    /** Exact choices use the same shape and palette filters as automatic matching. */
+    /** Exact pins also accept full glass cubes for set/box, never glass panes. */
     public static synchronized List<Block> buildingMaterials(BlockShape shape, Scope scope, Set<Block> acquiredBlocks) {
-        ensureInitialized();
-        return materialPool(shape, scope, acquiredBlocks).stream().filter(ModpackBlockMatcher::canPin)
+        return compatibleEntries(shape, scope, acquiredBlocks).stream().filter(ModpackBlockMatcher::canPin)
                 .map(BlockEntry::block).toList();
+    }
+
+    static synchronized List<BlockEntry> compatibleEntries(BlockShape shape, Scope scope, Set<Block> acquiredBlocks) {
+        var entries = materialPool(shape, scope, acquiredBlocks);
+        if (shape == BlockShape.BLOCK) {
+            for (var entry : materialPool(BlockShape.GLASS, scope, acquiredBlocks)) {
+                if (glassCubes.contains(entry.block())) entries.add(entry);
+            }
+        }
+        return entries;
     }
 
     static boolean canPin(BlockEntry entry) {
